@@ -25,20 +25,25 @@ struct PolishPanelView: View {
                     Text(provider.displayName).tag(provider)
                 }
             }
-            TextEditor(text: $model.sourceText)
-                .font(.body)
-                .frame(minHeight: 70)
-                .overlay(alignment: .topLeading) {
-                    if model.sourceText.isEmpty {
-                        Text("输入或捕获要润色的英文")
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 8)
-                            .padding(.leading, 5)
-                            .allowsHitTesting(false)
+            GlassCard {
+                TextEditor(text: $model.sourceText)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 70)
+                    .overlay(alignment: .topLeading) {
+                        if model.sourceText.isEmpty {
+                            Text("输入或捕获要润色的英文")
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 8)
+                                .padding(.leading, 5)
+                                .allowsHitTesting(false)
+                        }
                     }
-                }
-            DiffText(diff: model.diff, fallback: model.polishedText)
-                .frame(minHeight: 70, alignment: .topLeading)
+            }
+            GlassCard {
+                DiffReadout(diff: model.diff, fallback: model.polishedText)
+                    .frame(minHeight: 70, alignment: .topLeading)
+            }
             if let message = model.message, !message.isEmpty {
                 Text(message)
                     .font(.callout)
@@ -61,46 +66,14 @@ struct PolishPanelView: View {
                 Button("替换") { model.adopt(replacing: true) }
                     .keyboardShortcut(.return, modifiers: [])
             }
+            .buttonStyle(.glass)
         }
         .padding(14)
         .frame(minWidth: 420, minHeight: 300)
+        .background(.clear)
         .onKeyPress(.escape) {
             model.cancel()
             return .handled
         }
-    }
-}
-
-private struct DiffText: View {
-    var diff: WordDiff
-    var fallback: String
-
-    var body: some View {
-        Text(attributed)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
-    }
-
-    private var attributed: AttributedString {
-        guard !diff.changes.isEmpty else {
-            return AttributedString(fallback)
-        }
-        var result = AttributedString()
-        for change in diff.changes {
-            var piece = AttributedString(change.text)
-            switch change {
-            case .insert:
-                piece.foregroundColor = .green
-            case .delete:
-                piece.foregroundColor = .red
-                piece.strikethroughStyle = .single
-            case .move:
-                piece.foregroundColor = .orange
-            case .equal:
-                break
-            }
-            result += piece
-        }
-        return result
     }
 }

@@ -16,7 +16,7 @@ final class PanelController {
         panel = FloatingPanel()
         escapeMonitor = nil
         let controller = self
-        panel.contentView = NSHostingView(rootView: PolishPanelView(
+        panel.embed(PolishPanelView(
             model: model,
             onRecapture: { controller.recaptureFromView() },
             onNeedsKeyWindow: { controller.makeKeyForCancel() }

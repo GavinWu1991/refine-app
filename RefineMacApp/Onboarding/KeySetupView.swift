@@ -39,12 +39,15 @@ private struct KeySetupForm: View {
                 Button("删除", role: .destructive, action: model.deleteKey)
                     .disabled(!model.hasStoredKey)
             }
+            .buttonStyle(.glass)
             if let message = model.message {
                 Text(message)
                     .foregroundStyle(message.contains("失败") || message.contains("状态码") ? .red : .secondary)
             }
         }
         .padding()
+        .scrollContentBackground(.hidden)
         .frame(width: 460)
+        .background(GlassBackground(material: .thinMaterial))
     }
 }

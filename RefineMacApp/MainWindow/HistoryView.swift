@@ -39,6 +39,7 @@ private struct HistoryContent: View {
                     }
                     .tag(record.id)
                 }
+                .scrollContentBackground(.hidden)
             }
             .navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
@@ -50,13 +51,15 @@ private struct HistoryContent: View {
             }
         }
         .frame(minWidth: 760, minHeight: 420)
+        .background(GlassBackground(material: .thinMaterial))
         .onAppear { model.onAppear() }
         .overlay(alignment: .bottom) {
             if case .failed(let message) = model.phase {
-                Text(message)
-                    .padding(8)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    .padding()
+                GlassCard {
+                    Text(message)
+                        .foregroundStyle(.primary)
+                }
+                .padding()
             }
         }
     }
@@ -73,11 +76,23 @@ private struct HistoryDetail: View {
                 Text("原文")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(record.sourceText)
+                GlassCard {
+                    Text(record.sourceText)
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Text("采纳稿")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                DiffTextView(record: record)
+                GlassCard {
+                    DiffReadout(
+                        diff: WordDiffEngine.diff(
+                            original: record.sourceText,
+                            polished: record.polishedText ?? ""
+                        ),
+                        fallback: record.polishedText ?? ""
+                    )
+                }
                 Text("提炼状态：\(record.extractionState)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -85,35 +100,5 @@ private struct HistoryDetail: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-}
-
-private struct DiffTextView: View {
-    var record: PolishRecord
-
-    var body: some View {
-        Text(attributed)
-            .textSelection(.enabled)
-    }
-
-    private var attributed: AttributedString {
-        let diff = WordDiffEngine.diff(original: record.sourceText, polished: record.polishedText ?? "")
-        var result = AttributedString()
-        for change in diff.changes {
-            var piece = AttributedString(change.text)
-            switch change {
-            case .insert:
-                piece.foregroundColor = .green
-            case .delete:
-                piece.foregroundColor = .red
-                piece.strikethroughStyle = .single
-            case .move:
-                piece.foregroundColor = .orange
-            case .equal:
-                break
-            }
-            result += piece
-        }
-        return result
     }
 }
