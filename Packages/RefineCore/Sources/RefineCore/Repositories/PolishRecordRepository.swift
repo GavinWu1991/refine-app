@@ -1,0 +1,17 @@
+import Foundation
+
+public protocol PolishRecordRepository: Sendable {
+    func insert(_ record: PolishRecord) async throws
+    func record(id: String) async throws -> PolishRecord?
+    func recent(limit: Int) async throws -> [PolishRecord]
+    func search(_ query: String, limit: Int) async throws -> [PolishRecord]
+    func softDelete(id: String, at timestamp: String) async throws
+    func markAdopted(id: String, at timestamp: String) async throws -> Bool
+    func markExtraction(id: String, state: String, at timestamp: String) async throws
+    func failStaleExtractions(olderThan timestamp: String, at now: String) async throws
+}
+
+public protocol KnowledgePointRepository: Sendable {
+    func insert(_ points: [KnowledgePoint]) async throws
+    func points(recordID: String) async throws -> [KnowledgePoint]
+}

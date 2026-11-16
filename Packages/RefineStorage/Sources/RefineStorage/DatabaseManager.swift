@@ -1,0 +1,51 @@
+import Foundation
+import GRDB
+import RefineCore
+
+public final class DatabaseManager: Sendable {
+    public let pool: DatabasePool
+    public let databaseURL: URL
+
+    public init(databaseURL: URL) throws {
+        try Self.validate(databaseURL)
+        let directory = databaseURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var configuration = Configuration()
+        configuration.prepareDatabase { db in
+            let mode = try String.fetchOne(db, sql: "PRAGMA journal_mode = WAL")
+            guard mode == "wal" else {
+                throw StorageError.walRequired(mode ?? "unknown")
+            }
+            try db.execute(sql: "PRAGMA busy_timeout = 5000")
+        }
+        self.databaseURL = databaseURL
+        pool = try DatabasePool(path: databaseURL.path, configuration: configuration)
+        var migrator = DatabaseMigrator()
+        V1InitialSchema.register(on: &migrator)
+        try migrator.migrate(pool)
+    }
+
+    public static func live() throws -> DatabaseManager {
+        try DatabaseManager(databaseURL: try liveURL())
+    }
+
+    public static func liveURL() throws -> URL {
+        let base = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        return base
+            .appendingPathComponent(AppIdentity.bundleIdentifier, isDirectory: true)
+            .appendingPathComponent("refine.sqlite")
+    }
+
+    public static func validate(_ url: URL) throws {
+        let path = url.standardizedFileURL.path
+        let forbidden = ["Mobile Documents", "com~apple~CloudDocs", "iCloud", "/Documents/", "/Desktop/"]
+        if let hit = forbidden.first(where: { path.contains($0) }) {
+            throw StorageError.forbiddenLocation(hit)
+        }
+    }
+}
