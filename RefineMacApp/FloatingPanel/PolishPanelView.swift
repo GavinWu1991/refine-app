@@ -1,9 +1,11 @@
 import SwiftUI
 import RefineCore
+import RefineMacSystem
 
 struct PolishPanelView: View {
     @Bindable var model: PolishPanelModel
     var onRecapture: () -> Void
+    var onClose: () -> Void
     var onNeedsKeyWindow: () -> Void
 
     var body: some View {
@@ -12,6 +14,8 @@ struct PolishPanelView: View {
                 Text(model.appName ?? "Refine")
                     .font(.headline)
                 Spacer()
+                Button("关闭", action: onClose)
+                    .buttonStyle(.glass)
                 Picker("语气", selection: $model.tone) {
                     ForEach(TonePreset.allCases) { tone in
                         Text(tone.title).tag(tone)
@@ -44,6 +48,15 @@ struct PolishPanelView: View {
                 DiffReadout(diff: model.diff, fallback: model.polishedText)
                     .frame(minHeight: 70, alignment: .topLeading)
             }
+            if !model.accessibilityTrusted {
+                Text("需要允许辅助功能，才能读取其他应用里的选中文字。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Button("前往系统设置") {
+                    AccessibilityPermission.request()
+                }
+                .buttonStyle(.glass)
+            }
             if let message = model.message, !message.isEmpty {
                 Text(message)
                     .font(.callout)
@@ -71,8 +84,14 @@ struct PolishPanelView: View {
         .padding(14)
         .frame(minWidth: 420, minHeight: 300)
         .background(.clear)
+        .onAppear {
+            model.refreshAccessibility()
+        }
+        .onChange(of: model.sourceText) { _, _ in
+            model.refreshAccessibility()
+        }
         .onKeyPress(.escape) {
-            model.cancel()
+            onClose()
             return .handled
         }
     }

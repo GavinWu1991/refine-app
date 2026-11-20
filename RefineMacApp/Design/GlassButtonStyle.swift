@@ -25,16 +25,18 @@ private struct GlassButtonLabel: View {
                 RoundedRectangle(cornerRadius: GlassMetrics.controlRadius)
                     .fill(fill)
             }
+            .background {
+                HoverSheen(isPressed: configuration.isPressed, active: !reduceTransparency)
+                    .clipShape(RoundedRectangle(cornerRadius: GlassMetrics.controlRadius))
+                    .allowsHitTesting(false)
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: GlassMetrics.controlRadius)
                     .strokeBorder(
                         GlassMetrics.strokeColor(reduceTransparency: reduceTransparency),
                         lineWidth: GlassMetrics.strokeWidth
                     )
-            }
-            .overlay {
-                HoverSheen(isPressed: configuration.isPressed, active: !reduceTransparency)
-                    .clipShape(RoundedRectangle(cornerRadius: GlassMetrics.controlRadius))
+                    .allowsHitTesting(false)
             }
     }
 

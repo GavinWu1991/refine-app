@@ -1,12 +1,11 @@
 import AppKit
 import CoreGraphics
 
-/// Hides the nonactivating polish panel.
+/// Hides the nonactivating polish panel when Esc is pressed.
 ///
-/// Selection mode never becomes key, so `NSEvent` local monitors and SwiftUI
-/// `onKeyPress` never see Esc. A session event tap uses the same Accessibility
-/// permission as text capture and can swallow Esc while another app stays focused.
-/// Clicks use local and global mouse monitors; mouse monitors do not need Input Monitoring.
+/// Selection mode may not be key, so SwiftUI `onKeyPress` does not always see Esc.
+/// A session event tap uses the same Accessibility permission as text capture and
+/// swallows only Esc. Mouse events stay with the panel so buttons and resizing work.
 @MainActor
 final class PanelDismissMonitor: NSObject {
     var onDismiss: () -> Void = {}
@@ -18,7 +17,6 @@ final class PanelDismissMonitor: NSObject {
     private var escTap: CFMachPort?
     private var escRunLoopSource: CFRunLoopSource?
     private var localMonitor: Any?
-    private var globalMonitor: Any?
 
     init(panel: FloatingPanel) {
         self.panel = panel
@@ -57,7 +55,7 @@ final class PanelDismissMonitor: NSObject {
         guard !didInstall else { return }
         didInstall = true
         installEscapeTap()
-        installMouseAndKeyMonitors()
+        installEscapeMonitorIfNeeded()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(menuBeganTracking),
@@ -89,57 +87,23 @@ final class PanelDismissMonitor: NSObject {
         CGEvent.tapEnable(tap: tap, enable: false)
     }
 
-    private func installMouseAndKeyMonitors() {
-        var mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if escTap == nil {
-            mask.insert(.keyDown)
-        }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            let type = event.type
+    private func installEscapeMonitorIfNeeded() {
+        guard escTap == nil else { return }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let keyCode = event.keyCode
             let flags = event.modifierFlags
-            let point = NSEvent.mouseLocation
             let handled = MainActor.assumeIsolated {
-                self?.consumeAppEvent(type: type, keyCode: keyCode, flags: flags, point: point) ?? false
+                self?.consumeEscape(keyCode: keyCode, flags: flags) ?? false
             }
-            if handled, type == .keyDown { return nil }
-            return event
-        }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
-            let type = event.type
-            let keyCode = event.keyCode
-            let flags = event.modifierFlags
-            let point = NSEvent.mouseLocation
-            MainActor.assumeIsolated {
-                _ = self?.consumeAppEvent(type: type, keyCode: keyCode, flags: flags, point: point)
-            }
+            return handled ? nil : event
         }
     }
 
-    private func consumeAppEvent(
-        type: NSEvent.EventType,
-        keyCode: UInt16,
-        flags: NSEvent.ModifierFlags,
-        point: NSPoint
-    ) -> Bool {
+    private func consumeEscape(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
         guard isActive, panel?.isVisible == true, !menuIsTracking else { return false }
-        if type == .keyDown {
-            guard keyCode == Self.escapeKeyCode, flags.isDisjoint(with: Self.blockingModifiers) else { return false }
-            onDismiss()
-            return true
-        }
-        guard type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown else { return false }
-        if clickIsInsidePanelChrome(point) { return false }
+        guard keyCode == Self.escapeKeyCode, flags.isDisjoint(with: Self.blockingModifiers) else { return false }
         onDismiss()
         return true
-    }
-
-    private func clickIsInsidePanelChrome(_ point: NSPoint) -> Bool {
-        guard let panel else { return false }
-        if panel.frame.contains(point) { return true }
-        let number = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
-        guard number != 0, let window = NSApp.window(withWindowNumber: number) else { return false }
-        return window == panel || window.parent == panel || window.sheetParent == panel
     }
 
     @objc

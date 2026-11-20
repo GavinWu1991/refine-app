@@ -80,7 +80,7 @@ public struct KeychainService: APIKeyStore, Sendable {
             kSecAttrAccount as String: provider.rawValue,
         ]
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess else {
+        guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.deleteFailed(status)
         }
     }

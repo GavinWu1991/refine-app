@@ -25,6 +25,7 @@ struct GlassCard<Content: View>: View {
                         GlassMetrics.strokeColor(reduceTransparency: reduceTransparency),
                         lineWidth: GlassMetrics.strokeWidth
                     )
+                    .allowsHitTesting(false)
             }
     }
 }

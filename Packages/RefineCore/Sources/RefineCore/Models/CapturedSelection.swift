@@ -1,5 +1,11 @@
 import Foundation
 
+public enum CaptureRoute: String, Sendable, Equatable {
+    case direct
+    case clipboard
+    case unavailable
+}
+
 public struct SelectionFrame: Sendable, Equatable {
     public var x: Double
     public var y: Double
@@ -20,19 +26,25 @@ public struct CapturedSelection: Sendable, Equatable {
     public var appName: String?
     public var frame: SelectionFrame?
     public var isDraft: Bool
+    public var route: CaptureRoute
+    public var isPartialPreview: Bool
 
     public init(
         text: String,
         bundleIdentifier: String?,
         appName: String?,
         frame: SelectionFrame?,
-        isDraft: Bool
+        isDraft: Bool,
+        route: CaptureRoute,
+        isPartialPreview: Bool
     ) {
         self.text = text
         self.bundleIdentifier = bundleIdentifier
         self.appName = appName
         self.frame = frame
         self.isDraft = isDraft
+        self.route = route
+        self.isPartialPreview = isPartialPreview
     }
 
     public static let emptyDraft = CapturedSelection(
@@ -40,7 +52,9 @@ public struct CapturedSelection: Sendable, Equatable {
         bundleIdentifier: nil,
         appName: nil,
         frame: nil,
-        isDraft: true
+        isDraft: true,
+        route: .unavailable,
+        isPartialPreview: false
     )
 }
 

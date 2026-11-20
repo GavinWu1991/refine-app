@@ -16,6 +16,21 @@ struct UserDefaultsProviderPreferences: Sendable {
         UserDefaults.standard.set(model, forKey: key("model", provider))
     }
 
+    func connectivityStatus(for provider: ModelProvider) -> ConnectivityStatus {
+        let raw = UserDefaults.standard.string(forKey: key("connectivity", provider))
+        return raw.flatMap(ConnectivityStatus.init(rawValue:)) ?? .notChecked
+    }
+
+    func saveConnectivity(_ status: ConnectivityStatus, at timestamp: String, provider: ModelProvider) {
+        UserDefaults.standard.set(status.rawValue, forKey: key("connectivity", provider))
+        UserDefaults.standard.set(timestamp, forKey: key("connectivityAt", provider))
+    }
+
+    func clearConnectivity(for provider: ModelProvider) {
+        UserDefaults.standard.removeObject(forKey: key("connectivity", provider))
+        UserDefaults.standard.removeObject(forKey: key("connectivityAt", provider))
+    }
+
     private func key(_ name: String, _ provider: ModelProvider) -> String {
         "refine.\(name).\(provider.rawValue)"
     }

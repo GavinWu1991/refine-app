@@ -1,5 +1,6 @@
 import Foundation
 import RefineCore
+import RefineMacSystem
 
 enum PolishPhase: Equatable {
     case idle
@@ -20,6 +21,8 @@ final class PolishPanelModel {
     private(set) var message: String?
     private(set) var appName: String?
     private(set) var isDraft = true
+    private(set) var isPartialPreview = false
+    private(set) var accessibilityTrusted = AccessibilityPermission.isTrusted()
 
     private let records: any PolishRecordRepository
     private let credentials: any ModelCredentialProviding
@@ -51,12 +54,28 @@ final class PolishPanelModel {
         appName = selection.appName
         bundleID = selection.bundleIdentifier
         isDraft = selection.isDraft
+        isPartialPreview = selection.isPartialPreview
         phase = .idle
-        message = selection.isDraft ? "没有选区，可以直接输入草稿。" : nil
+        if selection.isPartialPreview {
+            message = "选区过长，这里只显示开头，不是全文。"
+        } else if selection.isDraft {
+            message = "没有选区，可以直接输入草稿。"
+        } else {
+            message = nil
+        }
+        refreshAccessibility()
+    }
+
+    func refreshAccessibility() {
+        accessibilityTrusted = AccessibilityPermission.isTrusted()
     }
 
     func polish() {
         polishTask?.cancel()
+        if isPartialPreview {
+            phase = .failed("选区过长，这里只显示开头，不能当作全文润色。")
+            return
+        }
         let source = sourceText
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             phase = .failed("没有可润色的文本。")

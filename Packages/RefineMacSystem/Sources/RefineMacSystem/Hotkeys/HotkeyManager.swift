@@ -2,12 +2,13 @@ import AppKit
 import Carbon.HIToolbox
 import Foundation
 
-/// Global polish hotkey. Carbon `RegisterEventHotKey` so Command-Shift-R works without
-/// Input Monitoring. The KeyboardShortcuts package cannot compile with Command Line Tools:
-/// its SwiftUI macros need plugins that are not in that toolchain.
 public enum HotkeyManager {
     public static func onPolish(_ handler: @escaping @Sendable () -> Void) {
-        HotkeyCenter.shared.registerPolish(handler)
+        HotkeyCenter.shared.register(handler)
+    }
+
+    public static func reregister() {
+        HotkeyCenter.shared.reregister()
     }
 }
 
@@ -18,43 +19,70 @@ private final class HotkeyCenter: @unchecked Sendable {
     private var handler: (@Sendable () -> Void)?
     private var hotKey: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
+    private var globalKeyUp: Any?
+    private var localKeyUp: Any?
+    private var isDown = false
     private let signature: OSType = 0x5246_4E45
 
-    func registerPolish(_ handler: @escaping @Sendable () -> Void) {
+    func register(_ handler: @escaping @Sendable () -> Void) {
         lock.lock()
         self.handler = handler
         let alreadyRegistered = hotKey != nil
         lock.unlock()
         guard !alreadyRegistered else { return }
+        installHandlerIfNeeded()
+        installKeyUpMonitors()
+        registerCurrentShortcut()
+    }
 
+    func reregister() {
+        lock.lock()
+        let hotKey = hotKey
+        self.hotKey = nil
+        lock.unlock()
+        if let hotKey {
+            UnregisterEventHotKey(hotKey)
+        }
+        registerCurrentShortcut()
+    }
+
+    private func installHandlerIfNeeded() {
+        lock.lock()
+        let installed = eventHandler != nil
+        lock.unlock()
+        guard !installed else { return }
         var specs = [
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
         ]
-        var installed: EventHandlerRef?
-        let installStatus = InstallEventHandler(
+        var installedHandler: EventHandlerRef?
+        let status = InstallEventHandler(
             GetEventDispatcherTarget(),
             carbonEventHandler,
             specs.count,
             &specs,
             Unmanaged.passUnretained(self).toOpaque(),
-            &installed
+            &installedHandler
         )
-        guard installStatus == noErr else { return }
+        guard status == noErr else { return }
+        lock.lock()
+        eventHandler = installedHandler
+        lock.unlock()
+    }
 
+    private func registerCurrentShortcut() {
+        let shortcut = GlobalShortcutStore.current
         var registered: EventHotKeyRef?
-        let registerStatus = RegisterEventHotKey(
-            UInt32(kVK_ANSI_R),
-            UInt32(cmdKey | shiftKey),
+        let status = RegisterEventHotKey(
+            shortcut.keyCode,
+            shortcut.modifiers,
             EventHotKeyID(signature: signature, id: 1),
             GetEventDispatcherTarget(),
             0,
             &registered
         )
-        guard registerStatus == noErr, let registered else { return }
-
+        guard status == noErr, let registered else { return }
         lock.lock()
-        eventHandler = installed
         hotKey = registered
         lock.unlock()
     }
@@ -78,13 +106,48 @@ private final class HotkeyCenter: @unchecked Sendable {
         guard status == noErr, hotKeyID.signature == signature else {
             return status == noErr ? OSStatus(eventNotHandledErr) : status
         }
-        if kind == kEventHotKeyReleased {
+        if kind == kEventHotKeyPressed {
             lock.lock()
-            let handler = handler
+            isDown = true
             lock.unlock()
-            handler?()
+            return noErr
         }
+        fireIfDown()
         return noErr
+    }
+
+    private func installKeyUpMonitors() {
+        guard Thread.isMainThread else { return }
+        let mask: NSEvent.EventTypeMask = [.keyUp]
+        if globalKeyUp == nil {
+            globalKeyUp = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+                self?.noteKeyUp(event)
+            }
+        }
+        if localKeyUp == nil {
+            localKeyUp = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                self?.noteKeyUp(event)
+                return event
+            }
+        }
+    }
+
+    private func noteKeyUp(_ event: NSEvent) {
+        let code = GlobalShortcutStore.current.keyCode
+        guard UInt32(event.keyCode) == code else { return }
+        fireIfDown()
+    }
+
+    private func fireIfDown() {
+        lock.lock()
+        guard isDown else {
+            lock.unlock()
+            return
+        }
+        isDown = false
+        let handler = handler
+        lock.unlock()
+        handler?()
     }
 }
 

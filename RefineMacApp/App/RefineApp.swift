@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import RefineMacSystem
 
 @main
 struct RefineApp: App {
@@ -25,6 +26,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         bootstrap.start()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(windowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: nil
+        )
+        if !bootstrap.setupComplete {
+            openGuide()
+        }
+    }
+
+    func openGuide() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    }
+
+    @objc
+    private func windowWillClose(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.returnToMenuBarIfIdle()
+        }
+    }
+
+    private func returnToMenuBarIfIdle() {
+        let hasVisibleWindow = NSApp.windows.contains { window in
+            window.isVisible && !(window is FloatingPanel)
+        }
+        if !hasVisibleWindow {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -48,11 +80,16 @@ struct MenuBarMenu: View {
                 NSApp.activate(ignoringOtherApps: true)
                 openWindow(id: "history")
             }
-            SettingsLink {
-                Text("API Key…")
+            Button("API Key…") {
+                NSApp.setActivationPolicy(.regular)
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
             }
             Divider()
-            Text("默认热键 ⌘⇧R")
+            if !bootstrap.setupComplete {
+                Text("密钥引导未完成")
+            }
+            Text("热键 \(GlobalShortcutStore.current.display)")
             Button("退出") {
                 NSApp.terminate(nil)
             }

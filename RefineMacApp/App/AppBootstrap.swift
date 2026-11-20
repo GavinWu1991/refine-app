@@ -10,6 +10,7 @@ final class AppBootstrap {
     private(set) var keys: KeySetupModel?
     private(set) var panel: PanelController?
     private(set) var launchError: String?
+    private(set) var setupComplete = false
     private var didStart = false
 
     func start() {
@@ -30,7 +31,12 @@ final class AppBootstrap {
                 await NoOpSyncEngine().start()
             }
             history = HistoryModel(repository: records)
-            self.keys = KeySetupModel(store: keys, preferences: preferences)
+            let keyModel = KeySetupModel(store: keys, preferences: preferences)
+            keyModel.onCredentialsChanged = { [weak self] in
+                self?.refreshSetupState()
+            }
+            self.keys = keyModel
+            refreshSetupState()
             panel = PanelController(
                 model: PolishPanelModel(
                     records: records,
@@ -52,6 +58,16 @@ final class AppBootstrap {
             }
         } catch {
             launchError = userMessage(for: error)
+        }
+    }
+
+    func refreshSetupState() {
+        let preferences = UserDefaultsProviderPreferences()
+        let store = KeychainService()
+        setupComplete = ModelProvider.allCases.contains { provider in
+            guard let key = try? store.load(provider: provider) else { return false }
+            let present = !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return present && preferences.connectivityStatus(for: provider) == .accepted
         }
     }
 }
