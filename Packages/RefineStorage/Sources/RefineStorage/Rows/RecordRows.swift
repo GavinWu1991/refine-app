@@ -1,0 +1,159 @@
+import Foundation
+import GRDB
+import RefineCore
+
+struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
+    static let databaseTableName = "polish_records"
+
+    var id: String
+    var sourceText: String
+    var polishedText: String?
+    var sourceAppBundleID: String?
+    var sourceAppName: String?
+    var tone: String?
+    var targetLocale: String?
+    var provider: String?
+    var model: String?
+    var promptVersion: String?
+    var adoptionState: String
+    var adoptedAt: String?
+    var extractionState: String
+    var createdAt: String
+    var updatedAt: String
+    var deletedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case sourceText = "source_text"
+        case polishedText = "polished_text"
+        case sourceAppBundleID = "source_app_bundle_id"
+        case sourceAppName = "source_app_name"
+        case tone
+        case targetLocale = "target_locale"
+        case provider
+        case model
+        case promptVersion = "prompt_version"
+        case adoptionState = "adoption_state"
+        case adoptedAt = "adopted_at"
+        case extractionState = "extraction_state"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case deletedAt = "deleted_at"
+    }
+
+    func toDomain() -> PolishRecord {
+        PolishRecord(
+            id: id,
+            sourceText: sourceText,
+            polishedText: polishedText,
+            sourceAppBundleID: sourceAppBundleID,
+            sourceAppName: sourceAppName,
+            tone: tone,
+            targetLocale: targetLocale,
+            provider: provider,
+            model: model,
+            promptVersion: promptVersion,
+            adoptionState: adoptionState,
+            adoptedAt: adoptedAt,
+            extractionState: extractionState,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            deletedAt: deletedAt
+        )
+    }
+
+    static func fromDomain(_ record: PolishRecord) -> PolishRecordRow {
+        PolishRecordRow(
+            id: record.id,
+            sourceText: record.sourceText,
+            polishedText: record.polishedText,
+            sourceAppBundleID: record.sourceAppBundleID,
+            sourceAppName: record.sourceAppName,
+            tone: record.tone,
+            targetLocale: record.targetLocale,
+            provider: record.provider,
+            model: record.model,
+            promptVersion: record.promptVersion,
+            adoptionState: record.adoptionState,
+            adoptedAt: record.adoptedAt,
+            extractionState: record.extractionState,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt,
+            deletedAt: record.deletedAt
+        )
+    }
+}
+
+struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable {
+    static let databaseTableName = "knowledge_points"
+
+    var id: String
+    var polishRecordID: String?
+    var kind: String
+    var title: String
+    var sourceSpan: String?
+    var preferredText: String
+    var rationale: String?
+    var confidence: Double?
+    var schemaVersion: String
+    var extractorProvider: String?
+    var extractorModel: String?
+    var createdAt: String
+    var updatedAt: String
+    var deletedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case polishRecordID = "polish_record_id"
+        case kind
+        case title
+        case sourceSpan = "source_span"
+        case preferredText = "preferred_text"
+        case rationale
+        case confidence
+        case schemaVersion = "schema_version"
+        case extractorProvider = "extractor_provider"
+        case extractorModel = "extractor_model"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case deletedAt = "deleted_at"
+    }
+
+    func toDomain() -> KnowledgePoint {
+        KnowledgePoint(
+            id: id,
+            polishRecordID: polishRecordID,
+            kind: kind,
+            title: title,
+            sourceSpan: sourceSpan,
+            preferredText: preferredText,
+            rationale: rationale,
+            confidence: confidence,
+            schemaVersion: schemaVersion,
+            extractorProvider: extractorProvider,
+            extractorModel: extractorModel,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            deletedAt: deletedAt
+        )
+    }
+
+    static func fromDomain(_ point: KnowledgePoint) -> KnowledgePointRow {
+        KnowledgePointRow(
+            id: point.id,
+            polishRecordID: point.polishRecordID,
+            kind: point.kind,
+            title: point.title,
+            sourceSpan: point.sourceSpan,
+            preferredText: point.preferredText,
+            rationale: point.rationale,
+            confidence: point.confidence,
+            schemaVersion: point.schemaVersion,
+            extractorProvider: point.extractorProvider,
+            extractorModel: point.extractorModel,
+            createdAt: point.createdAt,
+            updatedAt: point.updatedAt,
+            deletedAt: point.deletedAt
+        )
+    }
+}

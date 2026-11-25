@@ -1,0 +1,109 @@
+import AppKit
+import SwiftUI
+
+struct GlassButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        GlassButtonLabel(configuration: configuration)
+    }
+}
+
+extension ButtonStyle where Self == GlassButtonStyle {
+    static var glass: GlassButtonStyle { GlassButtonStyle() }
+}
+
+private struct GlassButtonLabel: View {
+    let configuration: ButtonStyleConfiguration
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        configuration.label
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .foregroundStyle(.primary)
+            .background {
+                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius)
+                    .fill(fill)
+            }
+            .background {
+                HoverSheen(isPressed: configuration.isPressed, active: !reduceTransparency)
+                    .clipShape(RoundedRectangle(cornerRadius: GlassMetrics.controlRadius))
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius)
+                    .strokeBorder(
+                        GlassMetrics.strokeColor(reduceTransparency: reduceTransparency),
+                        lineWidth: GlassMetrics.strokeWidth
+                    )
+                    .allowsHitTesting(false)
+            }
+    }
+
+    private var fill: AnyShapeStyle {
+        if reduceTransparency {
+            AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+        } else {
+            AnyShapeStyle(Material.ultraThinMaterial)
+        }
+    }
+}
+
+private struct HoverSheen: NSViewRepresentable {
+    var isPressed: Bool
+    var active: Bool
+
+    func makeNSView(context: Context) -> HoverTrackingView {
+        let view = HoverTrackingView()
+        view.isPressed = isPressed
+        view.active = active
+        return view
+    }
+
+    func updateNSView(_ view: HoverTrackingView, context: Context) {
+        view.isPressed = isPressed
+        view.active = active
+        view.needsDisplay = true
+    }
+}
+
+private final class HoverTrackingView: NSView {
+    var isPressed = false
+    var active = true
+    private var hovering = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self
+        ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard active, hovering || isPressed else { return }
+        let gradient = NSGradient(colors: [
+            NSColor.white.withAlphaComponent(isPressed ? 0.08 : 0.16),
+            NSColor.white.withAlphaComponent(0.02),
+        ])
+        gradient?.draw(in: bounds, angle: -90)
+    }
+}
