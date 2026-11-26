@@ -8,7 +8,7 @@ enum CancellableLineStream {
                     let (bytes, response) = try await session.bytes(for: request)
                     try Task.checkCancellation()
                     guard let http = response as? HTTPURLResponse else {
-                        continuation.finish(throwing: LLMError.invalidResponse)
+                        continuation.finish(throwing: PolishFailure.provider(message: "响应无法识别。"))
                         return
                     }
                     guard (200..<300).contains(http.statusCode) else {
@@ -19,7 +19,8 @@ enum CancellableLineStream {
                             body.append(line)
                             if body.count > 4_000 { break }
                         }
-                        continuation.finish(throwing: LLMError.http(status: http.statusCode, body: body))
+                        // The body is only used to classify the failure; it is never forwarded.
+                        continuation.finish(throwing: PolishFailure.classify(httpStatus: http.statusCode, body: body))
                         return
                     }
                     for try await line in bytes.lines {
@@ -27,10 +28,12 @@ enum CancellableLineStream {
                         continuation.yield(line)
                     }
                     continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish(throwing: CancellationError())
                 } catch {
-                    continuation.finish(throwing: error)
+                    if PolishFailure.isCancellation(error) || Task.isCancelled {
+                        continuation.finish(throwing: CancellationError())
+                    } else {
+                        continuation.finish(throwing: PolishFailure.classify(error: error))
+                    }
                 }
             }
             continuation.onTermination = { @Sendable _ in

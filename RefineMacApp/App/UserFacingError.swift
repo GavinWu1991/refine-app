@@ -23,8 +23,6 @@ func userMessage(for error: Error) -> String {
             return "模型请求失败（HTTP \(status)）。"
         case .refused:
             return "模型拒绝了这次请求。"
-        case .truncated:
-            return "模型输出被截断。"
         case .schemaRejected:
             return "结构化输出被服务端拒绝。"
         case .invalidURL, .invalidResponse, .emptyContent:
@@ -36,5 +34,45 @@ func userMessage(for error: Error) -> String {
         return ""
     default:
         return "出了点问题。请再试一次。"
+    }
+}
+
+/// Card-level text for a failed polish stream. Never includes request or response bodies.
+func failureMessage(_ failure: PolishFailure) -> String {
+    switch failure {
+    case .authRejected:
+        return "密钥被拒绝。请在设置里检查这家提供商的密钥。"
+    case .timedOut, .network:
+        return "联系不上提供商。请检查网络后重试。"
+    case .rateLimited:
+        return "提供商正在限流，稍后重试。"
+    case .quotaExhausted:
+        return "这家提供商的额度不足。"
+    case .serverError:
+        return "提供商服务异常，稍后重试。"
+    case .provider(let message):
+        return "提供商返回错误：\(message)"
+    case .emptyOrMalformed:
+        return "无结果。"
+    }
+}
+
+/// Text for a replacement that did not land. Every case is followed by the 「仅复制」 option in the UI.
+func replacementMessage(_ failure: ReplacementFailure) -> String {
+    switch failure {
+    case .anchorMissing:
+        return "找不到原来的选区了（可能已经重新获取）。可以改用「仅复制」。"
+    case .appUnavailable:
+        return "原应用已经关闭或无法切回前台。可以改用「仅复制」。"
+    case .secureField:
+        return "当前是密码框，不写入。可以改用「仅复制」。"
+    case .selectionChanged:
+        return "选区已经变化，没有替换。可以改用「仅复制」。"
+    case .timedOut:
+        return "原应用没有及时回应，已放弃替换。可以改用「仅复制」。"
+    case .pasteFailed:
+        return "粘贴没有发出，原文没有改动。可以改用「仅复制」。"
+    case .accessibilityDenied:
+        return "需要辅助功能权限才能替换。可以改用「仅复制」，或前往系统设置开启权限。"
     }
 }

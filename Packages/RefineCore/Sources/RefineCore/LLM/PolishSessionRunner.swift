@@ -1,0 +1,91 @@
+import Foundation
+
+/// Runs one polish session: one stream per tone, all in parallel under one task group.
+///
+/// Each tone reports its own `started`, `delta`, and `finished` / `failed` events. A failing tone
+/// never affects the others. Cancelling the consumer's task cancels every tone stream, and a
+/// cancelled tone reports nothing (cancellation is not a failure).
+public struct PolishSessionRunner: Sendable {
+    public init() {}
+
+    public func run(
+        sessionID: UUID,
+        client: any PolishStreaming,
+        sourceText: String,
+        targetLocale: String? = nil,
+        credentials: LLMCredentials,
+        tones: [TonePreset],
+        attempts: [TonePreset: Int]
+    ) -> AsyncStream<PolishSessionEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                await withTaskGroup(of: Void.self) { group in
+                    for tone in tones {
+                        let attempt = attempts[tone] ?? 1
+                        let request = PolishRequest(
+                            sourceText: sourceText,
+                            tone: tone,
+                            targetLocale: targetLocale,
+                            credentials: credentials
+                        )
+                        group.addTask {
+                            await Self.runTone(
+                                sessionID: sessionID,
+                                client: client,
+                                request: request,
+                                attempt: attempt,
+                                continuation: continuation
+                            )
+                        }
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { @Sendable _ in
+                task.cancel()
+            }
+        }
+    }
+
+    private static func runTone(
+        sessionID: UUID,
+        client: any PolishStreaming,
+        request: PolishRequest,
+        attempt: Int,
+        continuation: AsyncStream<PolishSessionEvent>.Continuation
+    ) async {
+        let tone = request.tone
+        // Cancelled tones emit nothing: cancellation discards output and is never a failure.
+        func emit(_ kind: PolishSessionEvent.Kind) {
+            guard !Task.isCancelled else { return }
+            continuation.yield(PolishSessionEvent(sessionID: sessionID, tone: tone, attempt: attempt, kind: kind))
+        }
+
+        emit(.started)
+        var sawDelta = false
+        do {
+            for try await chunk in client.stream(request) {
+                try Task.checkCancellation()
+                switch chunk {
+                case .delta(let piece):
+                    guard !piece.isEmpty else { continue }
+                    sawDelta = true
+                    emit(.delta(piece))
+                case .finished(let truncated):
+                    if sawDelta {
+                        emit(.finished(truncated: truncated))
+                    } else {
+                        emit(.failed(.emptyOrMalformed))
+                    }
+                    return
+                }
+            }
+            // The stream ended without a terminal chunk. A cancelled stream may end this way too.
+            guard !Task.isCancelled else { return }
+            emit(.failed(sawDelta ? .network : .emptyOrMalformed))
+        } catch {
+            if PolishFailure.isCancellation(error) || Task.isCancelled { return }
+            emit(.failed(PolishFailure.classify(error: error)))
+        }
+    }
+}

@@ -12,7 +12,11 @@ final class PanelController {
     private let dismissMonitor: PanelDismissMonitor
     private var isCapturing = false
 
-    init(model: PolishPanelModel, capture: TextCaptureService = TextCaptureService()) {
+    init(
+        model: PolishPanelModel,
+        capture: TextCaptureService = TextCaptureService(),
+        onOpenSettings: @escaping () -> Void
+    ) {
         self.model = model
         self.capture = capture
         let panel = FloatingPanel()
@@ -23,30 +27,35 @@ final class PanelController {
         monitor.onDismiss = {
             controller.dismiss()
         }
+        monitor.onAdopt = { index in
+            controller.adopt(index)
+        }
+        model.onFinished = {
+            controller.dismiss()
+        }
         panel.embed(PolishPanelView(
             model: model,
             onRecapture: { controller.recapture() },
             onClose: { controller.dismiss() },
-            onNeedsKeyWindow: { controller.makeKey() }
+            onNeedsKeyWindow: { controller.makeKey() },
+            onOpenSettings: onOpenSettings
         ))
         controller.owner = self
     }
 
     func recapture() async {
         guard !isCapturing else { return }
-        if panel.isVisible,
-           model.isDraft,
-           !model.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return
-        }
         isCapturing = true
         defer { isCapturing = false }
+        // Cancel any in-flight streams or adoption immediately before capturing the new selection.
+        model.cancelAndDismiss()
         let target = tracker.refineIsFrontmost ? tracker.lastExternalPID : nil
         let selection = await capture.captureSelection(targeting: target)
         show(selection)
     }
 
     private func show(_ selection: CapturedSelection) {
+        // `apply` cancels the previous session and any adoption still in flight.
         model.apply(selection)
         if let frame = selection.frame {
             panel.place(near: frame)
@@ -78,10 +87,18 @@ private final class UnownedBox {
         self.model = model
     }
 
+    /// Esc, the close button, and a successful adoption all end here. The session is cancelled first,
+    /// so nothing is written after the panel hides.
     func dismiss() {
-        model.cancel()
+        model.cancelAndDismiss()
         panel.orderOut(nil)
         monitor.setEnabled(false)
+    }
+
+    func adopt(_ index: Int) {
+        let tones = TonePreset.allCases
+        guard tones.indices.contains(index) else { return }
+        model.adopt(tones[index])
     }
 
     func recapture() {

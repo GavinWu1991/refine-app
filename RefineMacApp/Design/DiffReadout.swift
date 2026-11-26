@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import RefineCore
 
@@ -6,8 +7,6 @@ struct DiffReadout: View {
     var fallback: String
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
-
     var body: some View {
         Text(attributed)
             .foregroundStyle(.primary)
@@ -28,18 +27,16 @@ struct DiffReadout: View {
             piece.foregroundColor = .primary
             switch change {
             case .insert:
+                // Solid underline: the mark carries the meaning, not the green fill.
                 piece.backgroundColor = .green.opacity(wash)
-                if differentiateWithoutColor {
-                    piece.underlineStyle = .single
-                }
+                piece.underlineStyle = .single
             case .delete:
                 piece.backgroundColor = .red.opacity(wash)
                 piece.strikethroughStyle = .single
             case .move:
+                // Dashed underline marks text that moved; it is the only cue besides the orange fill.
                 piece.backgroundColor = .orange.opacity(wash)
-                if differentiateWithoutColor {
-                    piece.underlineStyle = .single
-                }
+                piece.appKit.underlineStyle = [.single, .patternDash]
             case .equal:
                 break
             }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import RefineCore
 import RefineMacSystem
@@ -41,6 +42,7 @@ final class AppBootstrap {
                 model: PolishPanelModel(
                     records: records,
                     credentials: credentials,
+                    providers: LiveProviderSnapshot(keys: keys, preferences: preferences),
                     replacer: TextReplacementService(),
                     copyText: { text in
                         PasteboardClipboard().copy(text)
@@ -48,7 +50,8 @@ final class AppBootstrap {
                     onAdopted: { record, adoptedCredentials in
                         learning.start(record: record, credentials: adoptedCredentials)
                     }
-                )
+                ),
+                onOpenSettings: { AppBootstrap.openSettings() }
             )
             let panel = panel
             HotkeyManager.onPolish {
@@ -59,6 +62,13 @@ final class AppBootstrap {
         } catch {
             launchError = userMessage(for: error)
         }
+    }
+
+    /// Brings up the Settings window (where API keys and the default provider live).
+    static func openSettings() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 
     func refreshSetupState() {

@@ -7,6 +7,7 @@ struct PolishPanelView: View {
     var onRecapture: () -> Void
     var onClose: () -> Void
     var onNeedsKeyWindow: () -> Void
+    var onOpenSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -16,18 +17,6 @@ struct PolishPanelView: View {
                 Spacer()
                 Button("关闭", action: onClose)
                     .buttonStyle(.glass)
-                Picker("语气", selection: $model.tone) {
-                    ForEach(TonePreset.allCases) { tone in
-                        Text(tone.title).tag(tone)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 220)
-            }
-            Picker("提供商", selection: $model.provider) {
-                ForEach(ModelProvider.allCases) { provider in
-                    Text(provider.displayName).tag(provider)
-                }
             }
             GlassCard {
                 TextEditor(text: $model.sourceText)
@@ -44,10 +33,6 @@ struct PolishPanelView: View {
                         }
                     }
             }
-            GlassCard {
-                DiffReadout(diff: model.diff, fallback: model.polishedText)
-                    .frame(minHeight: 70, alignment: .topLeading)
-            }
             if !model.accessibilityTrusted {
                 Text("需要允许辅助功能，才能读取其他应用里的选中文字。")
                     .font(.callout)
@@ -62,22 +47,17 @@ struct PolishPanelView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            if case .failed(let message) = model.phase {
-                Text(message)
-                    .font(.callout)
-                    .foregroundStyle(.red)
-            }
+            content
             HStack {
                 Button("重新获取", action: onRecapture)
-                Button(model.phase == .streaming ? "润色中…" : "润色") {
-                    onNeedsKeyWindow()
-                    model.polish()
-                }
-                .disabled(model.phase == .streaming)
                 Spacer()
-                Button("仅复制") { model.adopt(replacing: false) }
-                Button("替换") { model.adopt(replacing: true) }
-                    .keyboardShortcut(.return, modifiers: [])
+                if model.origin == .draft && !model.isPartialPreview {
+                    Button("润色") {
+                        onNeedsKeyWindow()
+                        model.startSession()
+                    }
+                    .keyboardShortcut(.return, modifiers: .command)
+                }
             }
             .buttonStyle(.glass)
         }
@@ -93,6 +73,48 @@ struct PolishPanelView: View {
         .onKeyPress(.escape) {
             onClose()
             return .handled
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch model.phase {
+        case .noProvider:
+            HStack {
+                Text("还没有可用的提供商。先在设置里保存一个 API Key。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("打开设置") {
+                    onNeedsKeyWindow()
+                    onOpenSettings()
+                }
+                .buttonStyle(.glass)
+            }
+        case .idle:
+            EmptyView()
+        case .partialPreview:
+            EmptyView()
+        case .running:
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
+                        ToneCardView(
+                            card: card,
+                            shortcutNumber: index + 1,
+                            origin: model.origin,
+                            onRetry: { model.retry(card.tone) },
+                            onOpenSettings: {
+                                onNeedsKeyWindow()
+                                onOpenSettings()
+                            },
+                            onAdopt: { copyOnly in
+                                model.adopt(card.tone, copyOnly: copyOnly)
+                            }
+                        )
+                    }
+                }
+            }
         }
     }
 }

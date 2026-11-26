@@ -26,6 +26,23 @@ struct UserDefaultsProviderPreferences: Sendable {
         UserDefaults.standard.set(timestamp, forKey: key("connectivityAt", provider))
     }
 
+    func connectivityCheckedAt(for provider: ModelProvider) -> String? {
+        UserDefaults.standard.string(forKey: key("connectivityAt", provider))
+    }
+
+    /// The provider the user picked as default in settings. Not a secret; never written to the Keychain.
+    func preferredProvider() -> ModelProvider? {
+        UserDefaults.standard.string(forKey: "refine.preferredProvider").flatMap(ModelProvider.init(rawValue:))
+    }
+
+    func savePreferredProvider(_ provider: ModelProvider?) {
+        if let provider {
+            UserDefaults.standard.set(provider.rawValue, forKey: "refine.preferredProvider")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "refine.preferredProvider")
+        }
+    }
+
     func clearConnectivity(for provider: ModelProvider) {
         UserDefaults.standard.removeObject(forKey: key("connectivity", provider))
         UserDefaults.standard.removeObject(forKey: key("connectivityAt", provider))
@@ -48,5 +65,28 @@ struct LiveCredentials: ModelCredentialProviding {
         let model = preferences.model(for: provider).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let baseURL = URL(string: base), !model.isEmpty else { return nil }
         return LLMCredentials(provider: provider, apiKey: apiKey, baseURL: baseURL, model: model)
+    }
+}
+
+/// Adapts the Keychain and UserDefaults into the provider snapshot the panel uses for selection.
+struct LiveProviderSnapshot: ProviderSnapshotProviding {
+    var keys: any APIKeyStore
+    var preferences: UserDefaultsProviderPreferences
+
+    func providerStates() -> [ProviderState] {
+        ModelProvider.allCases.map { provider in
+            let stored = try? keys.load(provider: provider)
+            let hasKey = stored.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+            return ProviderState(
+                provider: provider,
+                hasKey: hasKey,
+                status: preferences.connectivityStatus(for: provider),
+                checkedAt: preferences.connectivityCheckedAt(for: provider)
+            )
+        }
+    }
+
+    func preferredProvider() -> ModelProvider? {
+        preferences.preferredProvider()
     }
 }
