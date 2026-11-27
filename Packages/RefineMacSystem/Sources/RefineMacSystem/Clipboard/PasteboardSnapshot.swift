@@ -6,6 +6,8 @@ public struct PasteboardSnapshot: Sendable {
     }
 
     private var items: [Item]
+    /// `NSPasteboard.changeCount` when the snapshot was taken.
+    public private(set) var changeCount: Int
 
     @MainActor
     public static func take() -> PasteboardSnapshot {
@@ -19,7 +21,7 @@ public struct PasteboardSnapshot: Sendable {
             }
             return Item(payloads: payloads)
         }
-        return PasteboardSnapshot(items: items)
+        return PasteboardSnapshot(items: items, changeCount: pasteboard.changeCount)
     }
 
     @MainActor

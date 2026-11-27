@@ -14,8 +14,15 @@ public struct PolishRequest: Sendable {
     }
 }
 
+/// One element of a polish stream. `delta` is an increment, never the accumulated text.
+/// `finished` is the normal end; `truncated` means the provider stopped at its length limit.
+public enum PolishChunk: Sendable, Equatable {
+    case delta(String)
+    case finished(truncated: Bool)
+}
+
 public protocol PolishStreaming: Sendable {
-    func stream(_ request: PolishRequest) -> AsyncThrowingStream<String, Error>
+    func stream(_ request: PolishRequest) -> AsyncThrowingStream<PolishChunk, Error>
 }
 
 public struct OpenAICompatibleClient: PolishStreaming, Sendable {
@@ -25,9 +32,9 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
         self.session = session
     }
 
-    public func stream(_ request: PolishRequest) -> AsyncThrowingStream<String, Error> {
+    public func stream(_ request: PolishRequest) -> AsyncThrowingStream<PolishChunk, Error> {
         guard let url = LLMHTTP.endpoint(base: request.credentials.baseURL, path: "chat/completions") else {
-            return failing(LLMError.invalidURL)
+            return failing(.provider(message: "Base URL 无效。"))
         }
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
@@ -50,7 +57,7 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
             ],
         ]
         guard let data = try? LLMHTTP.jsonBody(body) else {
-            return failing(LLMError.invalidResponse)
+            return failing(.provider(message: "请求无法编码。"))
         }
         urlRequest.httpBody = data
         return parse(CancellableLineStream.make(request: urlRequest, session: session), anthropic: false)
@@ -64,9 +71,9 @@ public struct AnthropicClient: PolishStreaming, Sendable {
         self.session = session
     }
 
-    public func stream(_ request: PolishRequest) -> AsyncThrowingStream<String, Error> {
+    public func stream(_ request: PolishRequest) -> AsyncThrowingStream<PolishChunk, Error> {
         guard let url = LLMHTTP.endpoint(base: request.credentials.baseURL, path: "v1/messages") else {
-            return failing(LLMError.invalidURL)
+            return failing(.provider(message: "Base URL 无效。"))
         }
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
@@ -77,7 +84,7 @@ public struct AnthropicClient: PolishStreaming, Sendable {
         urlRequest.setValue(LLMHTTP.anthropicVersion, forHTTPHeaderField: "anthropic-version")
         let body: [String: Any] = [
             "model": request.credentials.model,
-            "max_tokens": 1024,
+            "max_tokens": 4096,
             "temperature": 0,
             "stream": true,
             "system": FastLoopPrompts.system,
@@ -90,7 +97,7 @@ public struct AnthropicClient: PolishStreaming, Sendable {
             ],
         ]
         guard let data = try? LLMHTTP.jsonBody(body) else {
-            return failing(LLMError.invalidResponse)
+            return failing(.provider(message: "请求无法编码。"))
         }
         urlRequest.httpBody = data
         return parse(CancellableLineStream.make(request: urlRequest, session: session), anthropic: true)
@@ -104,41 +111,55 @@ public struct AnthropicClient: PolishStreaming, Sendable {
     }
 }
 
-private func failing(_ error: LLMError) -> AsyncThrowingStream<String, Error> {
+private func failing(_ error: PolishFailure) -> AsyncThrowingStream<PolishChunk, Error> {
     AsyncThrowingStream { continuation in
         continuation.finish(throwing: error)
     }
 }
 
-private func parse(_ lines: AsyncThrowingStream<String, Error>, anthropic: Bool) -> AsyncThrowingStream<String, Error> {
+private func parse(_ lines: AsyncThrowingStream<String, Error>, anthropic: Bool) -> AsyncThrowingStream<PolishChunk, Error> {
     AsyncThrowingStream { continuation in
         let task = Task {
             var parser = AnthropicSSEParser()
+            var sawDelta = false
             do {
                 for try await line in lines {
                     try Task.checkCancellation()
-                    let event = anthropic ? parser.consume(line) : OpenAISSE.consume(line)
-                    switch event {
-                    case .delta(let text):
-                        continuation.yield(text)
-                    case .done:
-                        continuation.finish()
-                        return
-                    case .truncated:
-                        continuation.finish(throwing: LLMError.truncated)
-                        return
-                    case .failure(let message):
-                        continuation.finish(throwing: LLMError.http(status: 200, body: message))
-                        return
-                    case .ignored:
-                        break
+                    let events = anthropic ? [parser.consume(line)] : OpenAISSE.consumeAll(line)
+                    for event in events {
+                        switch event {
+                        case .delta(let text):
+                            sawDelta = true
+                            continuation.yield(.delta(text))
+                        case .done:
+                            continuation.yield(.finished(truncated: false))
+                            continuation.finish()
+                            return
+                        case .truncated:
+                            continuation.yield(.finished(truncated: true))
+                            continuation.finish()
+                            return
+                        case .failure(let message):
+                            continuation.finish(throwing: PolishFailure.provider(message: String(message.prefix(200))))
+                            return
+                        case .malformed:
+                            continuation.finish(throwing: PolishFailure.emptyOrMalformed)
+                            return
+                        case .ignored:
+                            break
+                        }
                     }
                 }
-                continuation.finish()
-            } catch is CancellationError {
-                continuation.finish(throwing: CancellationError())
+                // The line stream ended without a terminal frame. Deltas before the cut mean the
+                // connection was interrupted; no deltas at all means the provider returned nothing usable.
+                try Task.checkCancellation()
+                continuation.finish(throwing: sawDelta ? PolishFailure.network : PolishFailure.emptyOrMalformed)
             } catch {
-                continuation.finish(throwing: error)
+                if PolishFailure.isCancellation(error) || Task.isCancelled {
+                    continuation.finish(throwing: CancellationError())
+                } else {
+                    continuation.finish(throwing: PolishFailure.classify(error: error))
+                }
             }
         }
         continuation.onTermination = { @Sendable _ in

@@ -1,22 +1,27 @@
 import AppKit
 import CoreGraphics
 
-/// Hides the nonactivating polish panel when Esc is pressed.
+/// Handles the panel's keys while it is visible: Esc dismisses it, and Cmd+1/2/3 adopt a card.
 ///
-/// Selection mode may not be key, so SwiftUI `onKeyPress` does not always see Esc.
-/// A session event tap uses the same Accessibility permission as text capture and
-/// swallows only Esc. Mouse events stay with the panel so buttons and resizing work.
+/// Selection mode may not be key, so SwiftUI `onKeyPress` does not always see these keys. A session
+/// event tap uses the same Accessibility permission as text capture. It swallows only the keys it
+/// handles, so the source app never sees Esc or Cmd+1/2/3 while the panel is up. Mouse events are not
+/// touched, so buttons and resizing keep working.
 @MainActor
 final class PanelDismissMonitor: NSObject {
     var onDismiss: () -> Void = {}
+    /// Called with the card index (0 for Casual, 1 for Technical, 2 for Formal).
+    var onAdopt: (Int) -> Void = { _ in }
 
     private weak var panel: FloatingPanel?
     private var isActive = false
     private var menuIsTracking = false
-    private var didInstall = false
+    private var didRegisterNotifications = false
     private var escTap: CFMachPort?
     private var escRunLoopSource: CFRunLoopSource?
     private var localMonitor: Any?
+    /// Key codes whose key-down we consumed. Their key-up is consumed too, so no app sees half a key.
+    private var swallowedKeyUps = Set<Int64>()
 
     init(panel: FloatingPanel) {
         self.panel = panel
@@ -28,6 +33,9 @@ final class PanelDismissMonitor: NSObject {
             installIfNeeded()
         }
         isActive = enabled
+        if !enabled {
+            swallowedKeyUps.removeAll()
+        }
         guard let escTap else { return }
         CGEvent.tapEnable(tap: escTap, enable: enabled)
     }
@@ -42,42 +50,72 @@ final class PanelDismissMonitor: NSObject {
         CGEvent.tapEnable(tap: escTap, enable: true)
     }
 
-    fileprivate func shouldDismissEscape(keyCode: Int64, flagBits: UInt64) -> Bool {
+    /// Decides whether a key event is ours. Returns `true` to swallow it.
+    /// - Parameters:
+    ///   - isDown: `true` for key-down, `false` for key-up.
+    ///   - hasCommand: Command is held.
+    ///   - hasOtherModifiers: Shift, Option, or Control is held.
+    fileprivate func handleKey(keyCode: Int64, isDown: Bool, hasCommand: Bool, hasOtherModifiers: Bool) -> Bool {
         guard isActive, panel?.isVisible == true, !menuIsTracking else { return false }
-        guard keyCode == Int64(Self.escapeKeyCode) else { return false }
-        let flags = CGEventFlags(rawValue: flagBits)
-        guard flags.isDisjoint(with: Self.blockingCGFlags) else { return false }
-        onDismiss()
-        return true
+
+        if !isDown {
+            return swallowedKeyUps.remove(keyCode) != nil
+        }
+        if keyCode == Int64(Self.escapeKeyCode), !hasCommand, !hasOtherModifiers {
+            swallowedKeyUps.insert(keyCode)
+            onDismiss()
+            return true
+        }
+        if hasCommand, !hasOtherModifiers, let index = Self.toneKeyCodes.firstIndex(of: keyCode) {
+            // A key-down for a key we already swallowed is auto-repeat: swallow it, adopt only once.
+            let isRepeat = swallowedKeyUps.contains(keyCode)
+            swallowedKeyUps.insert(keyCode)
+            if !isRepeat {
+                onAdopt(index)
+            }
+            return true
+        }
+        return false
     }
 
     private func installIfNeeded() {
-        guard !didInstall else { return }
-        didInstall = true
-        installEscapeTap()
-        installEscapeMonitorIfNeeded()
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(menuBeganTracking),
-            name: NSMenu.didBeginTrackingNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(menuEndedTracking),
-            name: NSMenu.didEndTrackingNotification,
-            object: nil
-        )
+        if !didRegisterNotifications {
+            didRegisterNotifications = true
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(menuBeganTracking),
+                name: NSMenu.didBeginTrackingNotification,
+                object: nil
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(menuEndedTracking),
+                name: NSMenu.didEndTrackingNotification,
+                object: nil
+            )
+        }
+        // Retry creating the event tap if Accessibility permission was granted after an earlier attempt.
+        if escTap == nil {
+            installEscapeTap()
+        }
+        if escTap != nil {
+            if let localMonitor {
+                NSEvent.removeMonitor(localMonitor)
+                self.localMonitor = nil
+            }
+        } else if localMonitor == nil {
+            installLocalMonitor()
+        }
     }
 
     private func installEscapeTap() {
-        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
             eventsOfInterest: mask,
-            callback: panelDismissEscapeTap,
+            callback: panelDismissKeyTap,
             userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else { return }
         escTap = tap
@@ -87,23 +125,23 @@ final class PanelDismissMonitor: NSObject {
         CGEvent.tapEnable(tap: tap, enable: false)
     }
 
-    private func installEscapeMonitorIfNeeded() {
+    /// Fallback when the event tap cannot be created: handles the same keys when the panel is key.
+    private func installLocalMonitor() {
         guard escTap == nil else { return }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let keyCode = event.keyCode
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            let keyCode = Int64(event.keyCode)
+            let isDown = event.type == .keyDown
             let flags = event.modifierFlags
             let handled = MainActor.assumeIsolated {
-                self?.consumeEscape(keyCode: keyCode, flags: flags) ?? false
+                self?.handleKey(
+                    keyCode: keyCode,
+                    isDown: isDown,
+                    hasCommand: flags.contains(.command),
+                    hasOtherModifiers: !flags.isDisjoint(with: [.shift, .option, .control])
+                ) ?? false
             }
             return handled ? nil : event
         }
-    }
-
-    private func consumeEscape(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
-        guard isActive, panel?.isVisible == true, !menuIsTracking else { return false }
-        guard keyCode == Self.escapeKeyCode, flags.isDisjoint(with: Self.blockingModifiers) else { return false }
-        onDismiss()
-        return true
     }
 
     @objc
@@ -117,11 +155,11 @@ final class PanelDismissMonitor: NSObject {
     }
 
     private static let escapeKeyCode: UInt16 = 53
-    private static let blockingModifiers: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
-    private static let blockingCGFlags: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl]
+    /// ANSI key codes for 1, 2, 3, in card order.
+    private static let toneKeyCodes: [Int64] = [18, 19, 20]
 }
 
-private func panelDismissEscapeTap(
+private func panelDismissKeyTap(
     _: CGEventTapProxy,
     type: CGEventType,
     event: CGEvent,
@@ -138,11 +176,19 @@ private func panelDismissEscapeTap(
         }
         return nil
     }
-    guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+    guard type == .keyDown || type == .keyUp else { return Unmanaged.passUnretained(event) }
     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-    let flagBits = event.flags.rawValue
-    let dismiss = MainActor.assumeIsolated { () -> Bool in
-        PanelDismissMonitor.from(bits: monitorBits)?.shouldDismissEscape(keyCode: keyCode, flagBits: flagBits) ?? false
+    let flags = event.flags
+    let hasCommand = flags.contains(.maskCommand)
+    let hasOther = !flags.isDisjoint(with: [.maskShift, .maskAlternate, .maskControl])
+    let isDown = type == .keyDown
+    let consumed = MainActor.assumeIsolated { () -> Bool in
+        PanelDismissMonitor.from(bits: monitorBits)?.handleKey(
+            keyCode: keyCode,
+            isDown: isDown,
+            hasCommand: hasCommand,
+            hasOtherModifiers: hasOther
+        ) ?? false
     }
-    return dismiss ? nil : Unmanaged.passUnretained(event)
+    return consumed ? nil : Unmanaged.passUnretained(event)
 }

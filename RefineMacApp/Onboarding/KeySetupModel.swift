@@ -12,6 +12,9 @@ final class KeySetupModel {
     private(set) var maskedKey = ""
     private(set) var status: ConnectivityStatus = .notChecked
     private(set) var message: String?
+    /// Providers that currently have a key in the Keychain. Used to limit the default-provider picker.
+    private(set) var keyedProviders: Set<ModelProvider> = []
+    private(set) var preferredProvider: ModelProvider?
     var onCredentialsChanged: () -> Void = {}
 
     private let store: any APIKeyStore
@@ -22,7 +25,23 @@ final class KeySetupModel {
     init(store: any APIKeyStore, preferences: UserDefaultsProviderPreferences) {
         self.store = store
         self.preferences = preferences
+        self.preferredProvider = preferences.preferredProvider()
         loadFields()
+        refreshKeyedProviders()
+    }
+
+    /// Picks the default provider used by new polish sessions. `nil` means automatic.
+    func setPreferredProvider(_ provider: ModelProvider?) {
+        preferences.savePreferredProvider(provider)
+        preferredProvider = provider
+        onCredentialsChanged()
+    }
+
+    private func refreshKeyedProviders() {
+        keyedProviders = Set(ModelProvider.allCases.filter { provider in
+            let stored = try? store.load(provider: provider)
+            return stored.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        })
     }
 
     var statusText: String {
@@ -64,6 +83,7 @@ final class KeySetupModel {
             try store.save(key: key, provider: provider)
             preferences.save(baseURL: baseURL, model: modelName, provider: provider)
             preferences.saveConnectivity(.notChecked, at: Timestamp.string(), provider: provider)
+            refreshKeyedProviders()
             draftKey = ""
             hasStoredKey = true
             maskedKey = KeyMask.display(key)
@@ -97,6 +117,11 @@ final class KeySetupModel {
         do {
             try store.delete(provider: provider)
             clearLocalKey()
+            refreshKeyedProviders()
+            if preferredProvider == provider {
+                preferences.savePreferredProvider(nil)
+                preferredProvider = nil
+            }
             message = "已从登录钥匙串删除。"
             onCredentialsChanged()
         } catch {

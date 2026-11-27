@@ -40,6 +40,15 @@ private struct KeySetupForm: View {
             .onChange(of: model.provider) { _, _ in
                 model.loadFields()
             }
+            Picker("默认提供商", selection: Binding(
+                get: { model.preferredProvider },
+                set: { model.setPreferredProvider($0) }
+            )) {
+                Text("自动").tag(ModelProvider?.none)
+                ForEach(ModelProvider.allCases.filter { model.keyedProviders.contains($0) }) { provider in
+                    Text(provider.displayName).tag(ModelProvider?.some(provider))
+                }
+            }
             TextField("Base URL", text: $model.baseURL)
             TextField("模型", text: $model.modelName)
             SecureField("API Key", text: $model.draftKey)

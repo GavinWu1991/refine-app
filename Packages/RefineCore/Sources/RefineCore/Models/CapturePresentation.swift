@@ -9,7 +9,8 @@ public enum CapturePresentation {
         route: CaptureRoute,
         bundleIdentifier: String?,
         appName: String?,
-        frame: SelectionFrame?
+        frame: SelectionFrame?,
+        anchorID: String? = nil
     ) -> CapturedSelection {
         let usable = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         if usable.isEmpty {
@@ -20,7 +21,8 @@ public enum CapturePresentation {
                 frame: frame,
                 isDraft: true,
                 route: .unavailable,
-                isPartialPreview: false
+                isPartialPreview: false,
+                anchorID: nil
             )
         }
         if rawText.count > fullLimit {
@@ -31,7 +33,8 @@ public enum CapturePresentation {
                 frame: frame,
                 isDraft: false,
                 route: route,
-                isPartialPreview: true
+                isPartialPreview: true,
+                anchorID: anchorID
             )
         }
         return CapturedSelection(
@@ -41,7 +44,8 @@ public enum CapturePresentation {
             frame: frame,
             isDraft: false,
             route: route,
-            isPartialPreview: false
+            isPartialPreview: false,
+            anchorID: anchorID
         )
     }
 }
