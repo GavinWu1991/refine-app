@@ -167,11 +167,11 @@ private struct KeySetupContent: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         GlassStatusBadge(
-                            text: model.isChecking ? "检查中…" : model.statusText,
-                            tone: model.isChecking
+                            text: model.isCheckingCurrentProvider ? "检查中…" : model.statusText,
+                            tone: model.isCheckingCurrentProvider
                                 ? .neutral
                                 : badgeTone(hasKey: model.hasStoredKey, status: model.status),
-                            isBusy: model.isChecking
+                            isBusy: model.isCheckingCurrentProvider
                         )
                     }
                 }
@@ -197,7 +197,7 @@ private struct KeySetupContent: View {
                 .buttonStyle(.glass)
 
                 if let message = model.message, !message.isEmpty {
-                    GlassNoticeBanner(message, tone: feedbackTone)
+                    GlassNoticeBanner(message, tone: model.messageTone)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -256,17 +256,6 @@ private struct KeySetupContent: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var feedbackTone: GlassStatusTone {
-        if model.isChecking { return .neutral }
-        guard model.hasStoredKey else { return .neutral }
-        switch model.status {
-        case .accepted: return .positive
-        case .rejected: return .negative
-        case .unreachable: return .warning
-        case .notChecked: return .neutral
         }
     }
 

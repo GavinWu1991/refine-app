@@ -36,8 +36,9 @@ final class KeySetupModel {
     private(set) var maskedKey = ""
     private(set) var status: ConnectivityStatus = .notChecked
     private(set) var lastCheckedAt: String?
-    private(set) var isChecking = false
+    private(set) var checkingProvider: ModelProvider?
     private(set) var message: String?
+    private(set) var messageTone: GlassStatusTone = .neutral
     /// Providers that currently have a key in the Keychain. Used to limit the default-provider picker.
     private(set) var keyedProviders: Set<ModelProvider> = []
     private(set) var providerStates: [ProviderState] = []
@@ -48,7 +49,17 @@ final class KeySetupModel {
     private let store: any APIKeyStore
     private let preferences: UserDefaultsProviderPreferences
     private let probe = ConnectivityProbe()
+    private var probeTask: Task<ConnectivityStatus, Never>?
+    private var probeToken: UUID?
     let shortcuts = ShortcutRecorderModel()
+
+    var isChecking: Bool {
+        checkingProvider != nil
+    }
+
+    var isCheckingCurrentProvider: Bool {
+        checkingProvider == provider
+    }
 
     init(store: any APIKeyStore, preferences: UserDefaultsProviderPreferences) {
         self.store = store
@@ -115,18 +126,31 @@ final class KeySetupModel {
     func applyPreset(_ preset: EndpointPreset) {
         baseURL = preset.baseURL
         modelName = preset.model
-        message = "已填入「\(preset.name)」预设，请点击「保存并检查」生效。"
+        setMessage("已填入「\(preset.name)」预设，请点击「保存并检查」生效。", tone: .neutral)
     }
 
     func resetDefaults() {
         baseURL = provider.defaultBaseURL.absoluteString
         modelName = provider.defaultModel
-        message = "已恢复 \(provider.displayName) 默认地址与模型，请点击「保存并检查」生效。"
+        setMessage("已恢复 \(provider.displayName) 默认地址与模型，请点击「保存并检查」生效。", tone: .neutral)
     }
 
     func refreshSystemState() {
         accessibilityTrusted = AccessibilityPermission.isTrusted()
         refreshProviderStates()
+    }
+
+    /// Cancels an in-flight connectivity probe when the Settings window closes so an unfinished check
+    /// cannot later mark a provider as connected or leave controls locked on reopen.
+    func cancelPendingCheck() {
+        guard isChecking else { return }
+        probeTask?.cancel()
+        probeTask = nil
+        probeToken = nil
+        checkingProvider = nil
+        status = preferences.connectivityStatus(for: provider)
+        lastCheckedAt = preferences.connectivityCheckedAt(for: provider)
+        setMessage(nil)
     }
 
     func loadFields() {
@@ -143,10 +167,10 @@ final class KeySetupModel {
             } else {
                 clearLocalKey(clearStoredConnectivity: false)
             }
-            message = nil
+            setMessage(nil)
         } catch {
             clearLocalKey(clearStoredConnectivity: false)
-            message = userMessage(for: error)
+            setMessage(userMessage(for: error), tone: .negative)
         }
     }
 
@@ -166,7 +190,7 @@ final class KeySetupModel {
                 !existing.isEmpty {
                 effectiveKey = existing
             } else {
-                message = "请输入 API Key（本地 Ollama 可填入任意占位符如 ollama）。"
+                setMessage("请输入 API Key（本地 Ollama 可填入任意占位符如 ollama）。", tone: .warning)
                 return
             }
 
@@ -180,7 +204,7 @@ final class KeySetupModel {
             maskedKey = KeyMask.display(effectiveKey)
             status = .notChecked
             lastCheckedAt = preferences.connectivityCheckedAt(for: targetProvider)
-            message = "配置已保存，正在检查连通性…"
+            setMessage("配置已保存，正在检查连通性…", tone: .neutral)
             onCredentialsChanged()
 
             await runProbe(
@@ -190,7 +214,7 @@ final class KeySetupModel {
                 model: validated.model
             )
         } catch {
-            message = userMessage(for: error)
+            setMessage(userMessage(for: error), tone: .negative)
         }
     }
 
@@ -205,14 +229,14 @@ final class KeySetupModel {
             else {
                 clearLocalKey(clearStoredConnectivity: true)
                 refreshProviderStates()
-                message = "尚未配置 API Key。"
+                setMessage("尚未配置 API Key。", tone: .warning)
                 onCredentialsChanged()
                 return
             }
             baseURL = validated.baseURLString
             modelName = validated.model
             preferences.save(baseURL: validated.baseURLString, model: validated.model, provider: targetProvider)
-            message = "正在检查连通性…"
+            setMessage("正在检查连通性…", tone: .neutral)
             await runProbe(
                 provider: targetProvider,
                 apiKey: key,
@@ -220,7 +244,7 @@ final class KeySetupModel {
                 model: validated.model
             )
         } catch {
-            message = userMessage(for: error)
+            setMessage(userMessage(for: error), tone: .negative)
         }
     }
 
@@ -235,10 +259,10 @@ final class KeySetupModel {
                 preferences.savePreferredProvider(nil)
                 preferredProvider = nil
             }
-            message = "已从登录钥匙串删除 \(targetProvider.displayName) 的密钥。"
+            setMessage("已从登录钥匙串删除 \(targetProvider.displayName) 的密钥。", tone: .neutral)
             onCredentialsChanged()
         } catch {
-            message = userMessage(for: error)
+            setMessage(userMessage(for: error), tone: .negative)
         }
     }
 
@@ -251,13 +275,13 @@ final class KeySetupModel {
               !host.isEmpty,
               let url = components.url
         else {
-            message = "Base URL 格式无效，请填写以 http:// 或 https:// 开头的地址。"
+            setMessage("Base URL 格式无效，请填写以 http:// 或 https:// 开头的地址。", tone: .warning)
             return nil
         }
 
         let trimmedModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedModel.isEmpty else {
-            message = "请填写模型 ID（例如 \(provider.defaultModel)）。"
+            setMessage("请填写模型 ID（例如 \(provider.defaultModel)）。", tone: .warning)
             return nil
         }
         return (trimmedBase, url, trimmedModel)
@@ -269,8 +293,9 @@ final class KeySetupModel {
         baseURL: URL,
         model: String
     ) async {
-        isChecking = true
-        defer { isChecking = false }
+        let token = UUID()
+        probeToken = token
+        checkingProvider = targetProvider
 
         let credentials = LLMCredentials(
             provider: targetProvider,
@@ -278,16 +303,48 @@ final class KeySetupModel {
             baseURL: baseURL,
             model: model
         )
-        let result = await probe.check(credentials)
+        let probe = self.probe
+        let task = Task {
+            await probe.check(credentials)
+        }
+        probeTask = task
+        defer {
+            if probeToken == token {
+                probeTask = nil
+                probeToken = nil
+                checkingProvider = nil
+            }
+        }
+
+        let result = await task.value
+        guard !Task.isCancelled, probeToken == token else { return }
+
         let checkedAt = Timestamp.string()
         preferences.saveConnectivity(result, at: checkedAt, provider: targetProvider)
         refreshProviderStates()
         if provider == targetProvider {
             status = result
             lastCheckedAt = checkedAt
-            message = Self.probeFeedback(for: result, provider: targetProvider, model: model)
+            setMessage(
+                Self.probeFeedback(for: result, provider: targetProvider, model: model),
+                tone: Self.probeTone(for: result)
+            )
         }
         onCredentialsChanged()
+    }
+
+    private func setMessage(_ text: String?, tone: GlassStatusTone = .neutral) {
+        message = text
+        messageTone = tone
+    }
+
+    private static func probeTone(for status: ConnectivityStatus) -> GlassStatusTone {
+        switch status {
+        case .accepted: .positive
+        case .rejected: .negative
+        case .unreachable: .warning
+        case .notChecked: .neutral
+        }
     }
 
     private func refreshProviderStates() {

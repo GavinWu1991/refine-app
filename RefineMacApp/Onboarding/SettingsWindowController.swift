@@ -4,7 +4,7 @@ import SwiftUI
 /// Single-instance window controller for LLM configuration and app settings.
 /// Replaces `showSettingsWindow:`, which fails silently on macOS 14+ in `LSUIElement` / `MenuBarExtra` apps.
 @MainActor
-final class SettingsWindowController {
+final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let bootstrap: AppBootstrap
     private var window: NSWindow?
     private var didCenter = false
@@ -12,6 +12,7 @@ final class SettingsWindowController {
 
     init(bootstrap: AppBootstrap) {
         self.bootstrap = bootstrap
+        super.init()
     }
 
     deinit {
@@ -50,6 +51,7 @@ final class SettingsWindowController {
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 500, height: 520)
+        window.delegate = self
 
         let hosting = NSHostingView(rootView: KeySetupView(bootstrap: bootstrap))
         hosting.autoresizingMask = [.width, .height]
@@ -71,6 +73,11 @@ final class SettingsWindowController {
 
         self.window = window
         return window
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        bootstrap.keys?.cancelPendingCheck()
+        bootstrap.keys?.shortcuts.stop()
     }
 
     private func applyTransparency(to window: NSWindow) {

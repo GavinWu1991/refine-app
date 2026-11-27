@@ -41,7 +41,7 @@ private func migrationRoundTripAndSoftDelete() async throws {
     let knowledge = GRDBKnowledgePointRepository(pool: manager.pool)
     let record = PolishRecord.pendingDraft(
         sourceText: "hello team",
-        polishedText: "Hello team,",
+        polishedText: "Greetings everyone,",
         tone: .technical,
         targetLocale: nil,
         provider: .openai,
@@ -53,8 +53,10 @@ private func migrationRoundTripAndSoftDelete() async throws {
     expect(adopted.adoptionState == AdoptionState.adopted, "adopted")
     expect(adopted.extractionState == ExtractionState.running, "extraction started")
 
-    let found = try await records.search("hello", limit: 10)
-    expect(found.map(\.id) == [record.id], "search hit")
+    let foundBySource = try await records.search("hello", limit: 10)
+    expect(foundBySource.map(\.id) == [record.id], "search hit by source")
+    let foundByPolished = try await records.search("everyone", limit: 10)
+    expect(foundByPolished.map(\.id) == [record.id], "search hit by polished")
 
     let point = KnowledgePoint(
         id: UUID().uuidString.lowercased(),
@@ -78,7 +80,9 @@ private func migrationRoundTripAndSoftDelete() async throws {
 
     try await records.softDelete(id: record.id, at: Timestamp.string())
     let afterDelete = try await records.search("hello", limit: 10)
-    expect(afterDelete.isEmpty, "soft delete leaves search")
+    expect(afterDelete.isEmpty, "soft delete leaves source search")
+    let afterDeletePolished = try await records.search("everyone", limit: 10)
+    expect(afterDeletePolished.isEmpty, "soft delete leaves polished search")
     let hidden = try await records.record(id: record.id)
     expect(hidden == nil, "soft delete hides record")
 }

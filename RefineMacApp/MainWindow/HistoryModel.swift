@@ -51,7 +51,9 @@ final class HistoryModel {
                 let records = try await repository.search(query, limit: 100)
                 guard !Task.isCancelled else { return }
                 self?.records = records
-                if self?.selectedID == nil {
+                if let current = self?.selectedID, records.contains(where: { $0.id == current }) {
+                    // Keep the active selection when it remains in the refreshed list.
+                } else {
                     self?.selectedID = records.first?.id
                 }
                 self?.phase = .loaded

@@ -57,7 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func returnToMenuBarIfIdle() {
         let hasVisibleWindow = NSApp.windows.contains { window in
-            window.isVisible && !(window is FloatingPanel)
+            window.isVisible
+                && !(window is FloatingPanel)
+                && window.level == .normal
+                && window.canBecomeMain
         }
         if !hasVisibleWindow {
             NSApp.setActivationPolicy(.accessory)

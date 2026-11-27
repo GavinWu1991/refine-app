@@ -23,13 +23,13 @@ private struct GlassButtonLabel: View {
             .padding(.vertical, 6)
             .foregroundStyle(.primary)
             .background {
-                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
-                    .fill(fill)
-            }
-            .background {
-                HoverSheen(isPressed: configuration.isPressed, active: !reduceTransparency && isEnabled)
-                    .clipShape(RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous))
-                    .allowsHitTesting(false)
+                ZStack {
+                    RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
+                        .fill(fill)
+                    HoverSheen(isPressed: configuration.isPressed, active: !reduceTransparency && isEnabled)
+                        .clipShape(RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous))
+                        .allowsHitTesting(false)
+                }
             }
             .overlay {
                 RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
