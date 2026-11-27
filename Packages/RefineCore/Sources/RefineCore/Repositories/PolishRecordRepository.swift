@@ -2,6 +2,9 @@ import Foundation
 
 public protocol PolishRecordRepository: Sendable {
     func insert(_ record: PolishRecord) async throws
+    /// Inserts one already-adopted polish record in a single write.
+    /// The stored row is `adopted`, with extraction `running`, and `adoptedAt` set to `timestamp`.
+    func insertAdopted(_ record: PolishRecord, at timestamp: String) async throws -> PolishRecord
     func record(id: String) async throws -> PolishRecord?
     func recent(limit: Int) async throws -> [PolishRecord]
     func search(_ query: String, limit: Int) async throws -> [PolishRecord]

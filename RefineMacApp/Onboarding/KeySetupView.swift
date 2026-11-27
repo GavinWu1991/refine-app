@@ -77,7 +77,7 @@ private struct KeySetupContent: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("默认提供商")
                             .foregroundStyle(.primary)
-                        Text("自动模式优先使用最近一次连通成功的提供商。")
+                        Text("指定的已连通提供商优先，否则用最近一次已连通的一家。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

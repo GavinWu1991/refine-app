@@ -45,7 +45,7 @@ final class SettingsWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "模型与设置"
+        window.title = "大模型配置与设置"
         window.titleVisibility = .visible
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false

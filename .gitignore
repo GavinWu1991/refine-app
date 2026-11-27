@@ -22,4 +22,8 @@ target
 
 # JetBrains IDEs
 .idea/
+.vscode/
 .DS_Store
+Thumbs.db
+*.tmp
+*.swp

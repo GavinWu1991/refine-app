@@ -49,7 +49,8 @@ final class AppBootstrap {
                     copyText: { text in
                         PasteboardClipboard().copy(text)
                     },
-                    onAdopted: { record, adoptedCredentials in
+                    onAdopted: { [weak self] record, adoptedCredentials in
+                        self?.history?.reload()
                         learning.start(record: record, credentials: adoptedCredentials)
                     }
                 ),

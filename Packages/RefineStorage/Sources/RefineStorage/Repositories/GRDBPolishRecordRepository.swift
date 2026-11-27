@@ -16,6 +16,21 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
         }
     }
 
+    public func insertAdopted(_ record: PolishRecord, at timestamp: String) async throws -> PolishRecord {
+        var stored = record
+        stored.adoptionState = AdoptionState.adopted
+        stored.adoptedAt = timestamp
+        stored.extractionState = ExtractionState.running
+        stored.createdAt = timestamp
+        stored.updatedAt = timestamp
+        stored.deletedAt = nil
+        let row = PolishRecordRow.fromDomain(stored)
+        try await pool.write { db in
+            try row.insert(db)
+        }
+        return stored
+    }
+
     public func record(id: String) async throws -> PolishRecord? {
         try await pool.read { db in
             guard let row = try PolishRecordRow.fetchOne(db, key: id), row.deletedAt == nil else {
