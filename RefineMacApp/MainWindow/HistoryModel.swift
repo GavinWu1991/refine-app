@@ -14,7 +14,14 @@ final class HistoryModel {
     private(set) var records: [PolishRecord] = []
     private(set) var phase: HistoryPhase = .idle
     var query = ""
-    var selectedID: String?
+    var selectedID: String? {
+        didSet {
+            if selectedID != oldValue {
+                copiedTag = nil
+            }
+        }
+    }
+    private(set) var copiedTag: String?
 
     private let repository: any PolishRecordRepository
     private var loadTask: Task<Void, Never>?
@@ -25,6 +32,10 @@ final class HistoryModel {
 
     var selected: PolishRecord? {
         records.first { $0.id == selectedID }
+    }
+
+    func markCopied(_ tag: String) {
+        copiedTag = tag
     }
 
     func onAppear() {

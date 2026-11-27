@@ -13,19 +13,18 @@ struct ToneCardView: View {
 
     var body: some View {
         GlassCard {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
                 HStack(spacing: 6) {
                     Text(card.tone.title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("⌘\(shortcutNumber)")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
+                    GlassStatusBadge(text: "⌘\(shortcutNumber)", tone: .neutral, monospaced: true)
                     Spacer()
-                    statusLabel
+                    statusBadge
                 }
+                Divider()
                 bodyText
-                    .frame(maxWidth: .infinity, minHeight: 56, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .topLeading)
                 missingWarning
                 footer
             }
@@ -52,14 +51,11 @@ struct ToneCardView: View {
     @ViewBuilder
     private var missingWarning: some View {
         if !card.missingSpans.isEmpty {
-            Label {
-                Text("这些片段没有原样保留：" + card.missingSpans.map(\.text).joined(separator: "、"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
-            }
+            GlassNoticeBanner(
+                "这些片段没有原样保留：" + card.missingSpans.map(\.text).joined(separator: "、"),
+                tone: .warning,
+                icon: "exclamationmark.triangle"
+            )
         }
     }
 
@@ -74,45 +70,26 @@ struct ToneCardView: View {
     }
 
     @ViewBuilder
-    private var statusLabel: some View {
+    private var statusBadge: some View {
         switch card.status {
         case .queued:
-            Text("等待中")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            GlassStatusBadge(text: "等待中", tone: .neutral)
         case .streaming:
-            HStack(spacing: 4) {
-                ProgressView().controlSize(.small)
-                Text("生成中")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            GlassStatusBadge(text: "生成中", tone: .neutral, isBusy: true)
         case .completed:
             if card.truncated && card.diff?.isUnchanged == true {
-                Text("输出被截断 · 无改动")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                GlassStatusBadge(text: "输出被截断 · 无改动", tone: .warning)
             } else if card.truncated {
-                Text("输出被截断")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                GlassStatusBadge(text: "输出被截断", tone: .warning)
             } else if card.diff?.isUnchanged == true {
-                Text("无改动")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                GlassStatusBadge(text: "无改动", tone: .neutral)
             } else {
-                Text("已完成")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                GlassStatusBadge(text: "已完成", tone: .positive)
             }
         case .failed:
-            Text("失败")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            GlassStatusBadge(text: "失败", tone: .negative)
         case .empty:
-            Text("无结果")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            GlassStatusBadge(text: "无结果", tone: .warning)
         case .cancelled:
             EmptyView()
         }
@@ -122,42 +99,43 @@ struct ToneCardView: View {
     private var footer: some View {
         switch card.status {
         case .failed(.authRejected):
-            HStack {
-                Label(failureMessage(.authRejected), systemImage: "exclamationmark.circle")
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                Spacer()
-                Button("打开设置", action: onOpenSettings)
-                    .buttonStyle(.glass)
-                Button("重试", action: onRetry)
-                    .buttonStyle(.glass)
+            GlassNoticeBanner(failureMessage(.authRejected), tone: .negative, icon: "exclamationmark.circle") {
+                HStack(spacing: 6) {
+                    Button("打开设置", action: onOpenSettings)
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    Button("重试", action: onRetry)
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                }
             }
         case .failed(let failure):
-            HStack {
-                Label(failureMessage(failure), systemImage: "exclamationmark.circle")
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                Spacer()
+            GlassNoticeBanner(failureMessage(failure), tone: .negative, icon: "exclamationmark.circle") {
                 Button("重试", action: onRetry)
                     .buttonStyle(.glass)
+                    .controlSize(.small)
             }
         case .empty:
             HStack {
                 Spacer()
                 Button("重试", action: onRetry)
                     .buttonStyle(.glass)
+                    .controlSize(.small)
             }
         case .completed:
-            HStack {
+            HStack(spacing: GlassMetrics.controlSpacing) {
                 Spacer()
                 if origin == .selection {
-                    Button("替换 ⌘\(shortcutNumber)") { onAdopt(false) }
-                        .buttonStyle(.glass)
                     Button("仅复制") { onAdopt(true) }
                         .buttonStyle(.glass)
+                        .controlSize(.small)
+                    Button("替换 ⌘\(shortcutNumber)") { onAdopt(false) }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
                 } else {
                     Button("复制 ⌘\(shortcutNumber)") { onAdopt(true) }
                         .buttonStyle(.glass)
+                        .controlSize(.small)
                 }
             }
         case .queued, .streaming, .cancelled:

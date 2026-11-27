@@ -3,24 +3,25 @@ import SwiftUI
 
 struct GlassCard<Content: View>: View {
     var material: NSVisualEffectView.Material = .popover
+    var padding: CGFloat = GlassMetrics.cardPadding
     @ViewBuilder var content: Content
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         content
-            .padding(10)
+            .padding(padding)
             .background {
                 if reduceTransparency {
-                    RoundedRectangle(cornerRadius: GlassMetrics.cardRadius)
+                    RoundedRectangle(cornerRadius: GlassMetrics.cardRadius, style: .continuous)
                         .fill(Color(nsColor: .windowBackgroundColor))
                 } else {
                     VisualEffectView(material: material)
-                        .clipShape(RoundedRectangle(cornerRadius: GlassMetrics.cardRadius))
+                        .clipShape(RoundedRectangle(cornerRadius: GlassMetrics.cardRadius, style: .continuous))
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: GlassMetrics.cardRadius)
+                RoundedRectangle(cornerRadius: GlassMetrics.cardRadius, style: .continuous)
                     .strokeBorder(
                         GlassMetrics.strokeColor(reduceTransparency: reduceTransparency),
                         lineWidth: GlassMetrics.strokeWidth
