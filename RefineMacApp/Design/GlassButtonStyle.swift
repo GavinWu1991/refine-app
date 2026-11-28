@@ -15,6 +15,7 @@ private struct GlassButtonLabel: View {
     let configuration: ButtonStyleConfiguration
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         configuration.label
@@ -22,22 +23,23 @@ private struct GlassButtonLabel: View {
             .padding(.vertical, 6)
             .foregroundStyle(.primary)
             .background {
-                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius)
-                    .fill(fill)
-            }
-            .background {
-                HoverSheen(isPressed: configuration.isPressed, active: !reduceTransparency)
-                    .clipShape(RoundedRectangle(cornerRadius: GlassMetrics.controlRadius))
-                    .allowsHitTesting(false)
+                ZStack {
+                    RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
+                        .fill(fill)
+                    HoverSheen(isPressed: configuration.isPressed, active: !reduceTransparency && isEnabled)
+                        .clipShape(RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous))
+                        .allowsHitTesting(false)
+                }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius)
+                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
                     .strokeBorder(
                         GlassMetrics.strokeColor(reduceTransparency: reduceTransparency),
                         lineWidth: GlassMetrics.strokeWidth
                     )
                     .allowsHitTesting(false)
             }
+            .opacity(isEnabled ? 1 : 0.45)
     }
 
     private var fill: AnyShapeStyle {

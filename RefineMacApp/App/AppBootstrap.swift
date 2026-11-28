@@ -12,6 +12,8 @@ final class AppBootstrap {
     private(set) var panel: PanelController?
     private(set) var launchError: String?
     private(set) var setupComplete = false
+    private(set) var activeModelSummary: String?
+    private var settingsWindow: SettingsWindowController?
     private var didStart = false
 
     func start() {
@@ -47,11 +49,12 @@ final class AppBootstrap {
                     copyText: { text in
                         PasteboardClipboard().copy(text)
                     },
-                    onAdopted: { record, adoptedCredentials in
+                    onAdopted: { [weak self] record, adoptedCredentials in
+                        self?.history?.reload()
                         learning.start(record: record, credentials: adoptedCredentials)
                     }
                 ),
-                onOpenSettings: { AppBootstrap.openSettings() }
+                onOpenSettings: { [weak self] in self?.openSettings() }
             )
             let panel = panel
             HotkeyManager.onPolish {
@@ -64,20 +67,28 @@ final class AppBootstrap {
         }
     }
 
-    /// Brings up the Settings window (where API keys and the default provider live).
-    static func openSettings() {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    /// Brings up the Settings window (where LLM providers, endpoints, models, and API keys live).
+    func openSettings() {
+        if settingsWindow == nil {
+            settingsWindow = SettingsWindowController(bootstrap: self)
+        }
+        settingsWindow?.show()
     }
 
     func refreshSetupState() {
         let preferences = UserDefaultsProviderPreferences()
         let store = KeychainService()
-        setupComplete = ModelProvider.allCases.contains { provider in
-            guard let key = try? store.load(provider: provider) else { return false }
-            let present = !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            return present && preferences.connectivityStatus(for: provider) == .accepted
+        let snapshot = LiveProviderSnapshot(keys: store, preferences: preferences)
+        let active = ProviderSelection.choose(
+            preferred: snapshot.preferredProvider(),
+            states: snapshot.providerStates()
+        )
+        setupComplete = active != nil
+        if let active {
+            let model = preferences.model(for: active).trimmingCharacters(in: .whitespacesAndNewlines)
+            activeModelSummary = model.isEmpty ? active.displayName : "\(active.displayName) · \(model)"
+        } else {
+            activeModelSummary = nil
         }
     }
 }

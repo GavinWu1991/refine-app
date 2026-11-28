@@ -160,11 +160,10 @@ final class PolishPanelModel {
     func retry(_ tone: TonePreset) {
         guard let id = sessionID,
               let chosen = provider,
-              let ready = (try? credentials.credentials(for: chosen)) ?? activeCredentials,
+              let ready = activeCredentials,
               let index = cards.firstIndex(where: { $0.tone == tone }),
               isRetryable(cards[index].status)
         else { return }
-        activeCredentials = ready
 
         let next = cards[index].attempt + 1
         cards[index].restart(attempt: next)

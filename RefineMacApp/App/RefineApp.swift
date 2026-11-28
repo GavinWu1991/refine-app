@@ -13,8 +13,13 @@ struct RefineApp: App {
         Window("历史", id: "history") {
             HistoryView(bootstrap: delegate.bootstrap)
         }
-        Settings {
-            KeySetupView(bootstrap: delegate.bootstrap)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("模型与设置…") {
+                    delegate.bootstrap.openSettings()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
         }
     }
 }
@@ -33,14 +38,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil
         )
         if !bootstrap.setupComplete {
-            openGuide()
+            DispatchQueue.main.async { [weak self] in
+                self?.bootstrap.openSettings()
+            }
         }
     }
 
     func openGuide() {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        bootstrap.openSettings()
     }
 
     @objc
@@ -52,7 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func returnToMenuBarIfIdle() {
         let hasVisibleWindow = NSApp.windows.contains { window in
-            window.isVisible && !(window is FloatingPanel)
+            window.isVisible
+                && !(window is FloatingPanel)
+                && window.level == .normal
+                && window.canBecomeMain
         }
         if !hasVisibleWindow {
             NSApp.setActivationPolicy(.accessory)
@@ -80,14 +88,14 @@ struct MenuBarMenu: View {
                 NSApp.activate(ignoringOtherApps: true)
                 openWindow(id: "history")
             }
-            Button("API Key…") {
-                NSApp.setActivationPolicy(.regular)
-                NSApp.activate(ignoringOtherApps: true)
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            Button("模型与设置…") {
+                bootstrap.openSettings()
             }
             Divider()
-            if !bootstrap.setupComplete {
-                Text("密钥引导未完成")
+            if let summary = bootstrap.activeModelSummary {
+                Text("当前模型：\(summary)")
+            } else {
+                Text("模型配置未完成")
             }
             Text("热键 \(GlobalShortcutStore.current.display)")
             Button("退出") {
