@@ -26,14 +26,42 @@ final class AppBootstrap {
             let keys = KeychainService()
             let preferences = UserDefaultsProviderPreferences()
             let credentials = LiveCredentials(keys: keys, preferences: preferences)
-            let extractor = ExtractKnowledge(records: records, knowledge: knowledge)
-            let learning = LearningCoordinator(extract: extractor)
+            let loadCurrentCredentials: @Sendable () -> LLMCredentials? = {
+                let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences)
+                guard let provider = ProviderSelection.choose(
+                    preferred: snapshot.preferredProvider(),
+                    states: snapshot.providerStates()
+                ) else {
+                    return nil
+                }
+                return try? credentials.credentials(for: provider)
+            }
+            let extractor = ExtractKnowledge(
+                records: records,
+                loadCredentials: loadCurrentCredentials
+            )
+            let learning = LearningCoordinator(
+                extract: extractor,
+                records: records,
+                onStateChanged: { [weak self] in
+                    self?.history?.reload()
+                }
+            )
             let staleCutoff = Timestamp.string(for: Date().addingTimeInterval(-600))
-            Task {
+            let startupTask = Task {
                 try? await records.failStaleExtractions(olderThan: staleCutoff, at: Timestamp.string())
                 await NoOpSyncEngine().start()
             }
-            history = HistoryModel(repository: records)
+            history = HistoryModel(
+                repository: records,
+                knowledge: knowledge,
+                prepareBeforeFirstLoad: {
+                    await startupTask.value
+                },
+                onRetryExtraction: { record, onFinished in
+                    learning.retry(record: record, onFinished: onFinished)
+                }
+            )
             let keyModel = KeySetupModel(store: keys, preferences: preferences)
             keyModel.onCredentialsChanged = { [weak self] in
                 self?.refreshSetupState()
@@ -49,9 +77,9 @@ final class AppBootstrap {
                     copyText: { text in
                         PasteboardClipboard().copy(text)
                     },
-                    onAdopted: { [weak self] record, adoptedCredentials in
+                    onAdopted: { [weak self] record, _ in
                         self?.history?.reload()
-                        learning.start(record: record, credentials: adoptedCredentials)
+                        learning.start(record: record)
                     }
                 ),
                 onOpenSettings: { [weak self] in self?.openSettings() }
@@ -96,15 +124,51 @@ final class AppBootstrap {
 @MainActor
 final class LearningCoordinator {
     private let extract: ExtractKnowledge
+    private let records: any PolishRecordRepository
+    private let onStateChanged: @MainActor @Sendable () -> Void
 
-    init(extract: ExtractKnowledge) {
+    init(
+        extract: ExtractKnowledge,
+        records: any PolishRecordRepository,
+        onStateChanged: @escaping @MainActor @Sendable () -> Void
+    ) {
         self.extract = extract
+        self.records = records
+        self.onStateChanged = onStateChanged
     }
 
-    func start(record: PolishRecord, credentials: LLMCredentials) {
+    func start(record: PolishRecord) {
         let extract = extract
-        Task {
-            await extract.execute(record: record, credentials: credentials)
+        let onStateChanged = onStateChanged
+        Task.detached(priority: .utility) {
+            await extract.execute(record: record)
+            await MainActor.run {
+                onStateChanged()
+            }
+        }
+    }
+
+    func retry(record: PolishRecord, onFinished: @escaping @MainActor @Sendable () -> Void) {
+        let extract = extract
+        let records = records
+        let onStateChanged = onStateChanged
+        Task.detached(priority: .utility) {
+            let claimed = (try? await records.claimRetry(id: record.id, at: Timestamp.string())) ?? false
+            guard claimed else {
+                await MainActor.run {
+                    onStateChanged()
+                    onFinished()
+                }
+                return
+            }
+            await MainActor.run {
+                onStateChanged()
+            }
+            await extract.execute(record: record)
+            await MainActor.run {
+                onStateChanged()
+                onFinished()
+            }
         }
     }
 }

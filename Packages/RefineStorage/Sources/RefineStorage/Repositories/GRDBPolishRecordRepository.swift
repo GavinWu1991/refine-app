@@ -54,19 +54,40 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
     public func search(_ query: String, limit: Int) async throws -> [PolishRecord] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            return try await recent(limit: limit)
+            return try await pool.read { db in
+                try PolishRecordRow.fetchAll(db, sql: """
+                    SELECT *
+                    FROM polish_records
+                    WHERE deleted_at IS NULL AND adoption_state = ?
+                    ORDER BY adopted_at DESC
+                    LIMIT ?
+                    """, arguments: [AdoptionState.adopted, limit])
+                    .map { $0.toDomain() }
+            }
         }
-        let match = "\"" + trimmed.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-        return try await pool.read { db in
-            try PolishRecordRow.fetchAll(db, sql: """
-                SELECT p.*
-                FROM polish_records_fts
-                JOIN polish_records AS p ON p.rowid = polish_records_fts.rowid
-                WHERE polish_records_fts MATCH ? AND p.deleted_at IS NULL
-                ORDER BY rank
-                LIMIT ?
-                """, arguments: [match, limit])
-                .map { $0.toDomain() }
+        let tokens = trimmed
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return [] }
+        let match = tokens
+            .map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+            .joined(separator: " AND ")
+        do {
+            return try await pool.read { db in
+                try PolishRecordRow.fetchAll(db, sql: """
+                    SELECT p.*
+                    FROM polish_records_fts
+                    JOIN polish_records AS p ON p.rowid = polish_records_fts.rowid
+                    WHERE polish_records_fts MATCH ?
+                      AND p.deleted_at IS NULL
+                      AND p.adoption_state = ?
+                    ORDER BY rank
+                    LIMIT ?
+                    """, arguments: [match, AdoptionState.adopted, limit])
+                    .map { $0.toDomain() }
+            }
+        } catch let error as DatabaseError where error.resultCode == .SQLITE_ERROR {
+            return []
         }
     }
 
@@ -105,15 +126,77 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
         }
     }
 
+    public func completeExtraction(id: String, points: [KnowledgePoint], at timestamp: String) async throws -> Bool {
+        try await pool.write { db in
+            try db.execute(
+                sql: """
+                UPDATE polish_records
+                SET extraction_state = ?, extraction_error = NULL, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL AND extraction_state = ?
+                """,
+                arguments: [ExtractionState.succeeded, timestamp, id, ExtractionState.running]
+            )
+            guard db.changesCount == 1 else {
+                return false
+            }
+            try db.execute(
+                sql: """
+                UPDATE knowledge_points
+                SET deleted_at = ?, updated_at = ?
+                WHERE polish_record_id = ? AND deleted_at IS NULL
+                """,
+                arguments: [timestamp, timestamp, id]
+            )
+            for point in points {
+                try KnowledgePointRow.fromDomain(point).insert(db)
+            }
+            return true
+        }
+    }
+
+    public func failExtraction(id: String, error: ExtractionFailure, at timestamp: String) async throws -> Bool {
+        try await pool.write { db in
+            try db.execute(
+                sql: """
+                UPDATE polish_records
+                SET extraction_state = ?, extraction_error = ?, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL AND extraction_state = ?
+                """,
+                arguments: [ExtractionState.failed, error.rawValue, timestamp, id, ExtractionState.running]
+            )
+            return db.changesCount == 1
+        }
+    }
+
+    public func claimRetry(id: String, at timestamp: String) async throws -> Bool {
+        try await pool.write { db in
+            try db.execute(
+                sql: """
+                UPDATE polish_records
+                SET extraction_state = ?, extraction_error = NULL, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL AND extraction_state = ?
+                """,
+                arguments: [ExtractionState.running, timestamp, id, ExtractionState.failed]
+            )
+            return db.changesCount == 1
+        }
+    }
+
     public func failStaleExtractions(olderThan timestamp: String, at now: String) async throws {
         try await pool.write { db in
             try db.execute(
                 sql: """
                 UPDATE polish_records
-                SET extraction_state = ?, updated_at = ?
+                SET extraction_state = ?, extraction_error = ?, updated_at = ?
                 WHERE extraction_state = ? AND deleted_at IS NULL AND updated_at < ?
                 """,
-                arguments: [ExtractionState.failed, now, ExtractionState.running, timestamp]
+                arguments: [
+                    ExtractionState.failed,
+                    ExtractionFailure.interrupted.rawValue,
+                    now,
+                    ExtractionState.running,
+                    timestamp,
+                ]
             )
         }
     }

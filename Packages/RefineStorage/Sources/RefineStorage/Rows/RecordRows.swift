@@ -18,6 +18,7 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
     var adoptionState: String
     var adoptedAt: String?
     var extractionState: String
+    var extractionError: String?
     var createdAt: String
     var updatedAt: String
     var deletedAt: String?
@@ -36,6 +37,7 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
         case adoptionState = "adoption_state"
         case adoptedAt = "adopted_at"
         case extractionState = "extraction_state"
+        case extractionError = "extraction_error"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
@@ -56,6 +58,7 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
             adoptionState: adoptionState,
             adoptedAt: adoptedAt,
             extractionState: extractionState,
+            extractionError: extractionError,
             createdAt: createdAt,
             updatedAt: updatedAt,
             deletedAt: deletedAt
@@ -77,6 +80,7 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
             adoptionState: record.adoptionState,
             adoptedAt: record.adoptedAt,
             extractionState: record.extractionState,
+            extractionError: record.extractionError,
             createdAt: record.createdAt,
             updatedAt: record.updatedAt,
             deletedAt: record.deletedAt

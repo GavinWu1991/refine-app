@@ -9,6 +9,8 @@ enum RefineStorageChecks {
         do {
             try await migrationRoundTripAndSoftDelete()
             try await duplicateFieldsReopenAndSchema()
+            try await searchContractsAndLatency()
+            try await extractionTransactionsAndStaleRecovery()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -180,4 +182,241 @@ private func rejectsCloudSyncedPaths() throws {
     } catch let error as StorageError {
         expect(error == .forbiddenLocation("Mobile Documents"), "forbidden location")
     }
+}
+
+private func searchContractsAndLatency() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-search-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    // Check extraction_error column exists and is nullable
+    let extractionErrorCol = try await manager.pool.read { db -> (exists: Bool, notNull: Int) in
+        let rows = try Row.fetchAll(db, sql: "PRAGMA table_info(polish_records)")
+        for row in rows {
+            if (row["name"] as String?) == "extraction_error" {
+                return (true, row["notnull"] as Int? ?? 1)
+            }
+        }
+        return (false, 1)
+    }
+    expect(extractionErrorCol.exists && extractionErrorCol.notNull == 0, "extraction_error column exists and is nullable")
+
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+
+    // Pending record must not appear in empty query or keyword query
+    let pending = PolishRecord.pendingDraft(
+        sourceText: "pendingonly alpha beta",
+        polishedText: "Pendingonly alpha beta",
+        tone: .casual,
+        targetLocale: nil,
+        provider: .openai,
+        model: "m",
+        sourceAppBundleID: nil,
+        sourceAppName: nil
+    )
+    try await records.insert(pending)
+    expect(try await records.search("", limit: 1000).isEmpty, "pending excluded from empty search")
+    expect(try await records.search("pendingonly", limit: 1000).isEmpty, "pending excluded from keyword search")
+
+    // Cross-column AND: alpha in source, beta in polished; vs alpha-only record
+    let alphaBeta = PolishRecord.pendingDraft(
+        sourceText: "alpha source phrase",
+        polishedText: "beta polished phrase",
+        tone: .technical,
+        targetLocale: nil,
+        provider: .openai,
+        model: "m",
+        sourceAppBundleID: nil,
+        sourceAppName: nil
+    )
+    let adoptedAlphaBeta = try await records.insertAdopted(alphaBeta, at: "2026-11-28T10:00:00Z")
+
+    let alphaOnly = PolishRecord.pendingDraft(
+        sourceText: "alpha only source",
+        polishedText: "gamma polished",
+        tone: .technical,
+        targetLocale: nil,
+        provider: .openai,
+        model: "m",
+        sourceAppBundleID: nil,
+        sourceAppName: nil
+    )
+    _ = try await records.insertAdopted(alphaOnly, at: "2026-11-28T10:01:00Z")
+
+    let andHits = try await records.search("alpha beta", limit: 1000)
+    expect(andHits.map(\.id) == [adoptedAlphaBeta.id], "alpha beta matches cross-column record only")
+
+    // Case-insensitive and diacritic-insensitive matching
+    let diacriticRec = PolishRecord.pendingDraft(
+        sourceText: "Hello café owner",
+        polishedText: "Greetings cafe manager",
+        tone: .formal,
+        targetLocale: nil,
+        provider: .openai,
+        model: "m",
+        sourceAppBundleID: nil,
+        sourceAppName: nil
+    )
+    let adoptedDiacritic = try await records.insertAdopted(diacriticRec, at: "2026-11-28T10:02:00Z")
+    expect(try await records.search("hello", limit: 1000).map(\.id) == [adoptedDiacritic.id], "Hello/hello match")
+    expect(try await records.search("HELLO", limit: 1000).map(\.id) == [adoptedDiacritic.id], "HELLO matches Hello")
+    expect(try await records.search("cafe", limit: 1000).map(\.id) == [adoptedDiacritic.id], "cafe matches café")
+    expect(try await records.search("café", limit: 1000).map(\.id) == [adoptedDiacritic.id], "café matches cafe")
+
+    // Malformed / operator queries return empty list without throwing
+    expect(try await records.search("\"", limit: 1000).isEmpty, "quote query returns empty")
+    expect(try await records.search("*", limit: 1000).isEmpty, "star query returns empty")
+    expect(try await records.search("\" OR ", limit: 1000).isEmpty, "operator query returns empty")
+
+    // Soft-deleted record disappears from search
+    try await records.softDelete(id: adoptedDiacritic.id, at: "2026-11-28T10:03:00Z")
+    expect(try await records.search("café", limit: 1000).isEmpty, "soft-deleted record no longer matches")
+
+    // 200 adopted records: warmup + <100ms unique word query, and empty query returns all 200+ ordered by adopted_at DESC
+    var uniqueID = ""
+    let baseTime = Date(timeIntervalSince1970: 1_764_300_000)
+    for i in 0..<200 {
+        let ts = Timestamp.string(for: baseTime.addingTimeInterval(Double(i)))
+        let body = i == 137 ? "needle_unique_zxq_137 polished text" : "common sample sentence number \(i)"
+        let draft = PolishRecord.pendingDraft(
+            sourceText: "draft sample \(i)",
+            polishedText: body,
+            tone: .casual,
+            targetLocale: nil,
+            provider: .openai,
+            model: "m",
+            sourceAppBundleID: nil,
+            sourceAppName: nil,
+            now: ts
+        )
+        let saved = try await records.insertAdopted(draft, at: ts)
+        if i == 137 { uniqueID = saved.id }
+    }
+
+    let allAdopted = try await records.search("", limit: 1000)
+    expect(allAdopted.count == 202, "empty search returns all 202 adopted non-deleted records without truncating limit")
+    expect(allAdopted.first?.adoptedAt ?? "" >= allAdopted.last?.adoptedAt ?? "", "empty search ordered by adopted_at DESC")
+
+    // Warmup
+    _ = try await records.search("sample", limit: 1000)
+
+    let clock = ContinuousClock()
+    var uniqueHits: [PolishRecord] = []
+    let elapsed = try await clock.measure {
+        uniqueHits = try await records.search("needle_unique_zxq_137", limit: 1000)
+    }
+    expect(uniqueHits.map(\.id) == [uniqueID], "unique word returns the exact record")
+    expect(elapsed < .milliseconds(100), "unique word search took \(elapsed), expected < 100ms")
+}
+
+private func makePoint(recordID: String, title: String, at ts: String) -> KnowledgePoint {
+    KnowledgePoint(
+        id: UUID().uuidString.lowercased(),
+        polishRecordID: recordID,
+        kind: "phrasing",
+        title: title,
+        sourceSpan: "src",
+        preferredText: "Pref \(title)",
+        rationale: nil,
+        confidence: 0.85,
+        schemaVersion: "1",
+        extractorProvider: "openai",
+        extractorModel: "gpt-test",
+        createdAt: ts,
+        updatedAt: ts,
+        deletedAt: nil
+    )
+}
+
+private func extractionTransactionsAndStaleRecovery() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-tx-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    let knowledge = GRDBKnowledgePointRepository(pool: manager.pool)
+
+    // 1. Stale recovery: >10 min becomes failed/interrupted; <10 min stays running
+    let now = Date(timeIntervalSince1970: 1_764_400_000)
+    let staleTime = Timestamp.string(for: now.addingTimeInterval(-601))
+    let freshTime = Timestamp.string(for: now.addingTimeInterval(-300))
+    let cutoff = Timestamp.string(for: now.addingTimeInterval(-600))
+    let nowStr = Timestamp.string(for: now)
+
+    let staleDraft = PolishRecord.pendingDraft(
+        sourceText: "stale source",
+        polishedText: "stale polished",
+        tone: .casual,
+        targetLocale: nil,
+        provider: .openai,
+        model: "m",
+        sourceAppBundleID: nil,
+        sourceAppName: nil,
+        now: staleTime
+    )
+    let staleRecord = try await records.insertAdopted(staleDraft, at: staleTime)
+
+    let freshDraft = PolishRecord.pendingDraft(
+        sourceText: "fresh source",
+        polishedText: "fresh polished",
+        tone: .casual,
+        targetLocale: nil,
+        provider: .openai,
+        model: "m",
+        sourceAppBundleID: nil,
+        sourceAppName: nil,
+        now: freshTime
+    )
+    let freshRecord = try await records.insertAdopted(freshDraft, at: freshTime)
+
+    try await records.failStaleExtractions(olderThan: cutoff, at: nowStr)
+
+    let staleAfter = try await records.record(id: staleRecord.id)
+    expect(staleAfter?.extractionState == ExtractionState.failed, "stale running becomes failed")
+    expect(staleAfter?.extractionError == ExtractionFailure.interrupted.rawValue, "stale running error is interrupted")
+
+    let freshAfter = try await records.record(id: freshRecord.id)
+    expect(freshAfter?.extractionState == ExtractionState.running, "fresh running stays running")
+    expect(freshAfter?.extractionError == nil, "fresh running error stays nil")
+
+    // 2. Two consecutive claimRetry on failed: only first succeeds
+    let claim1 = try await records.claimRetry(id: staleRecord.id, at: nowStr)
+    let claim2 = try await records.claimRetry(id: staleRecord.id, at: nowStr)
+    expect(claim1 == true, "first claimRetry succeeds")
+    expect(claim2 == false, "second claimRetry returns false")
+    let claimedRow = try await records.record(id: staleRecord.id)
+    expect(claimedRow?.extractionState == ExtractionState.running && claimedRow?.extractionError == nil, "claimed row is running with nil error")
+
+    // 3. failExtraction leaves 0 knowledge points and preserves source/polished/adopted
+    let failedOk = try await records.failExtraction(id: staleRecord.id, error: .unreachable, at: nowStr)
+    expect(failedOk, "failExtraction succeeds on running")
+    let failedRow = try await records.record(id: staleRecord.id)
+    expect(failedRow?.extractionState == ExtractionState.failed, "state is failed")
+    expect(failedRow?.extractionError == ExtractionFailure.unreachable.rawValue, "error is unreachable")
+    expect(failedRow?.sourceText == "stale source" && failedRow?.polishedText == "stale polished", "texts unchanged after fail")
+    expect(failedRow?.adoptionState == AdoptionState.adopted, "adoption state unchanged after fail")
+    expect(try await knowledge.points(recordID: staleRecord.id).isEmpty, "0 knowledge points after fail")
+
+    // 4. completeExtraction writes 2 points, then failExtraction on succeeded does nothing
+    let p1 = makePoint(recordID: freshRecord.id, title: "First", at: nowStr)
+    let p2 = makePoint(recordID: freshRecord.id, title: "Second", at: nowStr)
+    let completed1 = try await records.completeExtraction(id: freshRecord.id, points: [p1, p2], at: nowStr)
+    expect(completed1, "completeExtraction succeeds on running")
+    let stored1 = try await knowledge.points(recordID: freshRecord.id)
+    expect(stored1.map(\.title) == ["First", "Second"], "2 points stored")
+    let failOnSucceeded = try await records.failExtraction(id: freshRecord.id, error: .unreadable, at: nowStr)
+    expect(!failOnSucceeded, "failExtraction rejected on succeeded")
+    expect(try await knowledge.points(recordID: freshRecord.id).count == 2, "points unchanged after rejected fail")
+
+    // 5. Second completeExtraction soft-deletes old points and leaves only the new set
+    try await records.markExtraction(id: freshRecord.id, state: ExtractionState.running, at: nowStr)
+    let p3 = makePoint(recordID: freshRecord.id, title: "Replacement", at: nowStr)
+    let completed2 = try await records.completeExtraction(id: freshRecord.id, points: [p3], at: nowStr)
+    expect(completed2, "second completeExtraction succeeds")
+    let stored2 = try await knowledge.points(recordID: freshRecord.id)
+    expect(stored2.map(\.title) == ["Replacement"], "only new points visible after replacement")
 }

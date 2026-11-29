@@ -43,6 +43,27 @@ public enum SlowLoopSchema {
     confidence is a number from 0 to 1.
     """
 
+    /// Temporary compatibility prompt for OpenAI-compatible endpoints (e.g. DeepSeek)
+    /// that only support `response_format.type = "json_object"` instead of `json_schema`.
+    /// Tracked in `openspec/proposals/slow-loop-provider-structured-output-compat.md`.
+    public static let systemWithInlineSchema = """
+    \(system)
+    Return a single JSON object with this exact structure and no extra keys:
+    {
+      "schema_version": "1",
+      "knowledge_points": [
+        {
+          "kind": "term | phrasing | tone | glossary",
+          "title": "short non-empty title",
+          "source_span": "quoted span from Draft, or empty string",
+          "preferred_text": "non-empty preferred expression",
+          "rationale": "brief reason, or empty string",
+          "confidence": 0.8
+        }
+      ]
+    }
+    """
+
     public static func userMessage(source: String, polished: String) -> String {
         """
         Draft:
@@ -122,9 +143,7 @@ public enum SlowLoopValidator {
                   !title.isEmpty,
                   let preferred = (object["preferred_text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !preferred.isEmpty,
-                  let confidence = object["confidence"] as? Double,
-                  confidence.isFinite,
-                  (0...1).contains(confidence)
+                  let confidence = numericConfidence(object["confidence"])
             else { continue }
             let source = (object["source_span"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             let rationale = (object["rationale"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -141,6 +160,16 @@ public enum SlowLoopValidator {
             throw SlowLoopValidationError.emptyAfterFilter
         }
         return accepted
+    }
+
+    private static let booleanType = type(of: NSNumber(value: true))
+
+    private static func numericConfidence(_ raw: Any?) -> Double? {
+        guard let number = raw as? NSNumber else { return nil }
+        if type(of: number) == booleanType { return nil }
+        let value = number.doubleValue
+        guard value.isFinite, (0...1).contains(value) else { return nil }
+        return value
     }
 }
 

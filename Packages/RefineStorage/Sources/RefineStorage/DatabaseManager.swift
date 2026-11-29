@@ -22,6 +22,7 @@ public final class DatabaseManager: Sendable {
         pool = try DatabasePool(path: databaseURL.path, configuration: configuration)
         var migrator = DatabaseMigrator()
         V1InitialSchema.register(on: &migrator)
+        V2ExtractionError.register(on: &migrator)
         try migrator.migrate(pool)
     }
 
