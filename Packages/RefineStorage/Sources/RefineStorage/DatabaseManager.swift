@@ -6,7 +6,7 @@ public final class DatabaseManager: Sendable {
     public let pool: DatabasePool
     public let databaseURL: URL
 
-    public init(databaseURL: URL) throws {
+    public init(databaseURL: URL, targetMigration: String? = nil) throws {
         try Self.validate(databaseURL)
         let directory = databaseURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -23,7 +23,12 @@ public final class DatabaseManager: Sendable {
         var migrator = DatabaseMigrator()
         V1InitialSchema.register(on: &migrator)
         V2ExtractionError.register(on: &migrator)
-        try migrator.migrate(pool)
+        V3DeletionCause.register(on: &migrator)
+        if let targetMigration {
+            try migrator.migrate(pool, upTo: targetMigration)
+        } else {
+            try migrator.migrate(pool)
+        }
     }
 
     public static func live() throws -> DatabaseManager {

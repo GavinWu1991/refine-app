@@ -19,7 +19,7 @@ enum RefineCoreChecks {
         keyMaskHidesLongSecrets()
         keyMaskHidesShortSecrets()
         connectivityClassifiesHTTPStatus()
-        fastLoopPromptsAreVersionTwo()
+        fastLoopPromptsAreVersionThreeAndSlowLoopObligations()
         providerSelectionCombinations()
         polishFailureClassification()
         await sessionRunnerMapsTonesIndependently()
@@ -43,6 +43,7 @@ enum RefineCoreChecks {
         slowLoopValidatorCapAndIntegerConfidence()
         await slowLoopClientAttemptCountsAndSchema()
         await extractKnowledgeUnconfiguredAndClaimRejection()
+        knowledgeArchiveFoldingAndClusters()
         print("RefineCore checks passed")
     }
 }
@@ -199,12 +200,33 @@ private func openAIDeltaAndDone() {
     expect(OpenAISSE.consume("data: [DONE]") == .done, "openai done")
 }
 
-private func fastLoopPromptsAreVersionTwo() {
-    expect(FastLoopPrompts.version == "fast-loop-v2", "prompt version v2")
+private func fastLoopPromptsAreVersionThreeAndSlowLoopObligations() {
+    expect(FastLoopPrompts.version == "fast-loop-v3", "prompt version v3")
     expect(FastLoopPrompts.system.contains("Tone register"), "system has tone register")
     for tone in ["casual:", "technical:", "formal:"] {
         expect(FastLoopPrompts.system.contains(tone), "system mentions \(tone)")
     }
+    for token in ["snake_case", "camelCase", "PascalCase", "SCREAMING_SNAKE_CASE", "backticks",
+                  "PROJ-123", "!482", "#482", "MR!482", "URLs", "email addresses", "@mentions"] {
+        expect(FastLoopPrompts.system.contains(token), "fast loop system mentions \(token)")
+    }
+    for surface in ["Slack", "Teams", "Jira", "GitLab", "browsers"] {
+        expect(FastLoopPrompts.system.contains(surface), "fast loop system mentions \(surface)")
+    }
+
+    expect(SlowLoopSchema.version == "1", "slow loop schema version remains 1")
+    let schema = SlowLoopSchema.schemaObject()
+    let props = schema["properties"] as? [String: Any]
+    let kp = props?["knowledge_points"] as? [String: Any]
+    let items = kp?["items"] as? [String: Any]
+    let itemProps = items?["properties"] as? [String: Any]
+    let kindEnum = (itemProps?["kind"] as? [String: Any])?["enum"] as? [String]
+    expect(kindEnum == ["term", "phrasing", "tone", "glossary"], "slow loop schema has exactly 4 kinds")
+    expect(SlowLoopSchema.systemWithInlineSchema.contains(SlowLoopSchema.system), "inline schema includes shared system prompt")
+    expect(SlowLoopSchema.system.contains("Do not invent facts"), "slow loop forbids inventing facts")
+    expect(SlowLoopSchema.system.contains("phrasing or glossary"), "slow loop routes grammar/expression fixes to phrasing or glossary")
+    expect(SlowLoopSchema.system.contains("preferred_text") && SlowLoopSchema.system.contains("reuse the same phrasing"), "slow loop asks for stable preferred_text")
+    expect(SlowLoopSchema.system.contains("reusable rule"), "slow loop asks for reusable rule rationale")
 }
 
 private func state(_ provider: ModelProvider, key: Bool = true, _ status: ConnectivityStatus, at: String?) -> ProviderState {
@@ -958,6 +980,9 @@ private actor FakeRecordRepository: PolishRecordRepository {
     func recent(limit: Int) async throws -> [PolishRecord] { [] }
     func search(_ query: String, limit: Int) async throws -> [PolishRecord] { [] }
     func softDelete(id: String, at timestamp: String) async throws {}
+    func hideRecord(id: String, at timestamp: String) async throws -> Bool { false }
+    func restoreRecord(id: String, at timestamp: String) async throws -> Bool { false }
+    func userHiddenRecords() async throws -> [PolishRecord] { [] }
     func markAdopted(id: String, at timestamp: String) async throws -> Bool { false }
     func markExtraction(id: String, state: String, at timestamp: String) async throws {}
     func failStaleExtractions(olderThan timestamp: String, at now: String) async throws {}
@@ -1040,4 +1065,129 @@ private func extractKnowledgeUnconfiguredAndClaimRejection() async {
     let claimed = await configuredExtractor.retry(record: updated1!)
     expect(!claimed, "retry returns false when claim fails")
     expect(SlowLoopStubProtocol.state.requestCount == 0, "failed claim makes 0 HTTP requests")
+}
+
+private func makeArchivePoint(
+    id: String,
+    recordID: String?,
+    kind: String,
+    preferred: String,
+    sourceSpan: String? = nil,
+    rationale: String? = nil,
+    confidence: Double? = 0.8,
+    createdAt: String
+) -> KnowledgePoint {
+    KnowledgePoint(
+        id: id,
+        polishRecordID: recordID,
+        kind: kind,
+        title: "Title",
+        sourceSpan: sourceSpan,
+        preferredText: preferred,
+        rationale: rationale,
+        confidence: confidence,
+        schemaVersion: "1",
+        extractorProvider: "openai",
+        extractorModel: "gpt-test",
+        createdAt: createdAt,
+        updatedAt: createdAt,
+        deletedAt: nil
+    )
+}
+
+private func knowledgeArchiveFoldingAndClusters() {
+    let r1 = "rec-1"
+    let r2 = "rec-2"
+    let r3 = "rec-3"
+    let r4 = "rec-4"
+
+    let pR3UseWe = makeArchivePoint(
+        id: "p-r3-1", recordID: r3, kind: "phrasing", preferred: "Use We",
+        sourceSpan: "our side", rationale: "Lower confidence newer", confidence: 0.7,
+        createdAt: "2026-11-28T10:06:00Z"
+    )
+    let pR2UseWeNewer = makeArchivePoint(
+        id: "p-r2-2", recordID: r2, kind: "phrasing", preferred: "  use   we ",
+        sourceSpan: "the team", rationale: "Prefer active we in updates.", confidence: 0.9,
+        createdAt: "2026-11-28T10:05:00Z"
+    )
+    let pR2UseWeOlder = makeArchivePoint(
+        id: "p-r2-1", recordID: r2, kind: "phrasing", preferred: "use we",
+        sourceSpan: nil, rationale: "Same confidence older", confidence: 0.9,
+        createdAt: "2026-11-28T10:04:00Z"
+    )
+    let pR1UseWe = makeArchivePoint(
+        id: "p-r1-1", recordID: r1, kind: "phrasing", preferred: "use we",
+        sourceSpan: "use our team", rationale: "Even older", confidence: 0.6,
+        createdAt: "2026-11-28T10:03:00Z"
+    )
+    let pR3Glossary = makeArchivePoint(
+        id: "p-r3-2", recordID: r3, kind: "glossary", preferred: "use we",
+        sourceSpan: "our side", rationale: nil, confidence: 0.8,
+        createdAt: "2026-11-28T10:02:00Z"
+    )
+    let pR4ShipIt = makeArchivePoint(
+        id: "p-r4-1", recordID: r4, kind: "phrasing", preferred: "ship it",
+        sourceSpan: "release this", rationale: "   ", confidence: 0.8,
+        createdAt: "2026-11-28T10:01:00Z"
+    )
+    let pBlank = makeArchivePoint(
+        id: "p-blank", recordID: r4, kind: "phrasing", preferred: "  \n\t ",
+        sourceSpan: "x", rationale: "should be ignored", confidence: 0.9,
+        createdAt: "2026-11-28T10:07:00Z"
+    )
+
+    let archive = KnowledgeArchive.build(from: [
+        pR1UseWe, pR4ShipIt, pR3Glossary, pR2UseWeOlder, pR3UseWe, pR2UseWeNewer, pBlank,
+    ])
+
+    expect(archive.clusters.count == 3, "story 1 scenario 2 has 3 clusters")
+    let top = archive.clusters[0]
+    expect(top.kind == "phrasing" && top.foldKey == "use we", "top cluster is phrasing use we")
+    expect(top.displayPreferred == "Use We", "displayPreferred comes from latest member")
+    expect(top.frequency == 3, "frequency counts distinct records (3)")
+    expect(top.pointCount == 4, "pointCount counts all members (4)")
+    expect(top.rationale == "Prefer active we in updates.", "rationale picks highest confidence then newest")
+    expect(
+        top.members.map(\.id) == [pR3UseWe.id, pR2UseWeNewer.id, pR2UseWeOlder.id, pR1UseWe.id],
+        "members sorted newest to oldest"
+    )
+
+    let defaultExamples = top.examples()
+    expect(
+        defaultExamples.shown.map(\.id) == [pR3UseWe.id, pR2UseWeNewer.id, pR2UseWeOlder.id],
+        "default examples are latest 3"
+    )
+    expect(defaultExamples.remainingCount == 1, "remaining count is 1")
+
+    let highlightedExamples = top.examples(highlighting: pR1UseWe.id)
+    expect(
+        highlightedExamples.shown.map(\.id) == [pR3UseWe.id, pR2UseWeNewer.id, pR1UseWe.id],
+        "highlighted older point replaces oldest of top 3"
+    )
+    expect(highlightedExamples.remainingCount == 1, "highlighted remaining count stays 1")
+
+    let glossaryUseWe = archive.cluster(id: KnowledgeClusterID(kind: "glossary", foldKey: "use we"))
+    expect(glossaryUseWe?.frequency == 1 && glossaryUseWe?.rationale == nil, "glossary use we freq 1 and nil rationale")
+
+    let shipIt = archive.cluster(id: KnowledgeClusterID(kind: "phrasing", foldKey: "ship it"))
+    expect(shipIt?.frequency == 1 && shipIt?.rationale == nil, "ship it freq 1 and blank rationale becomes nil")
+
+    let phrasingSummary = archive.summaries.first { $0.kind == "phrasing" }
+    expect(
+        phrasingSummary?.pointCount == 5 && phrasingSummary?.recordCount == 4 && phrasingSummary?.clusterCount == 2,
+        "phrasing summary is 5 points, 4 records, 2 clusters"
+    )
+
+    let filtered = archive.filtered(by: "glossary")
+    expect(filtered.count == 1 && filtered[0].kind == "glossary", "filter narrows cluster list")
+    expect(archive.summaries.first { $0.kind == "phrasing" }?.pointCount == 5, "filtering does not change summaries")
+
+    // Punctuation difference creates a distinct cluster
+    let pPeriod = makeArchivePoint(
+        id: "p-period", recordID: r4, kind: "phrasing", preferred: "use we.",
+        createdAt: "2026-11-28T10:08:00Z"
+    )
+    let withPeriod = KnowledgeArchive.build(from: [pR3UseWe, pPeriod])
+    expect(withPeriod.clusters.count == 2, "use we and use we. are separate clusters")
 }

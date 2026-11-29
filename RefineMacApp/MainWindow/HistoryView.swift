@@ -46,11 +46,11 @@ private struct HistoryContent: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    model.reload()
+                    model.reloadCurrentSection()
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
-                .help("刷新历史记录")
+                .help("刷新当前查看")
 
                 Button {
                     onOpenSettings()
@@ -62,18 +62,59 @@ private struct HistoryContent: View {
         }
         .onAppear { model.onAppear() }
         .overlay(alignment: .bottom) {
-            if case .failed(let message) = model.phase {
-                GlassNoticeBanner(message, tone: .negative, icon: "exclamationmark.circle") {
-                    Button("重试") { model.reload() }
+            if let errorMessage = model.actionError {
+                GlassNoticeBanner(errorMessage, tone: .negative, icon: "exclamationmark.circle") {
+                    Button("关闭") { model.dismissActionError() }
                         .buttonStyle(.glass)
                         .controlSize(.small)
                 }
                 .padding(GlassMetrics.pagePadding)
             }
         }
+        .confirmationDialog(
+            model.pendingHide?.title ?? "",
+            isPresented: Binding(
+                get: { model.pendingHide != nil },
+                set: { if !$0 { model.cancelPendingHide() } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let pending = model.pendingHide {
+                Button(pending.confirmButtonTitle, role: .destructive) {
+                    model.confirmPendingHide()
+                }
+                Button("取消", role: .cancel) {
+                    model.cancelPendingHide()
+                }
+            }
+        } message: {
+            Text(model.pendingHide?.message ?? "")
+        }
     }
 
     private var sidebar: some View {
+        VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
+            Picker("查看方式", selection: $model.section) {
+                ForEach(HistorySection.allCases) { section in
+                    Text(section.title).tag(section)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            switch model.section {
+            case .timeline:
+                timelineSidebar
+            case .archive:
+                ArchiveSidebarView(model: model)
+            case .hidden:
+                HiddenSidebarView(model: model)
+            }
+        }
+        .padding(GlassMetrics.panelPadding)
+    }
+
+    private var timelineSidebar: some View {
         VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
             GlassSectionHeader(
                 "历史记录",
@@ -112,7 +153,13 @@ private struct HistoryContent: View {
 
             Divider()
 
-            if model.records.isEmpty {
+            if case .failed(let message) = model.phase {
+                Spacer(minLength: 16)
+                ArchiveLoadErrorCard(message: message) {
+                    model.reloadTimeline()
+                }
+                Spacer()
+            } else if model.records.isEmpty {
                 Spacer(minLength: 16)
                 GlassCard {
                     VStack(alignment: .leading, spacing: 6) {
@@ -135,7 +182,7 @@ private struct HistoryContent: View {
                             HistoryRowTile(
                                 record: record,
                                 isSelected: model.selectedID == record.id,
-                                onSelect: { model.selectedID = record.id }
+                                onSelect: { model.selectTimelineRecord(record.id) }
                             )
                         }
                     }
@@ -144,12 +191,32 @@ private struct HistoryContent: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .padding(GlassMetrics.panelPadding)
     }
 
     @ViewBuilder
     private var detailPane: some View {
-        if let record = model.selected {
+        switch model.section {
+        case .timeline:
+            timelineDetailPane
+        case .archive:
+            ArchiveDetailView(model: model)
+        case .hidden:
+            HiddenDetailView(model: model)
+        }
+    }
+
+    @ViewBuilder
+    private var timelineDetailPane: some View {
+        if case .failed(let message) = model.phase {
+            VStack {
+                ArchiveLoadErrorCard(message: message) {
+                    model.reloadTimeline()
+                }
+                .frame(maxWidth: 420)
+            }
+            .padding(GlassMetrics.pagePadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let record = model.selected {
             HistoryDetail(
                 record: record,
                 points: model.points,
@@ -162,6 +229,15 @@ private struct HistoryContent: View {
                 },
                 onRetryExtraction: {
                     model.retryExtraction(for: record)
+                },
+                onHideRecord: {
+                    model.requestHideRecord(id: record.id)
+                },
+                onViewPointInArchive: { point in
+                    model.viewInArchive(point: point)
+                },
+                onHidePoint: { point in
+                    model.requestHidePoint(id: point.id)
                 }
             )
         } else {
@@ -171,7 +247,7 @@ private struct HistoryContent: View {
                         Image(systemName: "text.badge.checkmark")
                             .font(.title2)
                             .foregroundStyle(.secondary)
-                        Text("还没有采纳过的润色")
+                        Text(model.records.isEmpty ? "还没有采纳过的润色" : "选择一条记录查看详情")
                             .font(.headline.weight(.semibold))
                             .foregroundStyle(.primary)
                         Text("按 \(GlobalShortcutStore.current.display) 唤起悬浮窗完成润色并采纳，即可在此查看词级 Diff 与后台提炼状态。")
@@ -265,6 +341,9 @@ private struct HistoryDetail: View {
     var isRetrying: Bool
     var onCopy: (String, String) -> Void
     var onRetryExtraction: () -> Void
+    var onHideRecord: () -> Void
+    var onViewPointInArchive: (KnowledgePoint) -> Void
+    var onHidePoint: (KnowledgePoint) -> Void
 
     var body: some View {
         ScrollView {
@@ -274,8 +353,15 @@ private struct HistoryDetail: View {
                     subtitle: headerSubtitle,
                     prominent: true
                 ) {
-                    let badge = HistoryPresentation.extractionBadge(record.extractionState)
-                    GlassStatusBadge(text: badge.label, tone: badge.tone, isBusy: badge.isBusy)
+                    HStack(spacing: 8) {
+                        let badge = HistoryPresentation.extractionBadge(record.extractionState)
+                        GlassStatusBadge(text: badge.label, tone: badge.tone, isBusy: badge.isBusy)
+                        Button("隐藏这条记录") {
+                            onHideRecord()
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    }
                 }
 
                 metadataCard
@@ -332,7 +418,11 @@ private struct HistoryDetail: View {
                             if index > 0 {
                                 Divider()
                             }
-                            KnowledgePointRowView(point: point)
+                            KnowledgePointRowView(
+                                point: point,
+                                onViewInArchive: { onViewPointInArchive(point) },
+                                onHidePoint: { onHidePoint(point) }
+                            )
                         }
                     }
                 }
@@ -414,6 +504,8 @@ private struct HistoryDetail: View {
 
 private struct KnowledgePointRowView: View {
     var point: KnowledgePoint
+    var onViewInArchive: () -> Void
+    var onHidePoint: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -428,6 +520,16 @@ private struct KnowledgePointRowView: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+                Button("在档案中查看") {
+                    onViewInArchive()
+                }
+                .buttonStyle(.glass)
+                .controlSize(.mini)
+                Button("隐藏这条知识点") {
+                    onHidePoint()
+                }
+                .buttonStyle(.glass)
+                .controlSize(.mini)
             }
 
             Text(point.preferredText)
@@ -472,7 +574,7 @@ private struct MetadataItem: View {
     }
 }
 
-private enum HistoryPresentation {
+enum HistoryPresentation {
     static func toneTitle(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "未指定语气" }
         if let preset = TonePreset(rawValue: raw) {
