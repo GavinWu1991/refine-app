@@ -22,6 +22,7 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
     var createdAt: String
     var updatedAt: String
     var deletedAt: String?
+    var deletionCause: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -41,6 +42,7 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
+        case deletionCause = "deletion_cause"
     }
 
     func toDomain() -> PolishRecord {
@@ -61,7 +63,8 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
             extractionError: extractionError,
             createdAt: createdAt,
             updatedAt: updatedAt,
-            deletedAt: deletedAt
+            deletedAt: deletedAt,
+            deletionCause: deletionCause
         )
     }
 
@@ -83,7 +86,8 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
             extractionError: record.extractionError,
             createdAt: record.createdAt,
             updatedAt: record.updatedAt,
-            deletedAt: record.deletedAt
+            deletedAt: record.deletedAt,
+            deletionCause: record.deletionCause
         )
     }
 }
@@ -105,6 +109,7 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
     var createdAt: String
     var updatedAt: String
     var deletedAt: String?
+    var deletionCause: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -121,6 +126,7 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
+        case deletionCause = "deletion_cause"
     }
 
     func toDomain() -> KnowledgePoint {
@@ -138,7 +144,8 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             extractorModel: extractorModel,
             createdAt: createdAt,
             updatedAt: updatedAt,
-            deletedAt: deletedAt
+            deletedAt: deletedAt,
+            deletionCause: deletionCause
         )
     }
 
@@ -157,7 +164,8 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             extractorModel: point.extractorModel,
             createdAt: point.createdAt,
             updatedAt: point.updatedAt,
-            deletedAt: point.deletedAt
+            deletedAt: point.deletedAt,
+            deletionCause: point.deletionCause
         )
     }
 }

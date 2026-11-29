@@ -38,8 +38,12 @@ public enum SlowLoopSchema {
     public static let system = """
     Extract reusable writing preferences implied by this accepted rewrite.
     Return only JSON that matches the schema. Use an empty knowledge_points array when nothing is worth storing.
-    Do not invent facts. Quote source_span from the draft when you have one; otherwise use an empty string.
+    Do not invent facts, names, dates, or numbers not present in the draft or accepted rewrite.
+    Quote source_span from the draft when you have one; otherwise use an empty string.
     kind is one of: term, phrasing, tone, glossary.
+    Use phrasing or glossary for recurring grammar or expression fixes. Use term only for domain terminology, and tone only for register or politeness shifts.
+    Write preferred_text as a short, reusable canonical expression, and reuse the same phrasing for the same recurring fix across messages so the archive can group them.
+    Write rationale as one concise reusable rule, or an empty string if none is needed.
     confidence is a number from 0 to 1.
     """
 

@@ -14,6 +14,11 @@ public enum ExtractionState {
     public static let failed = "failed"
 }
 
+public enum DeletionCause {
+    public static let user = "user"
+    public static let replaced = "replaced"
+}
+
 public struct PolishRecord: Sendable, Equatable, Identifiable {
     public var id: String
     public var sourceText: String
@@ -32,6 +37,7 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
     public var createdAt: String
     public var updatedAt: String
     public var deletedAt: String?
+    public var deletionCause: String?
 
     public init(
         id: String,
@@ -50,7 +56,8 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
         extractionError: String? = nil,
         createdAt: String,
         updatedAt: String,
-        deletedAt: String?
+        deletedAt: String?,
+        deletionCause: String? = nil
     ) {
         self.id = id
         self.sourceText = sourceText
@@ -69,6 +76,7 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
+        self.deletionCause = deletionCause
     }
 
     public static func pendingDraft(

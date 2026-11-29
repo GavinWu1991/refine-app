@@ -15,6 +15,7 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
     public var createdAt: String
     public var updatedAt: String
     public var deletedAt: String?
+    public var deletionCause: String?
 
     public init(
         id: String,
@@ -30,7 +31,8 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
         extractorModel: String?,
         createdAt: String,
         updatedAt: String,
-        deletedAt: String?
+        deletedAt: String?,
+        deletionCause: String? = nil
     ) {
         self.id = id
         self.polishRecordID = polishRecordID
@@ -46,5 +48,6 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
+        self.deletionCause = deletionCause
     }
 }

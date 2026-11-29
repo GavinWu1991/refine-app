@@ -8,16 +8,92 @@ enum HistoryPhase: Equatable {
     case failed(String)
 }
 
+enum HistorySection: String, CaseIterable, Identifiable {
+    case timeline
+    case archive
+    case hidden
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .timeline: "时间轴"
+        case .archive: "英语提升档案"
+        case .hidden: "已隐藏"
+        }
+    }
+}
+
+enum HiddenSelection: Hashable {
+    case record(String)
+    case point(String)
+}
+
+enum PendingHideAction: Identifiable, Equatable {
+    case record(String)
+    case point(String)
+
+    var id: String {
+        switch self {
+        case .record(let id): "record:\(id)"
+        case .point(let id): "point:\(id)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .record: "隐藏这条记录？"
+        case .point: "隐藏这条知识点？"
+        }
+    }
+
+    var confirmButtonTitle: String {
+        switch self {
+        case .record: "隐藏记录"
+        case .point: "隐藏知识点"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .record:
+            "隐藏后将从时间轴、搜索和英语提升档案中移出，之后可以随时在「已隐藏」里恢复。"
+        case .point:
+            "隐藏后将从历史详情和英语提升档案中移出，原记录保持不变，之后可以随时在「已隐藏」里恢复。"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class HistoryModel {
+    var section: HistorySection = .timeline {
+        didSet {
+            if section != oldValue {
+                copiedTag = nil
+                actionError = nil
+                switch section {
+                case .timeline:
+                    if case .idle = phase { reloadTimeline() }
+                case .archive:
+                    reloadArchive()
+                case .hidden:
+                    reloadHidden()
+                }
+            }
+        }
+    }
+
+    // Timeline state
     private(set) var records: [PolishRecord] = []
     private(set) var points: [KnowledgePoint] = []
     private(set) var phase: HistoryPhase = .idle
+    private(set) var pinnedRecord: PolishRecord?
     var query = "" {
         didSet {
             if query != oldValue {
-                reload()
+                pinnedRecord = nil
+                reloadTimeline()
             }
         }
     }
@@ -25,19 +101,72 @@ final class HistoryModel {
         didSet {
             if selectedID != oldValue {
                 copiedTag = nil
+                if let selectedID, records.contains(where: { $0.id == selectedID }) {
+                    pinnedRecord = nil
+                } else if selectedID == nil {
+                    pinnedRecord = nil
+                }
                 refreshPointsForSelection()
             }
         }
     }
+
+    // Archive state
+    private(set) var archive: KnowledgeArchive = .empty
+    private(set) var archivePhase: HistoryPhase = .idle
+    var categoryFilter: String? {
+        didSet {
+            if categoryFilter != oldValue {
+                reconcileArchiveSelection()
+            }
+        }
+    }
+    var selectedClusterID: KnowledgeClusterID? {
+        didSet {
+            if selectedClusterID != oldValue {
+                copiedTag = nil
+                showAllArchiveSources = false
+            }
+        }
+    }
+    var showAllArchiveSources = false
+    private(set) var highlightedPointID: String?
+    private(set) var archiveMissingNotice: String?
+
+    // Hidden state
+    private(set) var hiddenRecords: [PolishRecord] = []
+    private(set) var hiddenPoints: [KnowledgePoint] = []
+    private(set) var hiddenParentRecords: [String: PolishRecord] = [:]
+    private(set) var hiddenRecordPoints: [KnowledgePoint] = []
+    private(set) var hiddenPhase: HistoryPhase = .idle
+    var selectedHidden: HiddenSelection? {
+        didSet {
+            if selectedHidden != oldValue {
+                copiedTag = nil
+                refreshHiddenDetail()
+            }
+        }
+    }
+
+    // Shared UI state
     private(set) var copiedTag: String?
     private(set) var retryingIDs: Set<String> = []
+    private(set) var actionError: String?
+    var pendingHide: PendingHideAction?
 
     private let repository: any PolishRecordRepository
     private let knowledge: any KnowledgePointRepository
     private let prepareBeforeFirstLoad: @Sendable () async -> Void
     private let onRetryExtraction: @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void
+
     private var loadTask: Task<Void, Never>?
     private var pointsTask: Task<Void, Never>?
+    private var archiveTask: Task<Void, Never>?
+    private var hiddenTask: Task<Void, Never>?
+    private var hiddenDetailTask: Task<Void, Never>?
+    private var openRecordTask: Task<Void, Never>?
+    private var mutationTask: Task<Void, Never>?
+
     private var hasLoadedOnce = false
     private var lastLoadedQuery = ""
 
@@ -54,7 +183,33 @@ final class HistoryModel {
     }
 
     var selected: PolishRecord? {
-        records.first { $0.id == selectedID }
+        if let found = records.first(where: { $0.id == selectedID }) {
+            return found
+        }
+        if let pinned = pinnedRecord, pinned.id == selectedID {
+            return pinned
+        }
+        return nil
+    }
+
+    var filteredClusters: [KnowledgeCluster] {
+        archive.filtered(by: categoryFilter)
+    }
+
+    var selectedCluster: KnowledgeCluster? {
+        guard let selectedClusterID else { return nil }
+        return filteredClusters.first { $0.id == selectedClusterID }
+    }
+
+    func selectTimelineRecord(_ id: String) {
+        pinnedRecord = nil
+        selectedID = id
+    }
+
+    func selectCluster(_ id: KnowledgeClusterID) {
+        highlightedPointID = nil
+        archiveMissingNotice = nil
+        selectedClusterID = id
     }
 
     func isRetrying(recordID: String) -> Bool {
@@ -65,8 +220,14 @@ final class HistoryModel {
         copiedTag = tag
     }
 
+    func dismissActionError() {
+        actionError = nil
+    }
+
     func onAppear() {
-        if case .idle = phase { reload() }
+        if case .idle = phase {
+            reloadTimeline()
+        }
     }
 
     func retryExtraction(for record: PolishRecord) {
@@ -79,7 +240,31 @@ final class HistoryModel {
         }
     }
 
+    /// Reloads local data for timeline and archive (and hidden if active).
+    /// Triggered by toolbar refresh or background extraction completion; never triggers LLM calls.
     func reload() {
+        reloadTimeline()
+        if section == .archive || archivePhase == .loaded {
+            reloadArchive()
+        }
+        if section == .hidden || hiddenPhase == .loaded {
+            reloadHidden()
+        }
+    }
+
+    func reloadCurrentSection() {
+        actionError = nil
+        switch section {
+        case .timeline:
+            reloadTimeline()
+        case .archive:
+            reloadArchive()
+        case .hidden:
+            reloadHidden()
+        }
+    }
+
+    func reloadTimeline() {
         loadTask?.cancel()
         let currentQuery = query
         let trimmedQuery = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -93,19 +278,29 @@ final class HistoryModel {
                     await prepareBeforeFirstLoad()
                 }
                 guard !Task.isCancelled else { return }
-                let records = try await repository.search(currentQuery, limit: 1000)
+                let loadedRecords = try await repository.search(currentQuery, limit: 1000)
                 guard !Task.isCancelled, let self else { return }
                 let isFirstLoad = !self.hasLoadedOnce
                 let clearedQuery = !self.lastLoadedQuery.isEmpty && trimmedQuery.isEmpty
                 self.hasLoadedOnce = true
                 self.lastLoadedQuery = trimmedQuery
-                self.records = records
+                self.records = loadedRecords
                 if let current = self.selectedID {
-                    if !records.contains(where: { $0.id == current }) {
+                    if loadedRecords.contains(where: { $0.id == current }) {
+                        self.pinnedRecord = nil
+                    } else if self.pinnedRecord?.id == current {
+                        // Keep pinned record from archive jump if it is still visible in DB
+                        if let refreshed = try? await repository.record(id: current) {
+                            self.pinnedRecord = refreshed
+                        } else {
+                            self.pinnedRecord = nil
+                            self.selectedID = nil
+                        }
+                    } else {
                         self.selectedID = nil
                     }
                 } else if (isFirstLoad || clearedQuery) && trimmedQuery.isEmpty {
-                    self.selectedID = records.first?.id
+                    self.selectedID = loadedRecords.first?.id
                 }
                 self.phase = .loaded
                 self.refreshPointsForSelection()
@@ -115,6 +310,299 @@ final class HistoryModel {
                 guard !Task.isCancelled else { return }
                 self?.phase = .failed(userMessage(for: error))
             }
+        }
+    }
+
+    func reloadArchive(locating point: KnowledgePoint? = nil) {
+        archiveTask?.cancel()
+        if archivePhase != .loaded {
+            archivePhase = .loading
+        }
+        let needsPrepare = !hasLoadedOnce
+        archiveTask = Task { [weak self, knowledge, prepareBeforeFirstLoad] in
+            do {
+                if needsPrepare {
+                    await prepareBeforeFirstLoad()
+                }
+                guard !Task.isCancelled else { return }
+                let archivePoints = try await knowledge.archivePoints()
+                guard !Task.isCancelled, let self else { return }
+                let built = KnowledgeArchive.build(from: archivePoints)
+                self.archive = built
+                self.archivePhase = .loaded
+
+                if let targetPoint = point {
+                    if let match = built.cluster(containing: targetPoint) {
+                        if let currentFilter = self.categoryFilter, currentFilter != match.kind {
+                            self.categoryFilter = nil
+                        }
+                        self.selectedClusterID = match.id
+                        self.highlightedPointID = targetPoint.id
+                        self.archiveMissingNotice = nil
+                    } else {
+                        self.selectedClusterID = nil
+                        self.highlightedPointID = nil
+                        self.archiveMissingNotice = "这条知识点已经不在当前汇总里。"
+                    }
+                } else {
+                    self.archiveMissingNotice = nil
+                    self.reconcileArchiveSelection()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.archivePhase = .failed(userMessage(for: error))
+            }
+        }
+    }
+
+    func reloadHidden() {
+        hiddenTask?.cancel()
+        if hiddenPhase != .loaded {
+            hiddenPhase = .loading
+        }
+        hiddenTask = Task { [weak self, repository, knowledge] in
+            do {
+                let recList = try await repository.userHiddenRecords()
+                let ptList = try await knowledge.userHiddenPoints()
+                guard !Task.isCancelled else { return }
+
+                var parents: [String: PolishRecord] = [:]
+                for rec in recList {
+                    parents[rec.id] = rec
+                }
+                let missingParentIDs = Set(ptList.compactMap(\.polishRecordID)).subtracting(parents.keys)
+                for pid in missingParentIDs {
+                    guard !Task.isCancelled else { return }
+                    if let visibleParent = try? await repository.record(id: pid) {
+                        parents[pid] = visibleParent
+                    }
+                }
+
+                guard !Task.isCancelled, let self else { return }
+                self.hiddenRecords = recList
+                self.hiddenPoints = ptList
+                self.hiddenParentRecords = parents
+                self.hiddenPhase = .loaded
+                self.reconcileHiddenSelection()
+                self.refreshHiddenDetail()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.hiddenPhase = .failed(userMessage(for: error))
+            }
+        }
+    }
+
+    // MARK: - Cross Navigation (US2)
+
+    func openSourceRecord(id: String) {
+        openRecordTask?.cancel()
+        actionError = nil
+        section = .timeline
+        if records.contains(where: { $0.id == id }) {
+            pinnedRecord = nil
+            selectedID = id
+            return
+        }
+        selectedID = id
+        openRecordTask = Task { [weak self, repository] in
+            do {
+                let loaded = try await repository.record(id: id)
+                guard !Task.isCancelled, let self else { return }
+                if let loaded {
+                    self.pinnedRecord = loaded
+                    self.selectedID = loaded.id
+                    self.refreshPointsForSelection()
+                } else {
+                    self.pinnedRecord = nil
+                    self.selectedID = nil
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.actionError = "没能读取该条历史记录，请重试。"
+            }
+        }
+    }
+
+    func viewInArchive(point: KnowledgePoint) {
+        actionError = nil
+        if section != .archive {
+            // Set section without triggering a duplicate default reload; we immediately call reloadArchive(locating:).
+            section = .archive
+        }
+        reloadArchive(locating: point)
+    }
+
+    // MARK: - Hide & Restore (US3)
+
+    func requestHideRecord(id: String) {
+        pendingHide = .record(id)
+    }
+
+    func requestHidePoint(id: String) {
+        pendingHide = .point(id)
+    }
+
+    func confirmPendingHide() {
+        guard let action = pendingHide else { return }
+        pendingHide = nil
+        switch action {
+        case .record(let id):
+            performHideRecord(id: id)
+        case .point(let id):
+            performHidePoint(id: id)
+        }
+    }
+
+    func cancelPendingHide() {
+        pendingHide = nil
+    }
+
+    func restoreRecord(id: String) {
+        mutationTask?.cancel()
+        actionError = nil
+        mutationTask = Task { [weak self, repository] in
+            do {
+                _ = try await repository.restoreRecord(id: id, at: Timestamp.string())
+                guard !Task.isCancelled, let self else { return }
+                if self.selectedHidden == .record(id) {
+                    self.selectedHidden = nil
+                }
+                self.reloadTimeline()
+                self.reloadArchive()
+                self.reloadHidden()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.actionError = "没能恢复这条记录，请稍后重试。"
+            }
+        }
+    }
+
+    func restorePoint(id: String) {
+        mutationTask?.cancel()
+        actionError = nil
+        mutationTask = Task { [weak self, knowledge] in
+            do {
+                _ = try await knowledge.restorePoint(id: id, at: Timestamp.string())
+                guard !Task.isCancelled, let self else { return }
+                if self.selectedHidden == .point(id) {
+                    self.selectedHidden = nil
+                }
+                self.refreshPointsForSelection()
+                self.reloadArchive()
+                self.reloadHidden()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.actionError = "没能恢复这条知识点，请稍后重试。"
+            }
+        }
+    }
+
+    func isParentRecordHidden(for point: KnowledgePoint) -> Bool {
+        guard let pid = point.polishRecordID else { return false }
+        return hiddenRecords.contains(where: { $0.id == pid })
+    }
+
+    func parentRecordPreview(for point: KnowledgePoint) -> PolishRecord? {
+        guard let pid = point.polishRecordID else { return nil }
+        return hiddenParentRecords[pid]
+    }
+
+    // MARK: - Private Helpers
+
+    private func performHideRecord(id: String) {
+        mutationTask?.cancel()
+        actionError = nil
+
+        // Determine next timeline selection per contract: next item in current search results, else nil.
+        let nextSelectedID: String?
+        if selectedID == id {
+            if let idx = records.firstIndex(where: { $0.id == id }), idx + 1 < records.count {
+                nextSelectedID = records[idx + 1].id
+            } else {
+                nextSelectedID = nil
+            }
+        } else {
+            nextSelectedID = selectedID
+        }
+
+        mutationTask = Task { [weak self, repository] in
+            do {
+                _ = try await repository.hideRecord(id: id, at: Timestamp.string())
+                guard !Task.isCancelled, let self else { return }
+                if self.pinnedRecord?.id == id {
+                    self.pinnedRecord = nil
+                }
+                self.selectedID = nextSelectedID
+                self.reloadTimeline()
+                self.reloadArchive()
+                self.reloadHidden()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.actionError = "没能隐藏这条记录，请稍后重试。"
+            }
+        }
+    }
+
+    private func performHidePoint(id: String) {
+        mutationTask?.cancel()
+        actionError = nil
+        mutationTask = Task { [weak self, knowledge] in
+            do {
+                _ = try await knowledge.hidePoint(id: id, at: Timestamp.string())
+                guard !Task.isCancelled, let self else { return }
+                if self.highlightedPointID == id {
+                    self.highlightedPointID = nil
+                }
+                self.refreshPointsForSelection()
+                self.reloadArchive()
+                self.reloadHidden()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.actionError = "没能隐藏这条知识点，请稍后重试。"
+            }
+        }
+    }
+
+    private func reconcileArchiveSelection() {
+        let visible = filteredClusters
+        if let current = selectedClusterID, visible.contains(where: { $0.id == current }) {
+            return
+        }
+        selectedClusterID = visible.first?.id
+        highlightedPointID = nil
+    }
+
+    private func reconcileHiddenSelection() {
+        if let current = selectedHidden {
+            switch current {
+            case .record(let id) where hiddenRecords.contains(where: { $0.id == id }):
+                return
+            case .point(let id) where hiddenPoints.contains(where: { $0.id == id }):
+                return
+            default:
+                break
+            }
+        }
+        if let firstRecord = hiddenRecords.first {
+            selectedHidden = .record(firstRecord.id)
+        } else if let firstPoint = hiddenPoints.first {
+            selectedHidden = .point(firstPoint.id)
+        } else {
+            selectedHidden = nil
         }
     }
 
@@ -139,6 +627,29 @@ final class HistoryModel {
             } catch {
                 guard !Task.isCancelled, let self, self.selectedID == recordID else { return }
                 self.points = []
+            }
+        }
+    }
+
+    private func refreshHiddenDetail() {
+        hiddenDetailTask?.cancel()
+        guard case .record(let recordID) = selectedHidden else {
+            hiddenRecordPoints = []
+            return
+        }
+        hiddenDetailTask = Task { [weak self, knowledge] in
+            do {
+                let loaded = try await knowledge.points(recordID: recordID)
+                guard !Task.isCancelled,
+                      let self,
+                      self.selectedHidden == .record(recordID)
+                else { return }
+                self.hiddenRecordPoints = loaded
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self, self.selectedHidden == .record(recordID) else { return }
+                self.hiddenRecordPoints = []
             }
         }
     }

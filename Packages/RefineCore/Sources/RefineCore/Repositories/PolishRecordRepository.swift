@@ -9,6 +9,9 @@ public protocol PolishRecordRepository: Sendable {
     func recent(limit: Int) async throws -> [PolishRecord]
     func search(_ query: String, limit: Int) async throws -> [PolishRecord]
     func softDelete(id: String, at timestamp: String) async throws
+    func hideRecord(id: String, at timestamp: String) async throws -> Bool
+    func restoreRecord(id: String, at timestamp: String) async throws -> Bool
+    func userHiddenRecords() async throws -> [PolishRecord]
     func markAdopted(id: String, at timestamp: String) async throws -> Bool
     func markExtraction(id: String, state: String, at timestamp: String) async throws
     func completeExtraction(id: String, points: [KnowledgePoint], at timestamp: String) async throws -> Bool
@@ -20,4 +23,8 @@ public protocol PolishRecordRepository: Sendable {
 public protocol KnowledgePointRepository: Sendable {
     func insert(_ points: [KnowledgePoint]) async throws
     func points(recordID: String) async throws -> [KnowledgePoint]
+    func archivePoints() async throws -> [KnowledgePoint]
+    func hidePoint(id: String, at timestamp: String) async throws -> Bool
+    func restorePoint(id: String, at timestamp: String) async throws -> Bool
+    func userHiddenPoints() async throws -> [KnowledgePoint]
 }

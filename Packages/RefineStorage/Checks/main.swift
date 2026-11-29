@@ -11,6 +11,9 @@ enum RefineStorageChecks {
             try await duplicateFieldsReopenAndSchema()
             try await searchContractsAndLatency()
             try await extractionTransactionsAndStaleRecovery()
+            try await v3DeletionCauseMigrationBackfill()
+            try await archiveReadSetAndPerformance()
+            try await hideRestoreAndReplacedCause()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -419,4 +422,301 @@ private func extractionTransactionsAndStaleRecovery() async throws {
     expect(completed2, "second completeExtraction succeeds")
     let stored2 = try await knowledge.points(recordID: freshRecord.id)
     expect(stored2.map(\.title) == ["Replacement"], "only new points visible after replacement")
+}
+
+private func v3DeletionCauseMigrationBackfill() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v3-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let deletedRecordID = UUID().uuidString.lowercased()
+    let visibleRecordID = UUID().uuidString.lowercased()
+    let deletedPointID = UUID().uuidString.lowercased()
+    let visiblePointID = UUID().uuidString.lowercased()
+    let ts = "2026-11-28T10:00:00Z"
+
+    do {
+        let v2Manager = try DatabaseManager(databaseURL: databaseURL, targetMigration: "v2_extraction_error")
+        try await v2Manager.pool.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO polish_records
+                (id, source_text, polished_text, adoption_state, adopted_at, extraction_state, created_at, updated_at, deleted_at)
+                VALUES (?, 'src1', 'pol1', 'adopted', ?, 'succeeded', ?, ?, ?)
+                """,
+                arguments: [deletedRecordID, ts, ts, ts, ts]
+            )
+            try db.execute(
+                sql: """
+                INSERT INTO polish_records
+                (id, source_text, polished_text, adoption_state, adopted_at, extraction_state, created_at, updated_at, deleted_at)
+                VALUES (?, 'src2', 'pol2', 'adopted', ?, 'succeeded', ?, ?, NULL)
+                """,
+                arguments: [visibleRecordID, ts, ts, ts]
+            )
+            try db.execute(
+                sql: """
+                INSERT INTO knowledge_points
+                (id, polish_record_id, kind, title, source_span, preferred_text, rationale, confidence, schema_version, created_at, updated_at, deleted_at)
+                VALUES (?, ?, 'phrasing', 'Old', 'src', 'use we', 'rule', 0.8, '1', ?, ?, ?)
+                """,
+                arguments: [deletedPointID, visibleRecordID, ts, ts, ts]
+            )
+            try db.execute(
+                sql: """
+                INSERT INTO knowledge_points
+                (id, polish_record_id, kind, title, source_span, preferred_text, rationale, confidence, schema_version, created_at, updated_at, deleted_at)
+                VALUES (?, ?, 'phrasing', 'Live', 'src', 'use we', 'rule', 0.8, '1', ?, ?, NULL)
+                """,
+                arguments: [visiblePointID, visibleRecordID, ts, ts]
+            )
+        }
+    }
+
+    let v3Manager = try DatabaseManager(databaseURL: databaseURL)
+    let mode = try await v3Manager.pool.read { db in
+        try String.fetchOne(db, sql: "PRAGMA journal_mode")
+    }
+    expect(mode == "wal", "v3 journal mode is wal")
+
+    for table in ["polish_records", "knowledge_points"] {
+        let info = try await v3Manager.pool.read { db -> (exists: Bool, notNull: Int) in
+            let rows = try Row.fetchAll(db, sql: "PRAGMA table_info(\(table))")
+            for row in rows {
+                if (row["name"] as String?) == "deletion_cause" {
+                    return (true, row["notnull"] as Int? ?? 1)
+                }
+            }
+            return (false, 1)
+        }
+        expect(info.exists && info.notNull == 0, "\(table).deletion_cause exists and is nullable")
+    }
+
+    let uniqueSQL = try await v3Manager.pool.read { db in
+        try String.fetchAll(db, sql: """
+            SELECT sql FROM sqlite_master
+            WHERE sql IS NOT NULL AND upper(sql) LIKE '%UNIQUE%'
+            """)
+    }
+    expect(uniqueSQL.isEmpty, "v3 has no non-primary unique constraint")
+
+    let deletedRecordCause = try await v3Manager.pool.read { db in
+        try String.fetchOne(db, sql: "SELECT deletion_cause FROM polish_records WHERE id = ?", arguments: [deletedRecordID])
+    }
+    let visibleRecordCause = try await v3Manager.pool.read { db in
+        try String.fetchOne(db, sql: "SELECT deletion_cause FROM polish_records WHERE id = ?", arguments: [visibleRecordID])
+    }
+    let deletedPointCause = try await v3Manager.pool.read { db in
+        try String.fetchOne(db, sql: "SELECT deletion_cause FROM knowledge_points WHERE id = ?", arguments: [deletedPointID])
+    }
+    let visiblePointCause = try await v3Manager.pool.read { db in
+        try String.fetchOne(db, sql: "SELECT deletion_cause FROM knowledge_points WHERE id = ?", arguments: [visiblePointID])
+    }
+
+    expect(deletedRecordCause == DeletionCause.user, "deleted polish_record backfilled as user")
+    expect(visibleRecordCause == nil, "visible polish_record keeps nil deletion_cause")
+    expect(deletedPointCause == DeletionCause.replaced, "deleted knowledge_point backfilled as replaced")
+    expect(visiblePointCause == nil, "visible knowledge_point keeps nil deletion_cause")
+}
+
+private func archiveReadSetAndPerformance() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-archive-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    let knowledge = GRDBKnowledgePointRepository(pool: manager.pool)
+    let ts = "2026-11-28T11:00:00Z"
+
+    // 1. Adopted + succeeded with 1 live point and 1 deleted point
+    let liveRec = try await records.insertAdopted(
+        PolishRecord.pendingDraft(
+            sourceText: "live src", polishedText: "live pol", tone: .technical,
+            targetLocale: nil, provider: .openai, model: "m", sourceAppBundleID: nil, sourceAppName: nil, now: ts
+        ),
+        at: ts
+    )
+    let livePoint = makePoint(recordID: liveRec.id, title: "Live", at: ts)
+    let hiddenPoint = makePoint(recordID: liveRec.id, title: "DeletedPoint", at: ts)
+    _ = try await records.completeExtraction(id: liveRec.id, points: [livePoint, hiddenPoint], at: ts)
+    _ = try await knowledge.hidePoint(id: hiddenPoint.id, at: ts)
+
+    // 2. Adopted + running (unfinished extraction)
+    let runningRec = try await records.insertAdopted(
+        PolishRecord.pendingDraft(
+            sourceText: "running src", polishedText: "running pol", tone: .technical,
+            targetLocale: nil, provider: .openai, model: "m", sourceAppBundleID: nil, sourceAppName: nil, now: ts
+        ),
+        at: ts
+    )
+    try await knowledge.insert([makePoint(recordID: runningRec.id, title: "RunningPoint", at: ts)])
+
+    // 3. Adopted + succeeded + soft-deleted parent
+    let hiddenParent = try await records.insertAdopted(
+        PolishRecord.pendingDraft(
+            sourceText: "hidden parent", polishedText: "hidden parent pol", tone: .technical,
+            targetLocale: nil, provider: .openai, model: "m", sourceAppBundleID: nil, sourceAppName: nil, now: ts
+        ),
+        at: ts
+    )
+    _ = try await records.completeExtraction(id: hiddenParent.id, points: [makePoint(recordID: hiddenParent.id, title: "HiddenParentPoint", at: ts)], at: ts)
+    try await records.softDelete(id: hiddenParent.id, at: ts)
+
+    let initialArchive = try await knowledge.archivePoints()
+    expect(initialArchive.map(\.id) == [livePoint.id], "archivePoints includes only live point under live succeeded adopted record")
+
+    // 4. Scale check: 200 adopted + succeeded records, up to 8 points each -> read + fold < 1s after warmup
+    let baseTime = Date(timeIntervalSince1970: 1_764_500_000)
+    let kinds = ["term", "phrasing", "tone", "glossary"]
+    for i in 0..<200 {
+        let rts = Timestamp.string(for: baseTime.addingTimeInterval(Double(i)))
+        let rec = try await records.insertAdopted(
+            PolishRecord.pendingDraft(
+                sourceText: "scale src \(i)", polishedText: "scale pol \(i)", tone: .casual,
+                targetLocale: nil, provider: .openai, model: "m", sourceAppBundleID: nil, sourceAppName: nil, now: rts
+            ),
+            at: rts
+        )
+        var pts: [KnowledgePoint] = []
+        for j in 0..<8 {
+            pts.append(KnowledgePoint(
+                id: UUID().uuidString.lowercased(),
+                polishRecordID: rec.id,
+                kind: kinds[j % kinds.count],
+                title: "T\(j)",
+                sourceSpan: "span \(j)",
+                preferredText: "preferred expr \((i + j) % 25)",
+                rationale: "Rule \(j)",
+                confidence: 0.8,
+                schemaVersion: "1",
+                extractorProvider: "openai",
+                extractorModel: "m",
+                createdAt: rts,
+                updatedAt: rts,
+                deletedAt: nil
+            ))
+        }
+        _ = try await records.completeExtraction(id: rec.id, points: pts, at: rts)
+    }
+
+    // Warmup
+    _ = KnowledgeArchive.build(from: try await knowledge.archivePoints())
+
+    let clock = ContinuousClock()
+    var built: KnowledgeArchive = .empty
+    let elapsed = try await clock.measure {
+        let fetched = try await knowledge.archivePoints()
+        built = KnowledgeArchive.build(from: fetched)
+    }
+    expect(built.clusters.count > 0, "scale archive has clusters")
+    expect(elapsed < .seconds(1), "200 records x 8 points read+fold took \(elapsed), expected < 1s")
+}
+
+private func hideRestoreAndReplacedCause() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-hide-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    let knowledge = GRDBKnowledgePointRepository(pool: manager.pool)
+
+    func adoptAndComplete(source: String, polished: String, ts: String, points: [(id: String, kind: String, preferred: String, createdAt: String)]) async throws -> PolishRecord {
+        let draft = PolishRecord.pendingDraft(
+            sourceText: source, polishedText: polished, tone: .technical,
+            targetLocale: nil, provider: .openai, model: "m", sourceAppBundleID: nil, sourceAppName: nil, now: ts
+        )
+        let rec = try await records.insertAdopted(draft, at: ts)
+        let kps = points.map { item in
+            KnowledgePoint(
+                id: item.id, polishRecordID: rec.id, kind: item.kind, title: "T",
+                sourceSpan: "span", preferredText: item.preferred, rationale: "rule",
+                confidence: 0.8, schemaVersion: "1", extractorProvider: "openai", extractorModel: "m",
+                createdAt: item.createdAt, updatedAt: item.createdAt, deletedAt: nil
+            )
+        }
+        let ok = try await records.completeExtraction(id: rec.id, points: kps, at: ts)
+        expect(ok, "completeExtraction succeeded for \(source)")
+        return rec
+    }
+
+    let pR1ID = UUID().uuidString.lowercased()
+    let pR2aID = UUID().uuidString.lowercased()
+    let pR2bID = UUID().uuidString.lowercased()
+    let pR3ID = UUID().uuidString.lowercased()
+
+    let r1 = try await adoptAndComplete(
+        source: "recordone unique alpha", polished: "We should do alpha.", ts: "2026-11-28T12:01:00Z",
+        points: [(pR1ID, "phrasing", "use we", "2026-11-28T12:01:00Z")]
+    )
+    let r2 = try await adoptAndComplete(
+        source: "recordtwo beta", polished: "We should do beta.", ts: "2026-11-28T12:02:00Z",
+        points: [
+            (pR2aID, "phrasing", "use we", "2026-11-28T12:02:01Z"),
+            (pR2bID, "phrasing", "use we", "2026-11-28T12:02:02Z"),
+        ]
+    )
+    let r3 = try await adoptAndComplete(
+        source: "recordthree gamma", polished: "We should do gamma.", ts: "2026-11-28T12:03:00Z",
+        points: [(pR3ID, "phrasing", "Use We", "2026-11-28T12:03:00Z")]
+    )
+
+    func useWeFreq() async throws -> Int {
+        let archive = KnowledgeArchive.build(from: try await knowledge.archivePoints())
+        return archive.cluster(id: KnowledgeClusterID(kind: "phrasing", foldKey: "use we"))?.frequency ?? 0
+    }
+
+    expect(try await useWeFreq() == 3, "initial frequency is 3")
+
+    // Hide record 1 -> frequency 2, search excludes record 1
+    let hidR1 = try await records.hideRecord(id: r1.id, at: "2026-11-28T12:04:00Z")
+    expect(hidR1, "hideRecord returns true")
+    expect(try await records.hideRecord(id: r1.id, at: "2026-11-28T12:04:05Z") == false, "double hideRecord is no-op")
+    expect(try await useWeFreq() == 2, "frequency after hiding r1 is 2")
+    expect(try await records.search("recordone", limit: 10).isEmpty, "hidden record leaves search")
+    expect(try await records.userHiddenRecords().map(\.id) == [r1.id], "r1 appears in userHiddenRecords")
+
+    // Hide 1 of 2 points on record 2 -> frequency still 2
+    expect(try await knowledge.hidePoint(id: pR2aID, at: "2026-11-28T12:05:00Z"), "hidePoint pR2a succeeds")
+    expect(try await useWeFreq() == 2, "frequency stays 2 when r2 still has one live point")
+
+    // Hide second point on record 2 -> frequency 1
+    expect(try await knowledge.hidePoint(id: pR2bID, at: "2026-11-28T12:06:00Z"), "hidePoint pR2b succeeds")
+    expect(try await useWeFreq() == 1, "frequency drops to 1 when both r2 points hidden")
+    expect(try await knowledge.userHiddenPoints().map(\.id) == [pR2bID, pR2aID], "userHiddenPoints sorted by deleted_at DESC")
+
+    // Hide point under already-hidden parent r1, then restore only point -> still excluded from archive until r1 restored
+    expect(try await knowledge.hidePoint(id: pR1ID, at: "2026-11-28T12:06:30Z"), "hidePoint under hidden parent succeeds")
+    expect(try await knowledge.restorePoint(id: pR1ID, at: "2026-11-28T12:06:40Z"), "restorePoint under hidden parent succeeds")
+    expect(try await useWeFreq() == 1, "restored point under hidden parent does not enter archive yet")
+
+    // Restore r1 and both r2 points -> frequency back to 3, ids unchanged
+    expect(try await records.restoreRecord(id: r1.id, at: "2026-11-28T12:07:00Z"), "restoreRecord r1 succeeds")
+    expect(try await knowledge.restorePoint(id: pR2aID, at: "2026-11-28T12:07:01Z"), "restorePoint pR2a succeeds")
+    expect(try await knowledge.restorePoint(id: pR2bID, at: "2026-11-28T12:07:02Z"), "restorePoint pR2b succeeds")
+    expect(try await useWeFreq() == 3, "frequency returns to 3 after restoring all")
+    expect(try await records.search("recordone", limit: 10).map(\.id) == [r1.id], "restored record re-enters FTS search with same id")
+    expect(try await knowledge.points(recordID: r2.id).map(\.id).sorted() == [pR2aID, pR2bID].sorted(), "restored points keep same ids")
+
+    // Re-running extraction replaces old points with deletion_cause = 'replaced'; not in userHiddenPoints and cannot be restored
+    try await records.markExtraction(id: r3.id, state: ExtractionState.running, at: "2026-11-28T12:08:00Z")
+    let pR3NewID = UUID().uuidString.lowercased()
+    let pR3New = KnowledgePoint(
+        id: pR3NewID, polishRecordID: r3.id, kind: "phrasing", title: "New",
+        sourceSpan: "span", preferredText: "ship it", rationale: "rule",
+        confidence: 0.9, schemaVersion: "1", extractorProvider: "openai", extractorModel: "m",
+        createdAt: "2026-11-28T12:08:01Z", updatedAt: "2026-11-28T12:08:01Z", deletedAt: nil
+    )
+    expect(try await records.completeExtraction(id: r3.id, points: [pR3New], at: "2026-11-28T12:08:01Z"), "second completeExtraction succeeds")
+
+    let oldCause = try await manager.pool.read { db in
+        try String.fetchOne(db, sql: "SELECT deletion_cause FROM knowledge_points WHERE id = ?", arguments: [pR3ID])
+    }
+    expect(oldCause == DeletionCause.replaced, "replaced point has deletion_cause = replaced")
+    expect(!((try await knowledge.userHiddenPoints()).contains(where: { $0.id == pR3ID })), "replaced point not in userHiddenPoints")
+    expect(try await knowledge.restorePoint(id: pR3ID, at: "2026-11-28T12:09:00Z") == false, "restorePoint ignores replaced row")
 }

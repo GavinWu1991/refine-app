@@ -92,11 +92,44 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
     }
 
     public func softDelete(id: String, at timestamp: String) async throws {
+        _ = try await hideRecord(id: id, at: timestamp)
+    }
+
+    public func hideRecord(id: String, at timestamp: String) async throws -> Bool {
         try await pool.write { db in
-            guard var row = try PolishRecordRow.fetchOne(db, key: id), row.deletedAt == nil else { return }
-            row.deletedAt = timestamp
-            row.updatedAt = timestamp
-            try row.update(db)
+            try db.execute(
+                sql: """
+                UPDATE polish_records
+                SET deleted_at = ?, updated_at = ?, deletion_cause = ?
+                WHERE id = ? AND deleted_at IS NULL
+                """,
+                arguments: [timestamp, timestamp, DeletionCause.user, id]
+            )
+            return db.changesCount == 1
+        }
+    }
+
+    public func restoreRecord(id: String, at timestamp: String) async throws -> Bool {
+        try await pool.write { db in
+            try db.execute(
+                sql: """
+                UPDATE polish_records
+                SET deleted_at = NULL, deletion_cause = NULL, updated_at = ?
+                WHERE id = ? AND deletion_cause = ?
+                """,
+                arguments: [timestamp, id, DeletionCause.user]
+            )
+            return db.changesCount == 1
+        }
+    }
+
+    public func userHiddenRecords() async throws -> [PolishRecord] {
+        try await pool.read { db in
+            try PolishRecordRow
+                .filter(Column("deletion_cause") == DeletionCause.user)
+                .order(Column("deleted_at").desc)
+                .fetchAll(db)
+                .map { $0.toDomain() }
         }
     }
 
@@ -142,13 +175,16 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
             try db.execute(
                 sql: """
                 UPDATE knowledge_points
-                SET deleted_at = ?, updated_at = ?
+                SET deleted_at = ?, updated_at = ?, deletion_cause = ?
                 WHERE polish_record_id = ? AND deleted_at IS NULL
                 """,
-                arguments: [timestamp, timestamp, id]
+                arguments: [timestamp, timestamp, DeletionCause.replaced, id]
             )
             for point in points {
-                try KnowledgePointRow.fromDomain(point).insert(db)
+                var clean = point
+                clean.deletedAt = nil
+                clean.deletionCause = nil
+                try KnowledgePointRow.fromDomain(clean).insert(db)
             }
             return true
         }
@@ -223,6 +259,59 @@ public final class GRDBKnowledgePointRepository: KnowledgePointRepository, Senda
             try KnowledgePointRow
                 .filter(Column("polish_record_id") == recordID && Column("deleted_at") == nil)
                 .order(Column("created_at").asc)
+                .fetchAll(db)
+                .map { $0.toDomain() }
+        }
+    }
+
+    public func archivePoints() async throws -> [KnowledgePoint] {
+        try await pool.read { db in
+            try KnowledgePointRow.fetchAll(db, sql: """
+                SELECT kp.*
+                FROM knowledge_points AS kp
+                JOIN polish_records AS pr ON kp.polish_record_id = pr.id
+                WHERE kp.deleted_at IS NULL
+                  AND pr.deleted_at IS NULL
+                  AND pr.adoption_state = ?
+                  AND pr.extraction_state = ?
+                """, arguments: [AdoptionState.adopted, ExtractionState.succeeded])
+                .map { $0.toDomain() }
+        }
+    }
+
+    public func hidePoint(id: String, at timestamp: String) async throws -> Bool {
+        try await pool.write { db in
+            try db.execute(
+                sql: """
+                UPDATE knowledge_points
+                SET deleted_at = ?, updated_at = ?, deletion_cause = ?
+                WHERE id = ? AND deleted_at IS NULL
+                """,
+                arguments: [timestamp, timestamp, DeletionCause.user, id]
+            )
+            return db.changesCount == 1
+        }
+    }
+
+    public func restorePoint(id: String, at timestamp: String) async throws -> Bool {
+        try await pool.write { db in
+            try db.execute(
+                sql: """
+                UPDATE knowledge_points
+                SET deleted_at = NULL, deletion_cause = NULL, updated_at = ?
+                WHERE id = ? AND deletion_cause = ?
+                """,
+                arguments: [timestamp, id, DeletionCause.user]
+            )
+            return db.changesCount == 1
+        }
+    }
+
+    public func userHiddenPoints() async throws -> [KnowledgePoint] {
+        try await pool.read { db in
+            try KnowledgePointRow
+                .filter(Column("deletion_cause") == DeletionCause.user)
+                .order(Column("deleted_at").desc)
                 .fetchAll(db)
                 .map { $0.toDomain() }
         }
