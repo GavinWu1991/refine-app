@@ -28,6 +28,7 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
     public var adoptionState: String
     public var adoptedAt: String?
     public var extractionState: String
+    public var extractionError: String?
     public var createdAt: String
     public var updatedAt: String
     public var deletedAt: String?
@@ -46,6 +47,7 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
         adoptionState: String,
         adoptedAt: String?,
         extractionState: String,
+        extractionError: String? = nil,
         createdAt: String,
         updatedAt: String,
         deletedAt: String?
@@ -63,6 +65,7 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
         self.adoptionState = adoptionState
         self.adoptedAt = adoptedAt
         self.extractionState = extractionState
+        self.extractionError = extractionError
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt

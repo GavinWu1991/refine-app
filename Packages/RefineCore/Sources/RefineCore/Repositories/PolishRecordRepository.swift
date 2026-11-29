@@ -11,6 +11,9 @@ public protocol PolishRecordRepository: Sendable {
     func softDelete(id: String, at timestamp: String) async throws
     func markAdopted(id: String, at timestamp: String) async throws -> Bool
     func markExtraction(id: String, state: String, at timestamp: String) async throws
+    func completeExtraction(id: String, points: [KnowledgePoint], at timestamp: String) async throws -> Bool
+    func failExtraction(id: String, error: ExtractionFailure, at timestamp: String) async throws -> Bool
+    func claimRetry(id: String, at timestamp: String) async throws -> Bool
     func failStaleExtractions(olderThan timestamp: String, at now: String) async throws
 }
 

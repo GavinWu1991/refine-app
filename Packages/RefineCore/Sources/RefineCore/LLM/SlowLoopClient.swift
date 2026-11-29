@@ -43,8 +43,11 @@ public struct SlowLoopClient: Sendable {
         guard let data = cleaned.data(using: .utf8) else { throw LLMError.emptyContent }
         do {
             let points = try SlowLoopValidator.validate(jsonData: data)
-            if stop == .truncated, allowRepair {
-                return .repair(notes: "truncated", previous: text)
+            if stop == .truncated {
+                if allowRepair {
+                    return .repair(notes: "truncated", previous: text)
+                }
+                throw LLMError.emptyContent
             }
             return .accepted(points)
         } catch {
@@ -96,7 +99,10 @@ public struct SlowLoopClient: Sendable {
         ])
         let choice = (object["choices"] as? [[String: Any]])?.first
         let message = choice?["message"] as? [String: Any]
-        if message?["refusal"] != nil { return ("", .refused) }
+        if let refusal = message?["refusal"] as? String,
+           !refusal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ("", .refused)
+        }
         let text = message?["content"] as? String ?? ""
         let finish = choice?["finish_reason"] as? String
         if finish == "length" { return (text, .truncated) }
@@ -158,60 +164,5 @@ public struct SlowLoopClient: Sendable {
             throw LLMError.invalidResponse
         }
         return object
-    }
-}
-
-public struct ExtractKnowledge: Sendable {
-    private let records: any PolishRecordRepository
-    private let knowledge: any KnowledgePointRepository
-    private let client: SlowLoopClient
-
-    public init(
-        records: any PolishRecordRepository,
-        knowledge: any KnowledgePointRepository,
-        client: SlowLoopClient = SlowLoopClient()
-    ) {
-        self.records = records
-        self.knowledge = knowledge
-        self.client = client
-    }
-
-    public func execute(record: PolishRecord, credentials: LLMCredentials) async {
-        let now = Timestamp.string()
-        do {
-            guard let polished = record.polishedText, !polished.isEmpty else {
-                try await records.markExtraction(id: record.id, state: ExtractionState.failed, at: now)
-                return
-            }
-            let accepted = try await client.extract(
-                source: record.sourceText,
-                polished: polished,
-                credentials: credentials
-            )
-            let points = accepted.map { item in
-                KnowledgePoint(
-                    id: UUID().uuidString.lowercased(),
-                    polishRecordID: record.id,
-                    kind: item.kind,
-                    title: item.title,
-                    sourceSpan: item.sourceSpan,
-                    preferredText: item.preferredText,
-                    rationale: item.rationale,
-                    confidence: item.confidence,
-                    schemaVersion: SlowLoopSchema.version,
-                    extractorProvider: credentials.provider.rawValue,
-                    extractorModel: credentials.model,
-                    createdAt: now,
-                    updatedAt: now,
-                    deletedAt: nil
-                )
-            }
-            try await knowledge.insert(points)
-            try await records.markExtraction(id: record.id, state: ExtractionState.succeeded, at: Timestamp.string())
-        } catch is CancellationError {
-            return
-        } catch {
-            try? await records.markExtraction(id: record.id, state: ExtractionState.failed, at: Timestamp.string())
-        }
     }
 }

@@ -122,9 +122,7 @@ public enum SlowLoopValidator {
                   !title.isEmpty,
                   let preferred = (object["preferred_text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !preferred.isEmpty,
-                  let confidence = object["confidence"] as? Double,
-                  confidence.isFinite,
-                  (0...1).contains(confidence)
+                  let confidence = numericConfidence(object["confidence"])
             else { continue }
             let source = (object["source_span"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             let rationale = (object["rationale"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -141,6 +139,16 @@ public enum SlowLoopValidator {
             throw SlowLoopValidationError.emptyAfterFilter
         }
         return accepted
+    }
+
+    private static let booleanType = type(of: NSNumber(value: true))
+
+    private static func numericConfidence(_ raw: Any?) -> Double? {
+        guard let number = raw as? NSNumber else { return nil }
+        if type(of: number) == booleanType { return nil }
+        let value = number.doubleValue
+        guard value.isFinite, (0...1).contains(value) else { return nil }
+        return value
     }
 }
 

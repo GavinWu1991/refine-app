@@ -40,6 +40,9 @@ enum RefineCoreChecks {
         promptToneDiffersOnlyInToneLine()
         failureDescriptionOmitsRawBody()
         inStreamErrorIsAFailure()
+        slowLoopValidatorCapAndIntegerConfidence()
+        await slowLoopClientAttemptCountsAndSchema()
+        await extractKnowledgeUnconfiguredAndClaimRejection()
         print("RefineCore checks passed")
     }
 }
@@ -647,4 +650,394 @@ private func failureDescriptionOmitsRawBody() {
 private func inStreamErrorIsAFailure() {
     let line = #"data: {"error":{"message":"quota gone"}}"#
     expect(OpenAISSE.consume(line) == .failure("quota gone"), "openai in-stream error")
+}
+
+private func slowLoopValidatorCapAndIntegerConfidence() {
+    var items: [String] = []
+    for i in 1...9 {
+        let conf = i == 1 ? "1" : (i == 2 ? "0" : "0.75")
+        items.append("""
+        {"kind":"term","title":"Title \(i)","source_span":"","preferred_text":"Pref \(i)","rationale":"  ","confidence":\(conf)}
+        """)
+    }
+    let json = Data("""
+    {"schema_version":"1","knowledge_points":[\(items.joined(separator: ","))]}
+    """.utf8)
+    do {
+        let points = try SlowLoopValidator.validate(jsonData: json)
+        expect(points.count == 8, "9 valid items capped at 8")
+        expect(points[0].title == "Title 1" && points[0].confidence == 1.0, "integer confidence 1 retained")
+        expect(points[1].title == "Title 2" && points[1].confidence == 0.0, "integer confidence 0 retained")
+        expect(points[7].title == "Title 8", "first 8 retained in order")
+        expect(points[0].sourceSpan == nil && points[0].rationale == nil, "blank span/rationale become nil")
+    } catch {
+        expect(false, "valid 9 items threw \(error)")
+    }
+
+    let boolJSON = Data("""
+    {"schema_version":"1","knowledge_points":[{"kind":"term","title":"T","source_span":"","preferred_text":"P","rationale":"","confidence":true}]}
+    """.utf8)
+    do {
+        _ = try SlowLoopValidator.validate(jsonData: boolJSON)
+        expect(false, "boolean confidence should be filtered out")
+    } catch let error as SlowLoopValidationError {
+        expect(error == .emptyAfterFilter, "boolean confidence causes emptyAfterFilter")
+    } catch {
+        expect(false, "unexpected error \(error)")
+    }
+}
+
+private enum SlowLoopStubReply: Sendable {
+    case http(status: Int, body: String)
+    case error(URLError.Code)
+}
+
+private final class SlowLoopStubState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [SlowLoopStubReply] = []
+    private var capturedBodies: [String] = []
+    private var count = 0
+
+    func configure(_ newReplies: [SlowLoopStubReply]) {
+        lock.lock()
+        defer { lock.unlock() }
+        replies = newReplies
+        capturedBodies = []
+        count = 0
+    }
+
+    func next(body: String) -> SlowLoopStubReply {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        capturedBodies.append(body)
+        if replies.isEmpty {
+            return .http(status: 500, body: "{}")
+        }
+        return replies.removeFirst()
+    }
+
+    var requestCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    var bodies: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedBodies
+    }
+}
+
+private final class SlowLoopStubProtocol: URLProtocol {
+    static let state = SlowLoopStubState()
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "slowloop.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        let bodyData: Data
+        if let direct = request.httpBody {
+            bodyData = direct
+        } else if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = Data()
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let read = stream.read(&chunk, maxLength: chunk.count)
+                if read <= 0 { break }
+                buffer.append(chunk, count: read)
+            }
+            bodyData = buffer
+        } else {
+            bodyData = Data()
+        }
+        let bodyString = String(data: bodyData, encoding: .utf8) ?? ""
+        let reply = Self.state.next(body: bodyString)
+        switch reply {
+        case .error(let code):
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+        case .http(let status, let body):
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+private func makeSlowLoopSession() -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [SlowLoopStubProtocol.self]
+    return URLSession(configuration: config)
+}
+
+private func openAIReply(content: String, finishReason: String = "stop", refusalJSON: String = "null") -> String {
+    let escaped = String(data: try! JSONSerialization.data(withJSONObject: [content]), encoding: .utf8)!
+    let quotedContent = String(escaped.dropFirst().dropLast())
+    return #"{"choices":[{"index":0,"message":{"role":"assistant","content":\#(quotedContent),"refusal":\#(refusalJSON)},"finish_reason":"\#(finishReason)"}]}"#
+}
+
+private func anthropicReply(content: String, stopReason: String = "end_turn") -> String {
+    let escaped = String(data: try! JSONSerialization.data(withJSONObject: [content]), encoding: .utf8)!
+    let quotedContent = String(escaped.dropFirst().dropLast())
+    return #"{"content":[{"type":"text","text":\#(quotedContent)}],"stop_reason":"\#(stopReason)"}"#
+}
+
+private func slowLoopClientAttemptCountsAndSchema() async {
+    let session = makeSlowLoopSession()
+    let client = SlowLoopClient(session: session)
+    let openAICreds = LLMCredentials(
+        provider: .openai,
+        apiKey: "test-key",
+        baseURL: URL(string: "https://slowloop.test/v1")!,
+        model: "gpt-test"
+    )
+    let anthropicCreds = LLMCredentials(
+        provider: .anthropic,
+        apiKey: "test-key",
+        baseURL: URL(string: "https://slowloop.test")!,
+        model: "claude-test"
+    )
+    let validPayload = #"{"schema_version":"1","knowledge_points":[{"kind":"phrasing","title":"Greeting","source_span":"hi","preferred_text":"Hello","rationale":"Formal","confidence":1}]}"#
+
+    // 1. OpenAI: refusal null / empty is NOT refusal, succeeds in 1 request, request body has schema & no json_object
+    SlowLoopStubProtocol.state.configure([
+        .http(status: 200, body: openAIReply(content: validPayload, refusalJSON: "null")),
+    ])
+    do {
+        let points = try await client.extract(source: "hi", polished: "Hello", credentials: openAICreds)
+        expect(points.count == 1 && points[0].confidence == 1.0, "openai null refusal succeeds")
+        expect(SlowLoopStubProtocol.state.requestCount == 1, "openai success takes 1 request")
+        let reqBody = SlowLoopStubProtocol.state.bodies.first ?? ""
+        expect(reqBody.contains("schema_version"), "openai request contains schema_version")
+        for kind in ["term", "phrasing", "tone", "glossary"] {
+            expect(reqBody.contains(kind), "openai request contains kind \(kind)")
+        }
+        expect(!reqBody.contains("json_object"), "openai request has no json_object")
+    } catch {
+        expect(false, "openai null refusal threw \(error)")
+    }
+
+    SlowLoopStubProtocol.state.configure([
+        .http(status: 200, body: openAIReply(content: validPayload, refusalJSON: #""""#)),
+    ])
+    do {
+        let points = try await client.extract(source: "hi", polished: "Hello", credentials: openAICreds)
+        expect(points.count == 1, "openai empty refusal succeeds")
+    } catch {
+        expect(false, "openai empty refusal threw \(error)")
+    }
+
+    // 2. Continuously invalid body -> request count == 2
+    SlowLoopStubProtocol.state.configure([
+        .http(status: 200, body: openAIReply(content: "not json")),
+        .http(status: 200, body: openAIReply(content: "still not json")),
+        .http(status: 200, body: openAIReply(content: validPayload)),
+    ])
+    do {
+        _ = try await client.extract(source: "hi", polished: "Hello", credentials: openAICreds)
+        expect(false, "two invalid replies should throw")
+    } catch {
+        expect(SlowLoopStubProtocol.state.requestCount == 2, "invalid body stops at 2 requests")
+    }
+
+    // 3. HTTP 400 -> request count == 1
+    SlowLoopStubProtocol.state.configure([
+        .http(status: 400, body: #"{"error":{"message":"bad schema"}}"#),
+        .http(status: 200, body: openAIReply(content: validPayload)),
+    ])
+    do {
+        _ = try await client.extract(source: "hi", polished: "Hello", credentials: openAICreds)
+        expect(false, "HTTP 400 should throw")
+    } catch let error as LLMError {
+        expect(error == .schemaRejected, "HTTP 400 is schemaRejected")
+        expect(SlowLoopStubProtocol.state.requestCount == 1, "HTTP 400 stops at 1 request")
+    } catch {
+        expect(false, "HTTP 400 unexpected error \(error)")
+    }
+
+    // 4. Non-empty refusal (OpenAI & Anthropic) -> request count == 1
+    SlowLoopStubProtocol.state.configure([
+        .http(status: 200, body: openAIReply(content: "", refusalJSON: #""cannot help""#)),
+        .http(status: 200, body: openAIReply(content: validPayload)),
+    ])
+    do {
+        _ = try await client.extract(source: "hi", polished: "Hello", credentials: openAICreds)
+        expect(false, "openai refusal should throw")
+    } catch let error as LLMError {
+        expect(error == .refused, "openai refusal error")
+        expect(SlowLoopStubProtocol.state.requestCount == 1, "openai refusal stops at 1 request")
+    } catch {
+        expect(false, "openai refusal unexpected error \(error)")
+    }
+
+    SlowLoopStubProtocol.state.configure([
+        .http(status: 200, body: anthropicReply(content: "", stopReason: "refusal")),
+        .http(status: 200, body: anthropicReply(content: validPayload)),
+    ])
+    do {
+        _ = try await client.extract(source: "hi", polished: "Hello", credentials: anthropicCreds)
+        expect(false, "anthropic refusal should throw")
+    } catch let error as LLMError {
+        expect(error == .refused, "anthropic refusal error")
+        expect(SlowLoopStubProtocol.state.requestCount == 1, "anthropic refusal stops at 1 request")
+        let reqBody = SlowLoopStubProtocol.state.bodies.first ?? ""
+        expect(reqBody.contains("schema_version") && !reqBody.contains("json_object"), "anthropic request schema check")
+    } catch {
+        expect(false, "anthropic refusal unexpected error \(error)")
+    }
+
+    // 5. Timeout -> request count == 1
+    SlowLoopStubProtocol.state.configure([
+        .error(.timedOut),
+        .http(status: 200, body: openAIReply(content: validPayload)),
+    ])
+    do {
+        _ = try await client.extract(source: "hi", polished: "Hello", credentials: openAICreds)
+        expect(false, "timeout should throw")
+    } catch {
+        expect(SlowLoopStubProtocol.state.requestCount == 1, "timeout stops at 1 request")
+    }
+
+    // 6. First truncated, second valid -> request count == 2, points from second
+    let secondPayload = #"{"schema_version":"1","knowledge_points":[{"kind":"term","title":"Second","source_span":"","preferred_text":"API","rationale":"","confidence":0.9}]}"#
+    SlowLoopStubProtocol.state.configure([
+        .http(status: 200, body: openAIReply(content: validPayload, finishReason: "length")),
+        .http(status: 200, body: openAIReply(content: secondPayload, finishReason: "stop")),
+    ])
+    do {
+        let points = try await client.extract(source: "hi", polished: "Hello", credentials: openAICreds)
+        expect(SlowLoopStubProtocol.state.requestCount == 2, "truncated triggers repair")
+        expect(points.count == 1 && points[0].title == "Second", "points come from second attempt")
+    } catch {
+        expect(false, "truncated + valid threw \(error)")
+    }
+}
+
+private actor FakeRecordRepository: PolishRecordRepository {
+    var rows: [String: PolishRecord] = [:]
+    var pointsByRecord: [String: [KnowledgePoint]] = [:]
+    var allowClaim = true
+
+    func setAllowClaim(_ value: Bool) {
+        allowClaim = value
+    }
+
+    func insert(_ record: PolishRecord) async throws {
+        rows[record.id] = record
+    }
+
+    func insertAdopted(_ record: PolishRecord, at timestamp: String) async throws -> PolishRecord {
+        var r = record
+        r.adoptionState = AdoptionState.adopted
+        r.adoptedAt = timestamp
+        r.extractionState = ExtractionState.running
+        rows[r.id] = r
+        return r
+    }
+
+    func record(id: String) async throws -> PolishRecord? {
+        rows[id]
+    }
+
+    func recent(limit: Int) async throws -> [PolishRecord] { [] }
+    func search(_ query: String, limit: Int) async throws -> [PolishRecord] { [] }
+    func softDelete(id: String, at timestamp: String) async throws {}
+    func markAdopted(id: String, at timestamp: String) async throws -> Bool { false }
+    func markExtraction(id: String, state: String, at timestamp: String) async throws {}
+    func failStaleExtractions(olderThan timestamp: String, at now: String) async throws {}
+
+    func completeExtraction(id: String, points: [KnowledgePoint], at timestamp: String) async throws -> Bool {
+        guard var row = rows[id], row.extractionState == ExtractionState.running else { return false }
+        row.extractionState = ExtractionState.succeeded
+        row.extractionError = nil
+        row.updatedAt = timestamp
+        rows[id] = row
+        pointsByRecord[id] = points
+        return true
+    }
+
+    func failExtraction(id: String, error: ExtractionFailure, at timestamp: String) async throws -> Bool {
+        guard var row = rows[id], row.extractionState == ExtractionState.running else { return false }
+        row.extractionState = ExtractionState.failed
+        row.extractionError = error.rawValue
+        row.updatedAt = timestamp
+        rows[id] = row
+        return true
+    }
+
+    func claimRetry(id: String, at timestamp: String) async throws -> Bool {
+        guard allowClaim, var row = rows[id], row.extractionState == ExtractionState.failed else { return false }
+        row.extractionState = ExtractionState.running
+        row.extractionError = nil
+        row.updatedAt = timestamp
+        rows[id] = row
+        return true
+    }
+}
+
+private func extractKnowledgeUnconfiguredAndClaimRejection() async {
+    let session = makeSlowLoopSession()
+    let client = SlowLoopClient(session: session)
+    let repo = FakeRecordRepository()
+
+    // 1. Missing credentials -> 0 HTTP requests, row becomes failed/unconfigured, source text preserved
+    let rec1 = PolishRecord(
+        id: UUID().uuidString.lowercased(),
+        sourceText: "original text",
+        polishedText: "Polished text.",
+        sourceAppBundleID: nil,
+        sourceAppName: nil,
+        tone: "casual",
+        targetLocale: nil,
+        provider: "openai",
+        model: "gpt-orig",
+        promptVersion: FastLoopPrompts.version,
+        adoptionState: AdoptionState.adopted,
+        adoptedAt: "2026-11-28T10:00:00Z",
+        extractionState: ExtractionState.running,
+        extractionError: nil,
+        createdAt: "2026-11-28T10:00:00Z",
+        updatedAt: "2026-11-28T10:00:00Z",
+        deletedAt: nil
+    )
+    try? await repo.insert(rec1)
+    SlowLoopStubProtocol.state.configure([])
+    let unconfiguredExtractor = ExtractKnowledge(records: repo, client: client, loadCredentials: { nil })
+    await unconfiguredExtractor.execute(record: rec1)
+    expect(SlowLoopStubProtocol.state.requestCount == 0, "unconfigured makes 0 HTTP requests")
+    let updated1 = try? await repo.record(id: rec1.id)
+    expect(updated1?.extractionState == ExtractionState.failed, "unconfigured marks failed")
+    expect(updated1?.extractionError == ExtractionFailure.unconfigured.rawValue, "unconfigured error code")
+    expect(updated1?.sourceText == "original text" && updated1?.polishedText == "Polished text.", "texts preserved")
+
+    // 2. claimRetry returning false -> 0 HTTP requests
+    await repo.setAllowClaim(false)
+    SlowLoopStubProtocol.state.configure([])
+    let configuredExtractor = ExtractKnowledge(records: repo, client: client, loadCredentials: {
+        LLMCredentials(
+            provider: .openai,
+            apiKey: "test-key",
+            baseURL: URL(string: "https://slowloop.test/v1")!,
+            model: "gpt-test"
+        )
+    })
+    let claimed = await configuredExtractor.retry(record: updated1!)
+    expect(!claimed, "retry returns false when claim fails")
+    expect(SlowLoopStubProtocol.state.requestCount == 0, "failed claim makes 0 HTTP requests")
 }

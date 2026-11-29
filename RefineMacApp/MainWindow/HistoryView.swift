@@ -31,6 +31,7 @@ struct HistoryView: View {
 private struct HistoryContent: View {
     @Bindable var model: HistoryModel
     var onOpenSettings: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         NavigationSplitView {
@@ -86,23 +87,27 @@ private struct HistoryContent: View {
             }
 
             HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                 TextField("搜索原文或润色结果", text: $model.query)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { model.reload() }
+                    .textFieldStyle(.plain)
                 if !model.query.isEmpty {
                     Button {
                         model.query = ""
-                        model.reload()
                     } label: {
-                        Image(systemName: "xmark.circle")
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
                     }
                     .help("清空搜索")
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                 }
-                Button("搜索") { model.reload() }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .overlay {
+                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
+                    .strokeBorder(GlassMetrics.strokeColor(reduceTransparency: reduceTransparency), lineWidth: GlassMetrics.strokeWidth)
             }
 
             Divider()
@@ -147,11 +152,16 @@ private struct HistoryContent: View {
         if let record = model.selected {
             HistoryDetail(
                 record: record,
+                points: model.points,
                 copiedTag: model.copiedTag,
+                isRetrying: model.isRetrying(recordID: record.id),
                 onCopy: { text, tag in
                     guard !text.isEmpty else { return }
                     PasteboardClipboard().copy(text)
                     model.markCopied(tag)
+                },
+                onRetryExtraction: {
+                    model.retryExtraction(for: record)
                 }
             )
         } else {
@@ -197,7 +207,13 @@ private struct HistoryRowTile: View {
                 Text(record.sourceText)
                     .font(.callout)
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(record.polishedText ?? "")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 6) {
@@ -209,7 +225,7 @@ private struct HistoryRowTile: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Text(HistoryPresentation.shortTimestamp(record.createdAt))
+                    Text(HistoryPresentation.shortTimestamp(record.adoptedAt ?? record.createdAt))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -244,8 +260,11 @@ private struct HistoryRowTile: View {
 
 private struct HistoryDetail: View {
     var record: PolishRecord
+    var points: [KnowledgePoint]
     var copiedTag: String?
+    var isRetrying: Bool
     var onCopy: (String, String) -> Void
+    var onRetryExtraction: () -> Void
 
     var body: some View {
         ScrollView {
@@ -262,6 +281,7 @@ private struct HistoryDetail: View {
                 metadataCard
                 sourceCard
                 polishedCard
+                extractionSection
             }
             .padding(GlassMetrics.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -269,12 +289,63 @@ private struct HistoryDetail: View {
         .scrollContentBackground(.hidden)
     }
 
+    @ViewBuilder
+    private var extractionSection: some View {
+        switch record.extractionState {
+        case ExtractionState.succeeded:
+            knowledgeCard
+        case ExtractionState.failed:
+            GlassNoticeBanner(
+                HistoryPresentation.extractionFailureMessage(record.extractionError),
+                tone: .negative,
+                icon: "exclamationmark.circle"
+            ) {
+                Button("重试") {
+                    onRetryExtraction()
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .disabled(isRetrying)
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private var knowledgeCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
+                GlassSectionHeader("提炼的知识点") {
+                    if !points.isEmpty {
+                        GlassStatusBadge(text: "\(points.count) 条", tone: .positive, monospaced: true)
+                    }
+                }
+                Divider()
+                if points.isEmpty {
+                    Text("这次没有需要保存的写法偏好")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
+                        ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                            if index > 0 {
+                                Divider()
+                            }
+                            KnowledgePointRowView(point: point)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private var headerSubtitle: String {
         var parts: [String] = []
         if let app = record.sourceAppName, !app.isEmpty {
             parts.append("来源：\(app)")
         }
-        parts.append(HistoryPresentation.shortTimestamp(record.createdAt))
+        parts.append(HistoryPresentation.shortTimestamp(record.adoptedAt ?? record.createdAt))
         return parts.joined(separator: " · ")
     }
 
@@ -341,6 +412,49 @@ private struct HistoryDetail: View {
     }
 }
 
+private struct KnowledgePointRowView: View {
+    var point: KnowledgePoint
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                GlassStatusBadge(text: HistoryPresentation.knowledgeKindTitle(point.kind), tone: .neutral)
+                Text(point.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                if let confidence = point.confidence {
+                    Text(HistoryPresentation.confidenceText(confidence))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text(point.preferredText)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let span = point.sourceSpan?.trimmingCharacters(in: .whitespacesAndNewlines), !span.isEmpty {
+                Text("原文片段：\(span)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let rationale = point.rationale?.trimmingCharacters(in: .whitespacesAndNewlines), !rationale.isEmpty {
+                Text(rationale)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 private struct MetadataItem: View {
     var title: String
     var value: String
@@ -402,5 +516,45 @@ private enum HistoryPresentation {
             return String(replaced.prefix(16))
         }
         return replaced
+    }
+
+    static func knowledgeKindTitle(_ kind: String) -> String {
+        switch kind {
+        case "term":
+            return "术语"
+        case "phrasing":
+            return "固定说法"
+        case "tone":
+            return "语气"
+        case "glossary":
+            return "词汇对照"
+        default:
+            return kind
+        }
+    }
+
+    static func confidenceText(_ confidence: Double) -> String {
+        String(format: "%.2f", confidence)
+    }
+
+    static func extractionFailureMessage(_ code: String?) -> String {
+        let prefix = "提炼没有保存，润色已保留"
+        guard let code, let failure = ExtractionFailure(rawValue: code) else {
+            return "\(prefix)。"
+        }
+        switch failure {
+        case .unreachable:
+            return "\(prefix)。当前无法连接模型服务或请求超时。"
+        case .rejected:
+            return "\(prefix)。密钥被拒绝或额度不足。"
+        case .unreadable:
+            return "\(prefix)。模型返回的内容无法按约定读取。"
+        case .refused:
+            return "\(prefix)。模型拒绝了这次提炼请求。"
+        case .unconfigured:
+            return "\(prefix)。当前没有可用的模型提供商或密钥。"
+        case .interrupted:
+            return "\(prefix)。上次提炼未能完成，已自动中止。"
+        }
     }
 }
