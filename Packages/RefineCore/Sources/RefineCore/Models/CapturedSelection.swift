@@ -25,6 +25,7 @@ public struct CapturedSelection: Sendable, Equatable {
     public var bundleIdentifier: String?
     public var appName: String?
     public var frame: SelectionFrame?
+    public var fieldFrame: SelectionFrame?
     public var isDraft: Bool
     public var route: CaptureRoute
     public var isPartialPreview: Bool
@@ -36,6 +37,7 @@ public struct CapturedSelection: Sendable, Equatable {
         bundleIdentifier: String?,
         appName: String?,
         frame: SelectionFrame?,
+        fieldFrame: SelectionFrame? = nil,
         isDraft: Bool,
         route: CaptureRoute,
         isPartialPreview: Bool,
@@ -45,6 +47,7 @@ public struct CapturedSelection: Sendable, Equatable {
         self.bundleIdentifier = bundleIdentifier
         self.appName = appName
         self.frame = frame
+        self.fieldFrame = fieldFrame
         self.isDraft = isDraft
         self.route = route
         self.isPartialPreview = isPartialPreview

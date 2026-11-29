@@ -49,6 +49,7 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
                 bundleIdentifier: identity.0,
                 appName: identity.1,
                 frame: outcome.frame,
+                fieldFrame: outcome.fieldFrame,
                 anchorID: outcome.anchorID
             )
         case .empty:
@@ -58,11 +59,21 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             if frontmostIsRefine {
                 return .emptyDraft
             }
-            return await clipboardFallback(pid: outcome.pid, frame: outcome.frame, anchorID: outcome.anchorID)
+            return await clipboardFallback(
+                pid: outcome.pid,
+                frame: outcome.frame,
+                fieldFrame: outcome.fieldFrame,
+                anchorID: outcome.anchorID
+            )
         }
     }
 
-    private func clipboardFallback(pid: pid_t?, frame: SelectionFrame?, anchorID: String?) async -> CapturedSelection {
+    private func clipboardFallback(
+        pid: pid_t?,
+        frame: SelectionFrame?,
+        fieldFrame: SelectionFrame?,
+        anchorID: String?
+    ) async -> CapturedSelection {
         let snapshot = await MainActor.run { PasteboardSnapshot.take() }
         let mute = OutputMute.engage()
         postCommandC()
@@ -77,6 +88,7 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             bundleIdentifier: identity.0,
             appName: identity.1,
             frame: frame,
+            fieldFrame: fieldFrame,
             anchorID: anchorID
         )
     }
@@ -100,6 +112,7 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         var kind: Kind
         var text: String
         var frame: SelectionFrame?
+        var fieldFrame: SelectionFrame? = nil
         var pid: pid_t?
         /// Set when the focused element was registered as the capture anchor.
         var anchorID: String?
@@ -165,10 +178,25 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         let anchorID = resolvedPID.map {
             CaptureAnchorStore.shared.register(pid: $0, element: element, selectedText: blank ? "" : text)
         }
+        let frames = boundsAndFieldFrame(of: element)
         if blank {
-            return AXOutcome(kind: .empty, text: "", frame: bounds(of: element), pid: resolvedPID, anchorID: anchorID)
+            return AXOutcome(
+                kind: .empty,
+                text: "",
+                frame: frames.frame,
+                fieldFrame: frames.fieldFrame,
+                pid: resolvedPID,
+                anchorID: anchorID
+            )
         }
-        return AXOutcome(kind: .text, text: text, frame: bounds(of: element), pid: resolvedPID, anchorID: anchorID)
+        return AXOutcome(
+            kind: .text,
+            text: text,
+            frame: frames.frame,
+            fieldFrame: frames.fieldFrame,
+            pid: resolvedPID,
+            anchorID: anchorID
+        )
     }
 
     private static func wakeIfNeeded(_ application: AXUIElement, pid: pid_t, wake: WakeMemory) {
@@ -225,28 +253,83 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         return value as? String
     }
 
-    private static func bounds(of element: AXUIElement) -> SelectionFrame? {
+    /// Reads selection bounds first. If selection bounds succeed, `fieldFrame` stays `nil`.
+    /// If selection bounds time out (`.cannotComplete`), both stay `nil` and no second read is issued.
+    /// Only when selection bounds are missing without timeout do we read the focused element's frame once.
+    private static func boundsAndFieldFrame(
+        of element: AXUIElement
+    ) -> (frame: SelectionFrame?, fieldFrame: SelectionFrame?) {
         var range: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range) == .success,
-              let range
-        else { return nil }
-        var value: CFTypeRef?
-        guard AXUIElementCopyParameterizedAttributeValue(
-            element,
-            kAXBoundsForRangeParameterizedAttribute as CFString,
-            range,
-            &value
-        ) == .success, let value else { return nil }
+        let rangeStatus = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range)
+        if rangeStatus == .cannotComplete {
+            return (nil, nil)
+        }
+        if rangeStatus == .success, let range {
+            var value: CFTypeRef?
+            let boundsStatus = AXUIElementCopyParameterizedAttributeValue(
+                element,
+                kAXBoundsForRangeParameterizedAttribute as CFString,
+                range,
+                &value
+            )
+            if boundsStatus == .cannotComplete {
+                return (nil, nil)
+            }
+            if boundsStatus == .success, let value, let rect = cgRect(from: value) {
+                return (
+                    SelectionFrame(
+                        x: rect.origin.x,
+                        y: rect.origin.y,
+                        width: rect.size.width,
+                        height: rect.size.height
+                    ),
+                    nil
+                )
+            }
+        }
+        return (nil, elementFrame(of: element))
+    }
+
+    private static func elementFrame(of element: AXUIElement) -> SelectionFrame? {
+        var frameValue: CFTypeRef?
+        let frameStatus = AXUIElementCopyAttributeValue(element, "AXFrame" as CFString, &frameValue)
+        if frameStatus == .cannotComplete {
+            return nil
+        }
+        if frameStatus == .success, let frameValue, let rect = cgRect(from: frameValue),
+           rect.width > 0 || rect.height > 0 {
+            return SelectionFrame(
+                x: rect.origin.x,
+                y: rect.origin.y,
+                width: rect.size.width,
+                height: rect.size.height
+            )
+        }
+        var posValue: CFTypeRef?
+        let posStatus = AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posValue)
+        guard posStatus == .success, let posValue else { return nil }
+        let axPos = posValue as! AXValue
+        guard AXValueGetType(axPos) == .cgPoint else { return nil }
+        var point = CGPoint.zero
+        guard AXValueGetValue(axPos, .cgPoint, &point) else { return nil }
+
+        var sizeValue: CFTypeRef?
+        let sizeStatus = AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue)
+        guard sizeStatus == .success, let sizeValue else { return nil }
+        let axSize = sizeValue as! AXValue
+        guard AXValueGetType(axSize) == .cgSize else { return nil }
+        var size = CGSize.zero
+        guard AXValueGetValue(axSize, .cgSize, &size), size.width > 0 || size.height > 0 else { return nil }
+        return SelectionFrame(x: point.x, y: point.y, width: size.width, height: size.height)
+    }
+
+    private static func cgRect(from value: CFTypeRef) -> CGRect? {
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         let axValue = value as! AXValue
         guard AXValueGetType(axValue) == .cgRect else { return nil }
         var rect = CGRect.zero
         guard AXValueGetValue(axValue, .cgRect, &rect) else { return nil }
-        return SelectionFrame(
-            x: rect.origin.x,
-            y: rect.origin.y,
-            width: rect.size.width,
-            height: rect.size.height
-        )
+        return rect
     }
 
     private func postCommandC() {

@@ -2,12 +2,26 @@ import SwiftUI
 import RefineCore
 import RefineMacSystem
 
+@MainActor
+@Observable
+private final class HistoryViewState {
+    var hoveredRecordID: String?
+    var detailDiffMode: DiffDisplayMode = CandidatePreferences.default.diffMode
+    var didInitializeDiffMode = false
+}
+
 struct HistoryView: View {
     let bootstrap: AppBootstrap
+    private let viewState = HistoryViewState()
 
     var body: some View {
         if let model = bootstrap.history {
-            HistoryContent(model: model, onOpenSettings: { bootstrap.openSettings() })
+            HistoryContent(
+                model: model,
+                viewState: viewState,
+                defaultDiffMode: bootstrap.candidatePreferences.preferences.diffMode,
+                onOpenSettings: { bootstrap.openSettings() }
+            )
         } else if let error = bootstrap.launchError {
             VStack {
                 GlassCard {
@@ -30,6 +44,8 @@ struct HistoryView: View {
 
 private struct HistoryContent: View {
     @Bindable var model: HistoryModel
+    @Bindable var viewState: HistoryViewState
+    var defaultDiffMode: DiffDisplayMode
     var onOpenSettings: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -177,11 +193,19 @@ private struct HistoryContent: View {
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(model.records) { record in
                             HistoryRowTile(
                                 record: record,
                                 isSelected: model.selectedID == record.id,
+                                isHovered: viewState.hoveredRecordID == record.id,
+                                onHoverChanged: { hovering in
+                                    if hovering {
+                                        viewState.hoveredRecordID = record.id
+                                    } else if viewState.hoveredRecordID == record.id {
+                                        viewState.hoveredRecordID = nil
+                                    }
+                                },
                                 onSelect: { model.selectTimelineRecord(record.id) }
                             )
                         }
@@ -222,6 +246,8 @@ private struct HistoryContent: View {
                 points: model.points,
                 copiedTag: model.copiedTag,
                 isRetrying: model.isRetrying(recordID: record.id),
+                viewState: viewState,
+                initialDiffMode: defaultDiffMode,
                 onCopy: { text, tag in
                     guard !text.isEmpty else { return }
                     PasteboardClipboard().copy(text)
@@ -273,30 +299,34 @@ private struct HistoryContent: View {
 private struct HistoryRowTile: View {
     var record: PolishRecord
     var isSelected: Bool
+    var isHovered: Bool
+    var onHoverChanged: (Bool) -> Void
     var onSelect: () -> Void
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(record.sourceText)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(record.polishedText ?? record.sourceText)
                     .font(.callout)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(record.polishedText ?? "")
+                Text(record.sourceText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 6) {
-                    GlassStatusBadge(text: HistoryPresentation.toneTitle(record.tone), tone: .neutral)
+                    Text(HistoryPresentation.toneTitle(record.tone))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
                     if let app = record.sourceAppName, !app.isEmpty {
-                        Text(app)
-                            .font(.caption)
+                        Text("· \(app)")
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -306,31 +336,35 @@ private struct HistoryRowTile: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(10)
+            .padding(.leading, 12)
+            .padding(.trailing, 10)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
-                    .fill(tileFill)
+                    .fill(rowBackground)
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
-                    .strokeBorder(
-                        isSelected
-                            ? GlassMetrics.selectedStrokeColor(reduceTransparency: reduceTransparency)
-                            : GlassMetrics.strokeColor(reduceTransparency: reduceTransparency),
-                        lineWidth: isSelected ? GlassMetrics.selectedStrokeWidth : GlassMetrics.strokeWidth
-                    )
+            .overlay(alignment: .leading) {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(GlassMetrics.indigo)
+                        .frame(width: 3)
+                        .padding(.vertical, 6)
+                }
             }
         }
         .buttonStyle(.plain)
+        .onHover(perform: onHoverChanged)
     }
 
-    private var tileFill: AnyShapeStyle {
-        if reduceTransparency {
-            AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
-        } else {
-            AnyShapeStyle(Material.ultraThinMaterial)
+    private var rowBackground: Color {
+        if isSelected {
+            return GlassMetrics.indigo.opacity(reduceTransparency ? 0.16 : 0.09)
         }
+        if isHovered {
+            return Color.primary.opacity(reduceTransparency ? 0.10 : 0.05)
+        }
+        return .clear
     }
 }
 
@@ -339,11 +373,15 @@ private struct HistoryDetail: View {
     var points: [KnowledgePoint]
     var copiedTag: String?
     var isRetrying: Bool
+    @Bindable var viewState: HistoryViewState
+    var initialDiffMode: DiffDisplayMode = CandidatePreferences.default.diffMode
     var onCopy: (String, String) -> Void
     var onRetryExtraction: () -> Void
     var onHideRecord: () -> Void
     var onViewPointInArchive: (KnowledgePoint) -> Void
     var onHidePoint: (KnowledgePoint) -> Void
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         ScrollView {
@@ -364,22 +402,30 @@ private struct HistoryDetail: View {
                     }
                 }
 
-                metadataCard
-                sourceCard
-                polishedCard
+                // 1. Adopted result first with full / insertsOnly / clean toggle
+                polishedSection
+                // 2. Source text and compact metadata below
+                sourceAndMetadataSection
+                // 3. Knowledge points as light capsules
                 extractionSection
             }
             .padding(GlassMetrics.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollContentBackground(.hidden)
+        .onAppear {
+            if !viewState.didInitializeDiffMode {
+                viewState.detailDiffMode = initialDiffMode
+                viewState.didInitializeDiffMode = true
+            }
+        }
     }
 
     @ViewBuilder
     private var extractionSection: some View {
         switch record.extractionState {
         case ExtractionState.succeeded:
-            knowledgeCard
+            knowledgeSection
         case ExtractionState.failed:
             GlassNoticeBanner(
                 HistoryPresentation.extractionFailureMessage(record.extractionError),
@@ -398,32 +444,31 @@ private struct HistoryDetail: View {
         }
     }
 
-    private var knowledgeCard: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
-                GlassSectionHeader("提炼的知识点") {
-                    if !points.isEmpty {
-                        GlassStatusBadge(text: "\(points.count) 条", tone: .positive, monospaced: true)
-                    }
-                }
-                Divider()
-                if points.isEmpty {
-                    Text("这次没有需要保存的写法偏好")
-                        .font(.callout)
+    private var knowledgeSection: some View {
+        VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
+            HStack(spacing: 6) {
+                Text("提炼的知识点")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                if !points.isEmpty {
+                    Text("\(points.count) 条")
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
-                        ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                            if index > 0 {
-                                Divider()
-                            }
-                            KnowledgePointRowView(
-                                point: point,
-                                onViewInArchive: { onViewPointInArchive(point) },
-                                onHidePoint: { onHidePoint(point) }
-                            )
-                        }
+                }
+            }
+            if points.isEmpty {
+                Text("这次没有需要保存的写法偏好")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(points) { point in
+                        KnowledgePointRowView(
+                            point: point,
+                            onViewInArchive: { onViewPointInArchive(point) },
+                            onHidePoint: { onHidePoint(point) }
+                        )
                     }
                 }
             }
@@ -439,65 +484,80 @@ private struct HistoryDetail: View {
         return parts.joined(separator: " · ")
     }
 
-    private var metadataCard: some View {
-        GlassCard {
-            HStack(spacing: 16) {
-                MetadataItem(title: "语气", value: HistoryPresentation.toneTitle(record.tone))
-                Divider().frame(height: 28)
-                MetadataItem(title: "模型", value: HistoryPresentation.modelSummary(provider: record.provider, model: record.model))
-                Divider().frame(height: 28)
-                MetadataItem(title: "来源应用", value: record.sourceAppName ?? "草稿输入")
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var sourceCard: some View {
+    private var polishedSection: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
-                GlassSectionHeader("原文") {
-                    Button(copiedTag == "source" ? "已复制" : "复制原文") {
-                        onCopy(record.sourceText, "source")
+                HStack(spacing: 8) {
+                    Text("采纳结果")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 4)
+                    Picker("对比方式", selection: $viewState.detailDiffMode) {
+                        ForEach(DiffDisplayMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 210)
+                    .controlSize(.small)
+
+                    Button(copiedTag == "polished" ? "已复制" : "复制") {
+                        onCopy(record.polishedText ?? "", "polished")
                     }
                     .buttonStyle(.glass)
                     .controlSize(.small)
+                    .disabled((record.polishedText ?? "").isEmpty)
                 }
-                Divider()
-                Text(record.sourceText)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    private var polishedCard: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
-                GlassSectionHeader("采纳稿与词级 Diff") {
-                    HStack(spacing: 6) {
-                        GlassStatusBadge(text: "新增", tone: .positive)
-                        GlassStatusBadge(text: "删除", tone: .negative)
-                        GlassStatusBadge(text: "移动", tone: .warning)
-                        Button(copiedTag == "polished" ? "已复制" : "复制采纳稿") {
-                            onCopy(record.polishedText ?? "", "polished")
-                        }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
-                        .disabled((record.polishedText ?? "").isEmpty)
-                    }
-                }
-                Divider()
+                Rectangle()
+                    .fill(GlassMetrics.separatorColor)
+                    .frame(height: 0.5)
                 DiffReadout(
                     diff: WordDiffEngine.diff(
                         original: record.sourceText,
                         polished: record.polishedText ?? ""
                     ),
-                    fallback: record.polishedText ?? ""
+                    fallback: record.polishedText ?? "",
+                    mode: viewState.detailDiffMode
                 )
+                .font(.system(size: GlassMetrics.candidateBodySize))
             }
+        }
+    }
+
+    private var sourceAndMetadataSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("原文")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(copiedTag == "source" ? "已复制" : "复制原文") {
+                    onCopy(record.sourceText, "source")
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            Text(record.sourceText)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
+                        .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
+                )
+
+            HStack(spacing: 16) {
+                MetadataItem(title: "语气", value: HistoryPresentation.toneTitle(record.tone))
+                MetadataItem(title: "模型", value: HistoryPresentation.modelSummary(provider: record.provider, model: record.model))
+                MetadataItem(title: "来源应用", value: record.sourceAppName ?? "草稿输入")
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 2)
         }
     }
 }
@@ -507,33 +567,41 @@ private struct KnowledgePointRowView: View {
     var onViewInArchive: () -> Void
     var onHidePoint: () -> Void
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                GlassStatusBadge(text: HistoryPresentation.knowledgeKindTitle(point.kind), tone: .neutral)
+                Text(HistoryPresentation.knowledgeKindTitle(point.kind))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule()
+                            .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
+                    )
                 Text(point.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
                 Spacer(minLength: 4)
                 if let confidence = point.confidence {
                     Text(HistoryPresentation.confidenceText(confidence))
-                        .font(.caption.monospacedDigit())
+                        .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Button("在档案中查看") {
-                    onViewInArchive()
-                }
-                .buttonStyle(.glass)
-                .controlSize(.mini)
-                Button("隐藏这条知识点") {
-                    onHidePoint()
-                }
-                .buttonStyle(.glass)
-                .controlSize(.mini)
+                Button("在档案中查看", action: onViewInArchive)
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("隐藏", action: onHidePoint)
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Text(point.preferredText)
-                .font(.body)
+                .font(.callout)
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -553,7 +621,13 @@ private struct KnowledgePointRowView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
+                .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
+        )
     }
 }
 

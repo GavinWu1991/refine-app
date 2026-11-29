@@ -7,7 +7,11 @@ struct KeySetupView: View {
 
     var body: some View {
         if let model = bootstrap.keys {
-            KeySetupContent(model: model, shortcuts: model.shortcuts)
+            KeySetupContent(
+                model: model,
+                shortcuts: model.shortcuts,
+                candidatePreferences: bootstrap.candidatePreferences
+            )
         } else if let error = bootstrap.launchError {
             VStack(spacing: GlassMetrics.itemSpacing) {
                 GlassCard {
@@ -29,16 +33,18 @@ struct KeySetupView: View {
 private struct KeySetupContent: View {
     @Bindable var model: KeySetupModel
     @Bindable var shortcuts: ShortcutRecorderModel
+    var candidatePreferences: CandidatePreferenceStore
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
                 GlassSectionHeader(
-                    "大模型配置与设置",
+                    "设置",
                     subtitle: model.activeModelSummary.map { "当前生效：\($0)" }
-                        ?? "配置至少一个可用模型并验证连通后，即可在任意应用按快捷键润色。",
+                        ?? "配置可用模型后即可按快捷键润色。",
                     prominent: true
                 )
+                candidateInteractionCard
                 providerRoutingCard
                 modelConnectionCard
                 systemIntegrationCard
@@ -53,10 +59,72 @@ private struct KeySetupContent: View {
         }
     }
 
+    private var candidateInteractionCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                SettingsGroupTitle(icon: "text.bubble", title: "候选框与交互")
+
+                SettingsControlRow(icon: "dial.medium", title: "默认档") {
+                    Picker("默认档", selection: Binding(
+                        get: { candidatePreferences.preferences.defaultTone },
+                        set: { next in candidatePreferences.update { $0.defaultTone = next } }
+                    )) {
+                        ForEach(TonePreset.allCases) { tone in
+                            Text(tone.title).tag(tone)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+
+                Divider()
+
+                SettingsControlRow(icon: "doc.text.magnifyingglass", title: "默认对比") {
+                    Picker("默认对比", selection: Binding(
+                        get: { candidatePreferences.preferences.diffMode },
+                        set: { next in candidatePreferences.update { $0.diffMode = next } }
+                    )) {
+                        ForEach(DiffDisplayMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+
+                Divider()
+
+                SettingsControlRow(icon: "return", title: "回车动作") {
+                    Picker("回车动作", selection: Binding(
+                        get: { candidatePreferences.preferences.returnCopies },
+                        set: { next in candidatePreferences.update { $0.returnCopies = next } }
+                    )) {
+                        Text("复制").tag(true)
+                        Text("写回原文").tag(false)
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+
+                Divider()
+
+                SettingsControlRow(icon: "app.badge.checkmark", title: "按应用记住档") {
+                    Toggle("按应用记住档", isOn: Binding(
+                        get: { candidatePreferences.preferences.rememberPerApp },
+                        set: { next in candidatePreferences.update { $0.rememberPerApp = next } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     private var providerRoutingCard: some View {
         GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                GlassSectionHeader("提供商与默认路由")
+            VStack(alignment: .leading, spacing: 10) {
+                SettingsGroupTitle(icon: "arrow.triangle.branch", title: "模型路由")
 
                 HStack(spacing: GlassMetrics.itemSpacing) {
                     ForEach(ModelProvider.allCases) { item in
@@ -73,15 +141,7 @@ private struct KeySetupContent: View {
 
                 Divider()
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("默认提供商")
-                            .foregroundStyle(.primary)
-                        Text("指定的已连通提供商优先，否则用最近一次已连通的一家。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
+                SettingsControlRow(icon: "checkmark.circle", title: "默认提供商") {
                     Picker("默认提供商", selection: Binding(
                         get: { model.preferredProvider },
                         set: { model.setPreferredProvider($0) }
@@ -101,8 +161,10 @@ private struct KeySetupContent: View {
 
     private var modelConnectionCard: some View {
         GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                GlassSectionHeader("\(model.provider.displayName) 连接配置") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    SettingsGroupTitle(icon: "network", title: "\(model.provider.displayName) 连接")
+                    Spacer()
                     Button("恢复默认") {
                         model.resetDefaults()
                     }
@@ -111,10 +173,7 @@ private struct KeySetupContent: View {
                     .disabled(model.isChecking)
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("快捷预设")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                SettingsControlRow(icon: "sparkles", title: "预设") {
                     HStack(spacing: 6) {
                         ForEach(model.presets) { preset in
                             Button(preset.name) {
@@ -142,8 +201,8 @@ private struct KeySetupContent: View {
                 LabeledFieldRow(title: "API Key") {
                     SecureField(
                         model.hasStoredKey
-                            ? "已保存（\(model.maskedKey)），留空则保留原密钥"
-                            : "粘贴 API Key（仅加密存入本机登录钥匙串）",
+                            ? "已保存（\(model.maskedKey)）"
+                            : "粘贴 API Key（存入登录钥匙串）",
                         text: $model.draftKey
                     )
                     .textFieldStyle(.roundedBorder)
@@ -153,27 +212,17 @@ private struct KeySetupContent: View {
                 Divider()
 
                 HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("登录钥匙串")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(model.hasStoredKey ? model.maskedKey : "尚未配置")
-                            .font(.callout.monospaced())
-                            .foregroundStyle(.primary)
-                    }
+                    Text(model.hasStoredKey ? model.maskedKey : "尚未配置")
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
                     Spacer()
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("连通状态")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        GlassStatusBadge(
-                            text: model.isCheckingCurrentProvider ? "检查中…" : model.statusText,
-                            tone: model.isCheckingCurrentProvider
-                                ? .neutral
-                                : badgeTone(hasKey: model.hasStoredKey, status: model.status),
-                            isBusy: model.isCheckingCurrentProvider
-                        )
-                    }
+                    GlassStatusBadge(
+                        text: model.isCheckingCurrentProvider ? "检查中…" : model.statusText,
+                        tone: model.isCheckingCurrentProvider
+                            ? .neutral
+                            : badgeTone(hasKey: model.hasStoredKey, status: model.status),
+                        isBusy: model.isCheckingCurrentProvider
+                    )
                 }
 
                 HStack(spacing: GlassMetrics.controlSpacing) {
@@ -206,18 +255,10 @@ private struct KeySetupContent: View {
 
     private var systemIntegrationCard: some View {
         GlassCard {
-            VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
-                GlassSectionHeader("快捷键与系统权限")
+            VStack(alignment: .leading, spacing: 10) {
+                SettingsGroupTitle(icon: "gearshape", title: "系统集成")
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("全局唤起快捷键")
-                            .foregroundStyle(.primary)
-                        Text("建议组合 Command 或 Control，避免 macOS 安全输入拦截纯 Option 键。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
+                SettingsControlRow(icon: "command", title: "唤起快捷键") {
                     Button(shortcuts.isRecording ? "请按下组合键…" : shortcuts.display) {
                         shortcuts.begin()
                     }
@@ -230,29 +271,25 @@ private struct KeySetupContent: View {
 
                 Divider()
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("辅助功能权限")
-                            .foregroundStyle(.primary)
-                        Text("用于跨应用读取选中文本与原位写回。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    GlassStatusBadge(
-                        text: model.accessibilityTrusted ? "已授权" : "未授权",
-                        tone: model.accessibilityTrusted ? .positive : .warning
-                    )
-                    if !model.accessibilityTrusted {
-                        Button("前往系统设置") {
-                            AccessibilityPermission.request()
+                SettingsControlRow(icon: "hand.raised", title: "辅助功能") {
+                    HStack(spacing: 6) {
+                        GlassStatusBadge(
+                            text: model.accessibilityTrusted ? "已授权" : "未授权",
+                            tone: model.accessibilityTrusted ? .positive : .warning
+                        )
+                        if !model.accessibilityTrusted {
+                            Button("前往设置") {
+                                AccessibilityPermission.request()
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                        }
+                        Button("刷新") {
+                            model.refreshSystemState()
                         }
                         .buttonStyle(.glass)
+                        .controlSize(.small)
                     }
-                    Button("刷新") {
-                        model.refreshSystemState()
-                    }
-                    .buttonStyle(.glass)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -330,6 +367,42 @@ private struct ProviderTileButton: View {
         case .rejected: return .negative
         case .unreachable: return .warning
         case .notChecked: return .neutral
+        }
+    }
+}
+
+private struct SettingsGroupTitle: View {
+    var icon: String
+    var title: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(.primary)
+        }
+    }
+}
+
+private struct SettingsControlRow<Control: View>: View {
+    var icon: String
+    var title: String
+    @ViewBuilder var control: Control
+
+    var body: some View {
+        HStack(spacing: GlassMetrics.itemSpacing) {
+            Image(systemName: icon)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+            Text(title)
+                .font(.callout)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 8)
+            control
         }
     }
 }

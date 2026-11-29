@@ -9,9 +9,16 @@ import CoreGraphics
 /// touched, so buttons and resizing keep working.
 @MainActor
 final class PanelDismissMonitor: NSObject {
+    var isDraftSession: () -> Bool = { false }
     var onDismiss: () -> Void = {}
-    /// Called with the card index (0 for Casual, 1 for Technical, 2 for Formal).
-    var onAdopt: (Int) -> Void = { _ in }
+    /// Called with the tone index (0 for Casual, 1 for Technical, 2 for Formal).
+    var onSelectTone: (Int) -> Void = { _ in }
+    var onCycleTone: (_ backward: Bool) -> Void = { _ in }
+    var onPrimaryAction: () -> Void = {}
+    var onSecondaryAction: () -> Void = {}
+    var onDraftCommandReturn: () -> Void = {}
+    var onCycleDiffMode: () -> Void = {}
+    var onToggleExpand: () -> Void = {}
 
     private weak var panel: FloatingPanel?
     private var isActive = false
@@ -51,27 +58,93 @@ final class PanelDismissMonitor: NSObject {
     }
 
     /// Decides whether a key event is ours. Returns `true` to swallow it.
-    /// - Parameters:
-    ///   - isDown: `true` for key-down, `false` for key-up.
-    ///   - hasCommand: Command is held.
-    ///   - hasOtherModifiers: Shift, Option, or Control is held.
-    fileprivate func handleKey(keyCode: Int64, isDown: Bool, hasCommand: Bool, hasOtherModifiers: Bool) -> Bool {
+    fileprivate func handleKey(
+        keyCode: Int64,
+        isDown: Bool,
+        hasCommand: Bool,
+        hasShift: Bool,
+        hasOptionOrControl: Bool
+    ) -> Bool {
         guard isActive, panel?.isVisible == true, !menuIsTracking else { return false }
 
         if !isDown {
             return swallowedKeyUps.remove(keyCode) != nil
         }
-        if keyCode == Int64(Self.escapeKeyCode), !hasCommand, !hasOtherModifiers {
+
+        // Esc always cancels and dismisses (both selection and draft).
+        if keyCode == Int64(Self.escapeKeyCode), !hasCommand, !hasShift, !hasOptionOrControl {
             swallowedKeyUps.insert(keyCode)
             onDismiss()
             return true
         }
-        if hasCommand, !hasOtherModifiers, let index = Self.toneKeyCodes.firstIndex(of: keyCode) {
-            // A key-down for a key we already swallowed is auto-repeat: swallow it, adopt only once.
+
+        let isDraft = isDraftSession()
+
+        // Return (36) and Numpad Enter (76)
+        if keyCode == Int64(Self.returnKeyCode) || keyCode == Int64(Self.keypadEnterKeyCode) {
+            if isDraft {
+                if hasCommand, !hasShift, !hasOptionOrControl {
+                    let isRepeat = swallowedKeyUps.contains(keyCode)
+                    swallowedKeyUps.insert(keyCode)
+                    if !isRepeat {
+                        onDraftCommandReturn()
+                    }
+                    return true
+                }
+                return false
+            } else {
+                if !hasCommand, !hasOptionOrControl {
+                    let isRepeat = swallowedKeyUps.contains(keyCode)
+                    swallowedKeyUps.insert(keyCode)
+                    if !isRepeat {
+                        if hasShift {
+                            onSecondaryAction()
+                        } else {
+                            onPrimaryAction()
+                        }
+                    }
+                    return true
+                }
+                return false
+            }
+        }
+
+        // Tab / Shift+Tab cycles tone in selection sessions only (never intercepted in draft).
+        if keyCode == Int64(Self.tabKeyCode), !isDraft, !hasCommand, !hasOptionOrControl {
             let isRepeat = swallowedKeyUps.contains(keyCode)
             swallowedKeyUps.insert(keyCode)
             if !isRepeat {
-                onAdopt(index)
+                onCycleTone(hasShift)
+            }
+            return true
+        }
+
+        // Cmd+D cycles diff display mode; Cmd+E toggles expanded/compact view.
+        if hasCommand, !hasShift, !hasOptionOrControl {
+            if keyCode == Int64(Self.diffKeyCode) {
+                let isRepeat = swallowedKeyUps.contains(keyCode)
+                swallowedKeyUps.insert(keyCode)
+                if !isRepeat {
+                    onCycleDiffMode()
+                }
+                return true
+            }
+            if keyCode == Int64(Self.expandKeyCode) {
+                let isRepeat = swallowedKeyUps.contains(keyCode)
+                swallowedKeyUps.insert(keyCode)
+                if !isRepeat {
+                    onToggleExpand()
+                }
+                return true
+            }
+        }
+
+        // Cmd+1/2/3 selects Casual, Technical, Formal (never adopts).
+        if hasCommand, !hasShift, !hasOptionOrControl, let index = Self.toneKeyCodes.firstIndex(of: keyCode) {
+            let isRepeat = swallowedKeyUps.contains(keyCode)
+            swallowedKeyUps.insert(keyCode)
+            if !isRepeat {
+                onSelectTone(index)
             }
             return true
         }
@@ -137,7 +210,8 @@ final class PanelDismissMonitor: NSObject {
                     keyCode: keyCode,
                     isDown: isDown,
                     hasCommand: flags.contains(.command),
-                    hasOtherModifiers: !flags.isDisjoint(with: [.shift, .option, .control])
+                    hasShift: flags.contains(.shift),
+                    hasOptionOrControl: !flags.isDisjoint(with: [.option, .control])
                 ) ?? false
             }
             return handled ? nil : event
@@ -155,6 +229,11 @@ final class PanelDismissMonitor: NSObject {
     }
 
     private static let escapeKeyCode: UInt16 = 53
+    private static let returnKeyCode: UInt16 = 36
+    private static let keypadEnterKeyCode: UInt16 = 76
+    private static let tabKeyCode: UInt16 = 48
+    private static let diffKeyCode: UInt16 = 2
+    private static let expandKeyCode: UInt16 = 14
     /// ANSI key codes for 1, 2, 3, in card order.
     private static let toneKeyCodes: [Int64] = [18, 19, 20]
 }
@@ -180,14 +259,16 @@ private func panelDismissKeyTap(
     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
     let flags = event.flags
     let hasCommand = flags.contains(.maskCommand)
-    let hasOther = !flags.isDisjoint(with: [.maskShift, .maskAlternate, .maskControl])
+    let hasShift = flags.contains(.maskShift)
+    let hasOptionOrControl = !flags.isDisjoint(with: [.maskAlternate, .maskControl])
     let isDown = type == .keyDown
     let consumed = MainActor.assumeIsolated { () -> Bool in
         PanelDismissMonitor.from(bits: monitorBits)?.handleKey(
             keyCode: keyCode,
             isDown: isDown,
             hasCommand: hasCommand,
-            hasOtherModifiers: hasOther
+            hasShift: hasShift,
+            hasOptionOrControl: hasOptionOrControl
         ) ?? false
     }
     return consumed ? nil : Unmanaged.passUnretained(event)

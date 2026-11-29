@@ -10,6 +10,7 @@ public enum CapturePresentation {
         bundleIdentifier: String?,
         appName: String?,
         frame: SelectionFrame?,
+        fieldFrame: SelectionFrame? = nil,
         anchorID: String? = nil
     ) -> CapturedSelection {
         let usable = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -19,6 +20,7 @@ public enum CapturePresentation {
                 bundleIdentifier: bundleIdentifier,
                 appName: appName,
                 frame: frame,
+                fieldFrame: fieldFrame,
                 isDraft: true,
                 route: .unavailable,
                 isPartialPreview: false,
@@ -31,6 +33,7 @@ public enum CapturePresentation {
                 bundleIdentifier: bundleIdentifier,
                 appName: appName,
                 frame: frame,
+                fieldFrame: fieldFrame,
                 isDraft: false,
                 route: route,
                 isPartialPreview: true,
@@ -42,6 +45,7 @@ public enum CapturePresentation {
             bundleIdentifier: bundleIdentifier,
             appName: appName,
             frame: frame,
+            fieldFrame: fieldFrame,
             isDraft: false,
             route: route,
             isPartialPreview: false,
