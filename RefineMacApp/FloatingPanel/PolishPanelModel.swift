@@ -21,18 +21,56 @@ final class PolishPanelModel {
     var sourceText = ""
     private(set) var phase: PanelPhase = .idle
     private(set) var cards: [ToneCard] = TonePreset.allCases.map { ToneCard(tone: $0) }
+    private(set) var selectedTone: TonePreset = CandidatePreferences.default.defaultTone
+    private(set) var diffMode: DiffDisplayMode = CandidatePreferences.default.diffMode
+    private(set) var anchor: CandidateAnchorKind = .pointer(x: 0, y: 0)
+    private(set) var isExpanded = false
     private(set) var provider: ModelProvider?
     private(set) var origin: PolishSessionOrigin = .selection
     private(set) var message: String?
     private(set) var appName: String?
+    private(set) var bundleID: String?
     private(set) var isDraft = true
     private(set) var isPartialPreview = false
     private(set) var accessibilityTrusted = AccessibilityPermission.isTrusted()
     /// Current session ID. Events for any other session are dropped.
     private(set) var sessionID: UUID?
 
-    /// Set by `PanelController`; runs after a successful adoption so the panel can close.
-    var onFinished: @MainActor () -> Void = {}
+    private let preferenceStore: CandidatePreferenceStore
+
+    var preferences: CandidatePreferences {
+        preferenceStore.preferences
+    }
+
+    var selectedCard: ToneCard {
+        cards.first { $0.tone == selectedTone } ?? ToneCard(tone: selectedTone)
+    }
+
+    var hasNonEmptyDraft: Bool {
+        origin == .draft && !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var primaryActionCopies: Bool {
+        origin == .draft ? true : preferences.returnCopies
+    }
+
+    var primaryActionTitle: String {
+        primaryActionCopies ? "复制" : "替换"
+    }
+
+    var secondaryActionTitle: String {
+        primaryActionCopies ? "替换" : "复制"
+    }
+
+    /// Set by `PanelController`; runs after a successful adoption & DB write so the panel closes
+    /// and shows the micro toast before slow-loop extraction starts.
+    var onAdoptedDismiss: @MainActor (MicroToastMessage, CandidateAnchorKind) -> Void = { _, _ in }
+
+    /// Set by `PanelController`; called when `isExpanded` toggles so the single panel resizes in place.
+    var onLayoutChanged: @MainActor (Bool) -> Void = { _ in }
+
+    /// Set by `PanelController`; called when compact body text changes so the panel resizes dynamically.
+    var onCompactContentChanged: @MainActor (String, Bool) -> Void = { _, _ in }
 
     private let records: any PolishRecordRepository
     private let credentials: any ModelCredentialProviding
@@ -46,7 +84,7 @@ final class PolishPanelModel {
     private var activeCredentials: LLMCredentials?
     /// Frozen source text for the active session, so edits to `sourceText` mid-stream do not skew diffs or retries.
     private var sessionSourceText = ""
-    private var streamTasks: [Task<Void, Never>] = []
+    private var toneStreamTasks: [TonePreset: Task<Void, Never>] = [:]
     private var pendingEvents: [PolishSessionEvent] = []
     private var flushTask: Task<Void, Never>?
     private var adoptTask: Task<Void, Never>?
@@ -56,13 +94,13 @@ final class PolishPanelModel {
     private var capturedText = ""
     private var anchorID: String?
     private var captureRoute: CaptureRoute = .unavailable
-    private var bundleID: String?
 
     init(
         records: any PolishRecordRepository,
         credentials: any ModelCredentialProviding,
         providers: any ProviderSnapshotProviding,
         replacer: any TextReplacing,
+        preferenceStore: CandidatePreferenceStore = CandidatePreferenceStore(),
         copyText: @escaping @MainActor (String) -> Void,
         onAdopted: @escaping @MainActor (PolishRecord, LLMCredentials) -> Void
     ) {
@@ -70,12 +108,14 @@ final class PolishPanelModel {
         self.credentials = credentials
         self.providers = providers
         self.replacer = replacer
+        self.preferenceStore = preferenceStore
         self.copyText = copyText
         self.onAdopted = onAdopted
     }
 
-    /// Loads a fresh capture. A selection starts its session immediately; a draft waits for the user.
-    func apply(_ selection: CapturedSelection) {
+    /// Loads a fresh capture. A selection starts its session immediately for `selectedTone` only;
+    /// a draft waits for the user and opens expanded.
+    func apply(_ selection: CapturedSelection, pointerLocation: (Double, Double) = (0, 0)) {
         cancelSession()
         adoptTask?.cancel()
         adoptTask = nil
@@ -91,6 +131,15 @@ final class PolishPanelModel {
         bundleID = selection.bundleIdentifier
         isDraft = selection.isDraft
         isPartialPreview = selection.isPartialPreview
+        selectedTone = preferences.tone(for: selection.bundleIdentifier)
+        diffMode = preferences.diffMode
+        isExpanded = selection.isDraft
+        anchor = CandidateAnchorKind.resolve(
+            selectionFrame: selection.frame,
+            fieldFrame: selection.fieldFrame,
+            pointerX: pointerLocation.0,
+            pointerY: pointerLocation.1
+        )
         cards = TonePreset.allCases.map { ToneCard(tone: $0) }
         provider = nil
         message = nil
@@ -100,7 +149,7 @@ final class PolishPanelModel {
             phase = .partialPreview
             message = "选区过长，请缩短后再试（这里只显示开头，不是全文）。"
         } else if selection.isDraft {
-            message = "没有选区，可以直接输入草稿。"
+            message = nil
         } else {
             startSession()
         }
@@ -111,7 +160,8 @@ final class PolishPanelModel {
         accessibilityTrusted = AccessibilityPermission.isTrusted()
     }
 
-    /// Starts one session for all three tones with the chosen provider.
+    /// Starts one session for `selectedTone` only with the chosen provider.
+    /// The other two tone slots remain unstarted (`.queued`).
     /// A draft that is empty or only whitespace starts nothing and shows nothing.
     func startSession() {
         cancelSession()
@@ -145,15 +195,28 @@ final class PolishPanelModel {
         message = nil
         cards = TonePreset.allCases.map { ToneCard(tone: $0) }
 
+        startStream(for: selectedTone, sessionID: id, source: source, provider: chosen, credentials: ready)
+    }
+
+    private func startStream(
+        for tone: TonePreset,
+        sessionID id: UUID,
+        source: String,
+        provider chosen: ModelProvider,
+        credentials ready: LLMCredentials
+    ) {
+        guard let index = cards.firstIndex(where: { $0.tone == tone }) else { return }
+        let attempt = cards[index].attempt
+        toneStreamTasks[tone]?.cancel()
         let stream = runner.run(
             sessionID: id,
             client: Self.client(for: chosen),
             sourceText: source,
             credentials: ready,
-            tones: TonePreset.allCases,
-            attempts: [:]
+            tones: [tone],
+            attempts: [tone: attempt]
         )
-        streamTasks = [consume(stream)]
+        toneStreamTasks[tone] = consume(stream, tone: tone)
     }
 
     /// Re-runs one failed or empty card with a new attempt number. Other cards are untouched.
@@ -167,22 +230,121 @@ final class PolishPanelModel {
 
         let next = cards[index].attempt + 1
         cards[index].restart(attempt: next)
-        let stream = runner.run(
-            sessionID: id,
-            client: Self.client(for: chosen),
-            sourceText: sessionSourceText,
-            credentials: ready,
-            tones: [tone],
-            attempts: [tone: next]
-        )
-        streamTasks.append(consume(stream))
+        startStream(for: tone, sessionID: id, source: sessionSourceText, provider: chosen, credentials: ready)
     }
 
-    /// Adopts one card (Cmd+1/2/3 or the card's button).
+    func isStreamActive(for tone: TonePreset) -> Bool {
+        toneStreamTasks[tone] != nil
+    }
+
+    /// Switches `selectedTone`. If the target tone is already completed in this session, shows it
+    /// immediately with no network request. Otherwise cancels other in-flight streaming tones
+    /// (discarding their partial output), bumps attempt, and starts only the target tone.
+    func selectTone(_ tone: TonePreset) {
+        selectedTone = tone
+        message = nil
+
+        guard phase == .running,
+              let id = sessionID,
+              let chosen = provider,
+              let ready = activeCredentials,
+              let targetIndex = cards.firstIndex(where: { $0.tone == tone })
+        else { return }
+
+        if cards[targetIndex].status == .completed {
+            notifyCompactSizeIfNeeded()
+            return
+        }
+
+        // Cancel other non-completed streaming tones when switching in compact mode (or anytime switching).
+        if !isExpanded {
+            for otherTone in TonePreset.allCases where otherTone != tone {
+                if let task = toneStreamTasks.removeValue(forKey: otherTone) {
+                    task.cancel()
+                    if let otherIndex = cards.firstIndex(where: { $0.tone == otherTone }),
+                       cards[otherIndex].status != .completed {
+                        let nextAttempt = cards[otherIndex].attempt + 1
+                        cards[otherIndex].restart(attempt: nextAttempt)
+                    }
+                }
+            }
+        }
+
+        // If target is already streaming, keep it running.
+        if toneStreamTasks[tone] != nil {
+            return
+        }
+
+        let nextAttempt = cards[targetIndex].attempt + 1
+        cards[targetIndex].restart(attempt: nextAttempt)
+        startStream(for: tone, sessionID: id, source: sessionSourceText, provider: chosen, credentials: ready)
+        notifyCompactSizeIfNeeded()
+    }
+
+    func cycleDiffMode() {
+        if origin == .draft && !selectedCard.isAdoptable {
+            return
+        }
+        diffMode = diffMode.next
+        notifyCompactSizeIfNeeded()
+    }
+
+    func toggleExpanded() {
+        isExpanded.toggle()
+        onLayoutChanged(isExpanded)
+
+        guard isExpanded,
+              phase == .running,
+              let id = sessionID,
+              let chosen = provider,
+              let ready = activeCredentials
+        else { return }
+
+        // Start any unstarted tone slots without re-running completed or already-streaming tones.
+        for index in cards.indices {
+            let tone = cards[index].tone
+            if cards[index].status == .queued && toneStreamTasks[tone] == nil {
+                let nextAttempt = cards[index].attempt + 1
+                cards[index].restart(attempt: nextAttempt)
+                startStream(for: tone, sessionID: id, source: sessionSourceText, provider: chosen, credentials: ready)
+            }
+        }
+    }
+
+    func cycleTone(backward: Bool = false) {
+        let all = TonePreset.allCases
+        guard let currentIndex = all.firstIndex(of: selectedTone) else { return }
+        let nextIndex = (currentIndex + (backward ? all.count - 1 : 1)) % all.count
+        selectTone(all[nextIndex])
+    }
+
+    func performPrimaryAction() {
+        adopt(selectedTone, copyOnly: primaryActionCopies)
+    }
+
+    func performSecondaryAction() {
+        guard origin == .selection else { return }
+        adopt(selectedTone, copyOnly: !preferences.returnCopies)
+    }
+
+    func handleDraftCommandReturn() {
+        guard origin == .draft else { return }
+        guard !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if phase == .running && sessionSourceText == sourceText {
+            if selectedCard.isAdoptable {
+                adopt(selectedTone, copyOnly: true)
+            } else {
+                message = Self.blockedMessage(for: selectedCard.status)
+            }
+        } else {
+            startSession()
+        }
+    }
+
+    /// Adopts one card.
     ///
-    /// Selection mode replaces the captured text in the source app, unless `copyOnly` is set. Draft mode
-    /// and `copyOnly` put the text on the clipboard. Only a confirmed replacement or copy is recorded.
-    /// An unconfirmed or failed replacement keeps the panel open with a message.
+    /// Copy writes trimmed plain text to the clipboard. Replace uses `ReplacementPlan.framed`.
+    /// A failed replacement falls back to copying and records the adoption; `unconfirmed` keeps the panel open.
     func adopt(_ tone: TonePreset, copyOnly: Bool = false) {
         guard adoptTask == nil else { return }
         guard let card = cards.first(where: { $0.tone == tone }) else { return }
@@ -202,14 +364,13 @@ final class PolishPanelModel {
 
         let replaceInSource = !copyOnly && origin == .selection
         let original = capturedText
-        let anchor = anchorID
+        let anchorID = self.anchorID
         let route = captureRoute
         let bundle = bundleID
         let source = sessionSourceText
         let appName = appName
-        let finalText = replaceInSource
-            ? ReplacementPlan.framed(original: original, polished: body)
-            : body
+        let currentAnchor = self.anchor
+        let framedText = ReplacementPlan.framed(original: original, polished: body)
         let token = UUID()
         activeAdoptToken = token
         message = nil
@@ -218,23 +379,28 @@ final class PolishPanelModel {
             let result: AdoptionResult
             if replaceInSource {
                 let outcome = await replacer.replaceSelection(
-                    text: finalText,
+                    text: framedText,
                     original: original,
-                    anchorID: anchor,
+                    anchorID: anchorID,
                     bundleIdentifier: bundle,
                     route: route
                 )
                 switch outcome {
                 case .replaced:
-                    result = .done
+                    result = .done(toast: .replaced, recordedText: framedText, accessibilityDenied: false)
                 case .unconfirmed:
                     result = .unconfirmed
                 case .failed(let failure):
-                    result = .failed(failure)
+                    copyText(body)
+                    result = .done(
+                        toast: .copiedReplaceFallback,
+                        recordedText: body,
+                        accessibilityDenied: failure == .accessibilityDenied
+                    )
                 }
             } else {
-                copyText(finalText)
-                result = .done
+                copyText(body)
+                result = .done(toast: .copied, recordedText: body, accessibilityDenied: false)
             }
 
             guard let self else { return }
@@ -245,14 +411,17 @@ final class PolishPanelModel {
                 }
             }
             guard !Task.isCancelled, self.activeAdoptToken == token else { return }
-            guard case .done = result else {
+            guard case .done(let toast, let recordedText, let accessibilityDenied) = result else {
                 self.report(result)
                 return
+            }
+            if accessibilityDenied {
+                self.refreshAccessibility()
             }
 
             let draft = PolishRecord.pendingDraft(
                 sourceText: source,
-                polishedText: finalText,
+                polishedText: recordedText,
                 tone: tone,
                 targetLocale: nil,
                 provider: chosen,
@@ -262,15 +431,11 @@ final class PolishPanelModel {
             )
             do {
                 let adopted = try await AdoptPolish(records: records).execute(draft)
+                guard !Task.isCancelled, self.activeAdoptToken == token else { return }
+                self.preferenceStore.remember(tone, in: bundle)
                 CaptureAnchorStore.shared.clear()
+                self.onAdoptedDismiss(toast, currentAnchor)
                 onAdopted(adopted, ready)
-                self.message = replaceInSource ? "已替换。" : "已复制。"
-                if !replaceInSource {
-                    // Keep the panel up briefly so the user sees the "已复制" confirmation before dismissal.
-                    try? await Task.sleep(for: .milliseconds(450))
-                    guard !Task.isCancelled, self.activeAdoptToken == token else { return }
-                }
-                self.onFinished()
             } catch is CancellationError {
                 return
             } catch {
@@ -290,8 +455,8 @@ final class PolishPanelModel {
     }
 
     private func cancelSession() {
-        streamTasks.forEach { $0.cancel() }
-        streamTasks = []
+        toneStreamTasks.values.forEach { $0.cancel() }
+        toneStreamTasks.removeAll()
         flushTask?.cancel()
         flushTask = nil
         pendingEvents = []
@@ -307,12 +472,7 @@ final class PolishPanelModel {
         case .done:
             break
         case .unconfirmed:
-            message = "无法确认文字是否已经写入，原文可能已变化。可以改用「仅复制」。"
-        case .failed(let failure):
-            if failure == .accessibilityDenied {
-                refreshAccessibility()
-            }
-            message = replacementMessage(failure)
+            message = "无法确认文字是否已经写入，原文可能已变化。可以改用「复制」。"
         }
     }
 
@@ -333,11 +493,12 @@ final class PolishPanelModel {
         }
     }
 
-    private func consume(_ stream: AsyncStream<PolishSessionEvent>) -> Task<Void, Never> {
+    private func consume(_ stream: AsyncStream<PolishSessionEvent>, tone: TonePreset) -> Task<Void, Never> {
         Task { [weak self] in
             for await event in stream {
                 self?.receive(event)
             }
+            self?.toneStreamTasks.removeValue(forKey: tone)
         }
     }
 
@@ -368,6 +529,25 @@ final class PolishPanelModel {
                 analyze(index)
             }
         }
+        notifyCompactSizeIfNeeded()
+    }
+
+    private func notifyCompactSizeIfNeeded() {
+        guard !isExpanded else { return }
+        let card = selectedCard
+        let displayText: String
+        if card.status == .completed, let diff = card.diff {
+            let rendered = diffMode.apply(to: diff).changes.map(\.text).joined()
+            displayText = rendered.isEmpty ? card.text : rendered
+        } else if !card.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            displayText = card.text
+        } else if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            displayText = sourceText
+        } else {
+            displayText = message ?? ""
+        }
+        let hasExtra = (message != nil && !(message?.isEmpty ?? true)) || !card.missingSpans.isEmpty
+        onCompactContentChanged(displayText, hasExtra)
     }
 
     /// Computes the word diff and missing protected spans for a completed card, off the main actor.
@@ -411,6 +591,9 @@ final class PolishPanelModel {
         else { return }
         cards[index].diff = diff
         cards[index].missingSpans = missing
+        if tone == selectedTone {
+            notifyCompactSizeIfNeeded()
+        }
     }
 
     private static func client(for provider: ModelProvider) -> any PolishStreaming {
@@ -423,7 +606,6 @@ final class PolishPanelModel {
 
 /// Outcome of adopting one card, before the record is written.
 private enum AdoptionResult {
-    case done
+    case done(toast: MicroToastMessage, recordedText: String, accessibilityDenied: Bool)
     case unconfirmed
-    case failed(ReplacementFailure)
 }

@@ -10,6 +10,7 @@ final class AppBootstrap {
     private(set) var history: HistoryModel?
     private(set) var keys: KeySetupModel?
     private(set) var panel: PanelController?
+    let candidatePreferences = CandidatePreferenceStore()
     private(set) var launchError: String?
     private(set) var setupComplete = false
     private(set) var activeModelSummary: String?
@@ -74,6 +75,7 @@ final class AppBootstrap {
                     credentials: credentials,
                     providers: LiveProviderSnapshot(keys: keys, preferences: preferences),
                     replacer: TextReplacementService(),
+                    preferenceStore: candidatePreferences,
                     copyText: { text in
                         PasteboardClipboard().copy(text)
                     },

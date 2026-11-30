@@ -5,6 +5,7 @@ import RefineCore
 struct DiffReadout: View {
     var diff: WordDiff
     var fallback: String
+    var mode: DiffDisplayMode = .full
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var body: some View {
@@ -16,13 +17,14 @@ struct DiffReadout: View {
 
     private var attributed: AttributedString {
         let wash = GlassMetrics.washOpacity(reduceTransparency: reduceTransparency)
-        guard !diff.changes.isEmpty else {
+        let filtered = mode.apply(to: diff)
+        guard !filtered.changes.isEmpty else {
             var plain = AttributedString(fallback)
             plain.foregroundColor = .primary
             return plain
         }
         var result = AttributedString()
-        for change in diff.changes {
+        for change in filtered.changes {
             var piece = AttributedString(change.text)
             piece.foregroundColor = .primary
             switch change {

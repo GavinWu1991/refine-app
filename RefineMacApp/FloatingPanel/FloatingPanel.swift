@@ -4,9 +4,23 @@ import RefineCore
 
 @MainActor
 final class FloatingPanel: NSPanel {
+    static let compactDefaultSize = NSSize(width: 390, height: 74)
+    static let compactMinSize = NSSize(width: 340, height: 70)
+    /// Caps compact height at ~10 lines of 14pt text (~220pt body + chrome); also clamped to screen height.
+    static let compactMaxSize = NSSize(width: 480, height: 290)
+
+    static let expandedDefaultSize = NSSize(width: 560, height: 440)
+    static let expandedMinSize = NSSize(width: 480, height: 320)
+    static let expandedMaxSize = NSSize(width: 960, height: 800)
+
     private let effectView: NSVisualEffectView
     private let fallbackView: WindowBackgroundView
     private var hostingView: NSView?
+    private var isExpandedLayout = false
+    private var lastAnchor: CandidateAnchorKind?
+    private var userResizedManually = false
+    private var userMovedManually = false
+    private var isProgrammaticMove = false
 
     init() {
         let effect = NSVisualEffectView()
@@ -14,6 +28,7 @@ final class FloatingPanel: NSPanel {
         effect.blendingMode = .behindWindow
         effect.state = .active
         effect.autoresizingMask = [.width, .height]
+        effect.wantsLayer = true
         effectView = effect
 
         let fallback = WindowBackgroundView()
@@ -21,8 +36,8 @@ final class FloatingPanel: NSPanel {
         fallbackView = fallback
 
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 320),
-            styleMask: [.nonactivatingPanel, .titled, .closable, .resizable, .fullSizeContentView],
+            contentRect: NSRect(origin: .zero, size: Self.compactDefaultSize),
+            styleMask: [.nonactivatingPanel, .borderless, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -31,14 +46,11 @@ final class FloatingPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
-        standardWindowButton(.closeButton)?.isHidden = true
-        standardWindowButton(.miniaturizeButton)?.isHidden = true
-        standardWindowButton(.zoomButton)?.isHidden = true
+        hasShadow = true
         becomesKeyOnlyIfNeeded = true
         isMovableByWindowBackground = true
-        contentMinSize = NSSize(width: 420, height: 300)
+        contentMinSize = Self.compactMinSize
+        contentMaxSize = Self.compactMaxSize
         installChrome()
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
@@ -46,10 +58,17 @@ final class FloatingPanel: NSPanel {
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: NSWorkspace.shared
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(windowDidMoveNotification),
+            name: NSWindow.didMoveNotification,
+            object: self
+        )
     }
 
     deinit {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
     }
 
     override var canBecomeKey: Bool { true }
@@ -62,7 +81,7 @@ final class FloatingPanel: NSPanel {
                 trackResize(from: event, edges: edges)
                 return
             }
-            if !isKeyWindow {
+            if !becomesKeyOnlyIfNeeded && !isKeyWindow {
                 makeKey()
             }
         }
@@ -71,7 +90,7 @@ final class FloatingPanel: NSPanel {
 
     func embed<Content: View>(_ rootView: Content) {
         let hosting = PanelHostingView(rootView: rootView)
-        hosting.sizingOptions = [.minSize]
+        hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
@@ -79,33 +98,174 @@ final class FloatingPanel: NSPanel {
         installChrome()
     }
 
-    func place(near frame: SelectionFrame) {
+    func configureLayout(isExpanded: Bool, anchor: CandidateAnchorKind? = nil, compactTextHint: String? = nil) {
+        isExpandedLayout = isExpanded
+        userResizedManually = false
+        if let anchor {
+            lastAnchor = anchor
+            userMovedManually = false
+        }
+        if isExpanded {
+            contentMinSize = Self.expandedMinSize
+            contentMaxSize = Self.expandedMaxSize
+            let targetSize = NSSize(
+                width: max(Self.expandedDefaultSize.width, Self.expandedMinSize.width),
+                height: max(Self.expandedDefaultSize.height, Self.expandedMinSize.height)
+            )
+            setContentSize(targetSize)
+        } else {
+            contentMinSize = Self.compactMinSize
+            contentMaxSize = Self.compactMaxSize
+            let targetSize = compactTextHint.map {
+                measuredCompactSize(for: $0, hasExtraLine: false)
+            } ?? Self.compactDefaultSize
+            setContentSize(targetSize)
+        }
+        if !userMovedManually, let resolvedAnchor = anchor ?? lastAnchor {
+            place(anchor: resolvedAnchor)
+        } else {
+            clampToCurrentScreen()
+        }
+    }
+
+    /// Dynamically updates compact panel width and height to fit `text`, keeping the bottom edge
+    /// anchored above the user's text (or top edge anchored below when flipped) and aligned with
+    /// the start of the text. Respects manual drags and never recreates `NSVisualEffectView`.
+    func updateCompactSize(for text: String, hasExtraLine: Bool) {
+        guard !isExpandedLayout, !userResizedManually else { return }
+        let target = measuredCompactSize(for: text, hasExtraLine: hasExtraLine)
+        guard abs(target.width - frame.width) > 2 || abs(target.height - frame.height) > 2 else {
+            return
+        }
+        if !userMovedManually, let anchor = lastAnchor {
+            setContentSize(target)
+            place(anchor: anchor)
+        } else {
+            setContentSize(target)
+            clampToCurrentScreen()
+        }
+    }
+
+    private func measuredCompactSize(for text: String, hasExtraLine: Bool) -> NSSize {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return Self.compactDefaultSize
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: GlassMetrics.candidateBodySize),
+            .paragraphStyle: paragraph,
+        ]
+        let attributed = NSAttributedString(string: trimmed, attributes: attributes)
+
+        // Compute ideal width based on natural single-line width, clamped to [340, 480].
+        let singleLineWidth = ceil(attributed.size().width) + 24 + 12
+        let targetWidth = min(Self.compactMaxSize.width, max(Self.compactMinSize.width, singleLineWidth))
+
+        // Compute wrapped height at the chosen width, capped at ~10 lines and never exceeding screen height.
+        let contentWidth = targetWidth - 24
+        let bounds = attributed.boundingRect(
+            with: NSSize(width: contentWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        let textHeight = max(21, ceil(bounds.height)) + 8
+        let chromeHeight: CGFloat = 33 + 18 + (hasExtraLine ? 20 : 0)
+        let screenVisibleHeight = (self.screen ?? NSScreen.screens.first)?.visibleFrame.height ?? Self.compactMaxSize.height
+        let effectiveMaxHeight = min(
+            Self.compactMaxSize.height,
+            max(Self.compactMinSize.height, floor(screenVisibleHeight - 48))
+        )
+        let targetHeight = min(effectiveMaxHeight, max(Self.compactMinSize.height, textHeight + chromeHeight))
+        return NSSize(width: targetWidth, height: targetHeight)
+    }
+
+    @discardableResult
+    func place(anchor: CandidateAnchorKind) -> CandidatePlacement? {
         guard let primary = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.screens.first else {
             center()
-            return
+            return nil
         }
-        let flippedY = primary.frame.height - frame.y - frame.height
-        let anchor = NSPoint(x: frame.x, y: flippedY)
-        let screen = NSScreen.screens.first { $0.frame.contains(anchor) } ?? primary
-        move(origin: NSPoint(x: frame.x, y: flippedY - 8), onto: screen)
+        let primaryHeight = Double(primary.frame.height)
+        let targetScreen: NSScreen
+        switch anchor {
+        case .selection(let axFrame), .field(let axFrame):
+            let appKitRect = CandidateAnchor.appKitRect(from: axFrame, primaryScreenHeight: primaryHeight)
+            let point = NSPoint(x: appKitRect.x, y: appKitRect.y)
+            targetScreen = NSScreen.screens.first { $0.frame.contains(point) } ?? primary
+        case .pointer(let x, let y):
+            let point = NSPoint(x: x, y: y)
+            targetScreen = NSScreen.screens.first { $0.frame.contains(point) } ?? primary
+        }
+        let visible = targetScreen.visibleFrame
+        let placement = CandidateAnchor.place(
+            anchor: anchor,
+            panelWidth: Double(frame.width),
+            panelHeight: Double(frame.height),
+            primaryScreenHeight: primaryHeight,
+            visibleFrame: CandidateRect(
+                x: Double(visible.minX),
+                y: Double(visible.minY),
+                width: Double(visible.width),
+                height: Double(visible.height)
+            )
+        )
+        setProgrammaticOrigin(NSPoint(x: placement.x, y: placement.y))
+        return placement
     }
 
-    func placeNearPointer() {
-        let mouse = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.screens.first else {
-            center()
+    func presentWithMotion(orderKey: Bool) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            alphaValue = 1
+            if orderKey {
+                makeKeyAndOrderFront(nil)
+            } else {
+                orderFrontRegardless()
+            }
             return
         }
-        move(origin: NSPoint(x: mouse.x, y: mouse.y - frame.height - 8), onto: screen)
+        let targetOrigin = frame.origin
+        setProgrammaticOrigin(NSPoint(x: targetOrigin.x, y: targetOrigin.y - 4))
+        alphaValue = 0
+        if orderKey {
+            makeKeyAndOrderFront(nil)
+        } else {
+            orderFrontRegardless()
+        }
+        isProgrammaticMove = true
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.16
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            self.animator().alphaValue = 1
+            self.animator().setFrameOrigin(targetOrigin)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.isProgrammaticMove = false
+            }
+        })
     }
 
-    private func move(origin: NSPoint, onto screen: NSScreen) {
-        let visible = screen.visibleFrame
-        let size = frame.size
-        var origin = origin
-        origin.x = min(max(origin.x, visible.minX), max(visible.minX, visible.maxX - size.width))
-        origin.y = min(max(origin.y, visible.minY), max(visible.minY, visible.maxY - size.height))
+    private func setProgrammaticOrigin(_ origin: NSPoint) {
+        isProgrammaticMove = true
         setFrameOrigin(origin)
+        isProgrammaticMove = false
+    }
+
+    private func clampToCurrentScreen() {
+        guard let screen = self.screen ?? NSScreen.screens.first else { return }
+        let visible = screen.visibleFrame
+        var origin = frame.origin
+        origin.x = min(max(origin.x, visible.minX), max(visible.minX, visible.maxX - frame.width))
+        origin.y = min(max(origin.y, visible.minY), max(visible.minY, visible.maxY - frame.height))
+        setProgrammaticOrigin(origin)
+    }
+
+    @objc
+    private func windowDidMoveNotification(_ notification: Notification) {
+        if !isProgrammaticMove {
+            userMovedManually = true
+        }
     }
 
     @objc
@@ -116,13 +276,21 @@ final class FloatingPanel: NSPanel {
     private func installChrome() {
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         let container: NSView = reduceTransparency ? fallbackView : effectView
-        if reduceTransparency {
-            isOpaque = true
-            backgroundColor = .windowBackgroundColor
-        } else {
-            isOpaque = false
-            backgroundColor = .clear
-        }
+
+        // Keep window transparent so the 14pt continuous rounded corner mask shows cleanly.
+        isOpaque = false
+        backgroundColor = .clear
+
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = GlassMetrics.candidateRadius
+        effectView.layer?.cornerCurve = .continuous
+        effectView.layer?.masksToBounds = true
+
+        fallbackView.wantsLayer = true
+        fallbackView.layer?.cornerRadius = GlassMetrics.candidateRadius
+        fallbackView.layer?.cornerCurve = .continuous
+        fallbackView.layer?.masksToBounds = true
+
         if contentView !== container {
             contentView = container
         }
@@ -132,12 +300,15 @@ final class FloatingPanel: NSPanel {
             container.addSubview(hostingView)
         }
         hostingView.frame = container.bounds
+        invalidateShadow()
     }
 
     private func trackResize(from event: NSEvent, edges: PanelEdges) {
+        userResizedManually = true
         let startFrame = frame
         let start = NSEvent.mouseLocation
         let minimum = contentMinSize
+        let maximum = contentMaxSize
         trackEvents(
             matching: [.leftMouseDragged, .leftMouseUp],
             timeout: .infinity,
@@ -153,18 +324,18 @@ final class FloatingPanel: NSPanel {
             let dx = now.x - start.x
             let dy = now.y - start.y
             if edges.contains(.right) {
-                nextFrame.size.width = max(minimum.width, startFrame.width + dx)
+                nextFrame.size.width = min(maximum.width, max(minimum.width, startFrame.width + dx))
             }
             if edges.contains(.left) {
-                let width = max(minimum.width, startFrame.width - dx)
+                let width = min(maximum.width, max(minimum.width, startFrame.width - dx))
                 nextFrame.origin.x = startFrame.maxX - width
                 nextFrame.size.width = width
             }
             if edges.contains(.top) {
-                nextFrame.size.height = max(minimum.height, startFrame.height + dy)
+                nextFrame.size.height = min(maximum.height, max(minimum.height, startFrame.height + dy))
             }
             if edges.contains(.bottom) {
-                let height = max(minimum.height, startFrame.height - dy)
+                let height = min(maximum.height, max(minimum.height, startFrame.height - dy))
                 nextFrame.origin.y = startFrame.maxY - height
                 nextFrame.size.height = height
             }
@@ -194,7 +365,7 @@ private struct PanelEdges: OptionSet {
 
 private final class PanelHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override var mouseDownCanMoveWindow: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { true }
 }
 
 private final class WindowBackgroundView: NSView {

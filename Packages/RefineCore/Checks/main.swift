@@ -44,6 +44,10 @@ enum RefineCoreChecks {
         await slowLoopClientAttemptCountsAndSchema()
         await extractKnowledgeUnconfiguredAndClaimRejection()
         knowledgeArchiveFoldingAndClusters()
+        candidateAnchorPlacementRules()
+        diffDisplayModeFiltering()
+        candidatePreferencesDefaultsAndPerAppMemory()
+        capturedSelectionFieldFrameSemantics()
         print("RefineCore checks passed")
     }
 }
@@ -1190,4 +1194,192 @@ private func knowledgeArchiveFoldingAndClusters() {
     )
     let withPeriod = KnowledgeArchive.build(from: [pR3UseWe, pPeriod])
     expect(withPeriod.clusters.count == 2, "use we and use we. are separate clusters")
+}
+
+private func candidateAnchorPlacementRules() {
+    let primaryHeight = 900.0
+    let visible = CandidateRect(x: 0, y: 0, width: 1440, height: 875)
+
+    // Room above: selection at AX y=400, h=20 -> AppKit bottom=480, top=500 -> aboveY=509
+    let midSelection = SelectionFrame(x: 200, y: 400, width: 120, height: 20)
+    let above = CandidateAnchor.place(
+        anchor: .selection(midSelection),
+        panelWidth: 400,
+        panelHeight: 112,
+        primaryScreenHeight: primaryHeight,
+        visibleFrame: visible
+    )
+    expect(!above.flippedBelow, "enough room above does not flip")
+    expect(above.x == 200 && above.y == 509, "selection places 9pt above anchor")
+
+    // Zero-height caret is a valid selection anchor
+    let caret = SelectionFrame(x: 300, y: 400, width: 0, height: 0)
+    let caretPlaced = CandidateAnchor.place(
+        anchor: .selection(caret),
+        panelWidth: 400,
+        panelHeight: 112,
+        primaryScreenHeight: primaryHeight,
+        visibleFrame: visible
+    )
+    expect(!caretPlaced.flippedBelow && caretPlaced.x == 300 && caretPlaced.y == 509, "zero-height caret places above")
+
+    // Near top edge: AX y=60, h=20 -> AppKit top=840, bottom=820; aboveY=849, +112=961 > 875 -> flip below
+    // belowY = 820 - 9 - 112 = 699
+    let topSelection = SelectionFrame(x: 1300, y: 60, width: 100, height: 20)
+    let flipped = CandidateAnchor.place(
+        anchor: .selection(topSelection),
+        panelWidth: 400,
+        panelHeight: 112,
+        primaryScreenHeight: primaryHeight,
+        visibleFrame: visible
+    )
+    expect(flipped.flippedBelow, "top edge flips below")
+    expect(flipped.y == 699, "flipped places 9pt below anchor")
+    expect(flipped.x == 1040, "horizontal position clamps inside visibleFrame")
+
+    // Field fallback uses same above/flip rule
+    let field = SelectionFrame(x: 100, y: 500, width: 300, height: 30)
+    let fieldPlaced = CandidateAnchor.place(
+        anchor: .field(field),
+        panelWidth: 400,
+        panelHeight: 112,
+        primaryScreenHeight: primaryHeight,
+        visibleFrame: visible
+    )
+    expect(!fieldPlaced.flippedBelow && fieldPlaced.x == 100 && fieldPlaced.y == 409, "field places 9pt above")
+
+    // Pointer branch places 8pt above cursor when room allows, flipping below near top edge and clamping
+    let pointerMid = CandidateAnchor.place(
+        anchor: .pointer(x: 500, y: 500),
+        panelWidth: 400,
+        panelHeight: 112,
+        primaryScreenHeight: primaryHeight,
+        visibleFrame: visible
+    )
+    expect(!pointerMid.flippedBelow && pointerMid.x == 500 && pointerMid.y == 508, "pointer places 8pt above cursor")
+
+    let pointerTop = CandidateAnchor.place(
+        anchor: .pointer(x: 1350, y: 840),
+        panelWidth: 400,
+        panelHeight: 112,
+        primaryScreenHeight: primaryHeight,
+        visibleFrame: visible
+    )
+    expect(pointerTop.flippedBelow && pointerTop.x == 1040 && pointerTop.y == 720, "pointer flips below near top edge and clamps")
+
+    // Resolution priority: selection > field > pointer
+    expect(
+        CandidateAnchorKind.resolve(selectionFrame: midSelection, fieldFrame: field, pointerX: 1, pointerY: 2)
+            == .selection(midSelection),
+        "selection wins over field"
+    )
+    expect(
+        CandidateAnchorKind.resolve(selectionFrame: nil, fieldFrame: field, pointerX: 1, pointerY: 2)
+            == .field(field),
+        "field wins over pointer"
+    )
+    expect(
+        CandidateAnchorKind.resolve(selectionFrame: nil, fieldFrame: nil, pointerX: 1, pointerY: 2)
+            == .pointer(x: 1, y: 2),
+        "pointer when no rect"
+    )
+}
+
+private func diffDisplayModeFiltering() {
+    let diff = WordDiff(changes: [
+        .equal("Please"),
+        .equal(" "),
+        .delete("pls"),
+        .insert("review"),
+        .equal(" "),
+        .move("today"),
+    ])
+
+    let full = DiffDisplayMode.full.apply(to: diff)
+    expect(full == diff, "full mode returns diff unchanged")
+
+    let insertsOnly = DiffDisplayMode.insertsOnly.apply(to: diff)
+    expect(
+        insertsOnly.changes == [.equal("Please"), .equal(" "), .insert("review"), .equal(" "), .equal("today")],
+        "insertsOnly drops deletes and turns moves into equal"
+    )
+
+    let clean = DiffDisplayMode.clean.apply(to: diff)
+    expect(
+        clean.changes == [.equal("Please"), .equal(" "), .equal("review"), .equal(" "), .equal("today")],
+        "clean drops deletes and converts remaining to equal"
+    )
+    expect(clean.isUnchanged, "clean result has only equal tokens")
+    expect(DiffDisplayMode.full.next == .insertsOnly && DiffDisplayMode.insertsOnly.next == .clean && DiffDisplayMode.clean.next == .full, "diff mode cycles")
+}
+
+private func candidatePreferencesDefaultsAndPerAppMemory() {
+    let defaults = CandidatePreferences.default
+    expect(defaults.defaultTone == .technical, "default tone is technical")
+    expect(defaults.diffMode == .full, "default diffMode is full")
+    expect(defaults.returnCopies == true, "default returnCopies is true")
+    expect(defaults.rememberPerApp == false, "default rememberPerApp is false")
+    expect(defaults.toneByBundleID.isEmpty, "default toneByBundleID is empty")
+
+    // Missing keys and bad values fall back; bad per-app entry dropped
+    let badJSON = Data("""
+    {
+        "defaultTone": "bogus",
+        "diffMode": "",
+        "toneByBundleID": {
+            "com.tinyspeck.slackmacgap": "casual",
+            "com.bad.app": "unknown",
+            "   ": "formal"
+        }
+    }
+    """.utf8)
+    let decoded = try? JSONDecoder().decode(CandidatePreferences.self, from: badJSON)
+    expect(decoded != nil, "bad raw values still decode")
+    expect(decoded?.defaultTone == .technical, "bad defaultTone falls back")
+    expect(decoded?.diffMode == .full, "empty diffMode falls back")
+    expect(decoded?.returnCopies == true, "missing returnCopies falls back")
+    expect(decoded?.rememberPerApp == false, "missing rememberPerApp falls back")
+    expect(decoded?.toneByBundleID == ["com.tinyspeck.slackmacgap": .casual], "only valid app entry kept")
+
+    // When rememberPerApp is false, tone(for:) ignores table and remembering is a no-op
+    var prefs = decoded!
+    expect(prefs.tone(for: "com.tinyspeck.slackmacgap") == .technical, "disabled rememberPerApp ignores table")
+    let unchanged = prefs.remembering(.formal, in: "com.apple.mail")
+    expect(unchanged.toneByBundleID == prefs.toneByBundleID, "disabled rememberPerApp does not write")
+
+    // Enable rememberPerApp
+    prefs.rememberPerApp = true
+    expect(prefs.tone(for: "com.tinyspeck.slackmacgap") == .casual, "enabled rememberPerApp reads table")
+    expect(prefs.tone(for: "com.unknown.app") == .technical, "unknown app falls back to defaultTone")
+    expect(prefs.tone(for: nil) == .technical && prefs.tone(for: "  ") == .technical, "empty bundleID falls back")
+
+    // Remembering with empty bundleID does not write
+    let afterEmpty = prefs.remembering(.formal, in: "")
+    let afterNil = prefs.remembering(.formal, in: nil)
+    expect(afterEmpty.toneByBundleID == prefs.toneByBundleID && afterNil.toneByBundleID == prefs.toneByBundleID, "empty bundleID does not write")
+
+    // Remembering valid bundleID writes and preserves existing
+    let updated = prefs.remembering(.formal, in: "com.apple.mail")
+    expect(updated.tone(for: "com.apple.mail") == .formal, "remembered formal for mail")
+    expect(updated.tone(for: "com.tinyspeck.slackmacgap") == .casual, "preserved slack entry")
+
+    // Turning off rememberPerApp does not erase table
+    var disabledAgain = updated
+    disabledAgain.rememberPerApp = false
+    expect(disabledAgain.tone(for: "com.apple.mail") == .technical, "turning off ignores table")
+    expect(disabledAgain.toneByBundleID["com.apple.mail"] == .formal, "turning off does not erase table")
+}
+
+private func capturedSelectionFieldFrameSemantics() {
+    let field = SelectionFrame(x: 10, y: 20, width: 300, height: 40)
+    let withField = CapturePresentation.make(
+        rawText: "hello",
+        route: .direct,
+        bundleIdentifier: "com.example",
+        appName: "Example",
+        frame: nil,
+        fieldFrame: field
+    )
+    expect(withField.frame == nil && withField.fieldFrame == field && !withField.isDraft, "fieldFrame preserved")
+    expect(CapturedSelection.emptyDraft.fieldFrame == nil, "emptyDraft has nil fieldFrame")
 }

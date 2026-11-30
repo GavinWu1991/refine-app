@@ -1,0 +1,331 @@
+import SwiftUI
+import RefineCore
+
+/// Compact keyboard cap badge matching the mockup's `.keycap` (5pt radius, 18pt height, monospaced).
+struct RefineKeycap: View {
+    var text: String
+    var accented: Bool = false
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        Text(text)
+            .font(RefineTheme.Font.keycap)
+            .foregroundStyle(accented ? .primary : .secondary)
+            .frame(minWidth: 18, minHeight: 18)
+            .padding(.horizontal, 5)
+            .background(
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.keycap, style: .continuous)
+                    .fill(accented
+                          ? RefineTheme.accentSoftStrong(reduceTransparency: reduceTransparency)
+                          : RefineTheme.trayFill(reduceTransparency: reduceTransparency))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.keycap, style: .continuous)
+                    .strokeBorder(
+                        accented
+                            ? RefineTheme.accentBorder(reduceTransparency: reduceTransparency)
+                            : RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                        lineWidth: 0.5
+                    )
+            )
+    }
+}
+
+/// Hint pair: `[keycap] label`, used in candidate bar footer.
+struct RefineKeyHint: View {
+    var key: String
+    var label: String?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            RefineKeycap(text: key)
+            if let label, !label.isEmpty {
+                Text(label)
+                    .font(RefineTheme.Font.hint)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// WeType-style segmented tone pill tray (`.tone-pills`) for Casual / Technical / Formal.
+struct RefineTonePillBar: View {
+    var selected: TonePreset
+    var onSelect: (TonePreset) -> Void
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(TonePreset.allCases.enumerated()), id: \.element.id) { index, tone in
+                let isSelected = selected == tone
+                Button {
+                    if reduceMotion {
+                        onSelect(tone)
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            onSelect(tone)
+                        }
+                    }
+                } label: {
+                    Text(tone.title)
+                        .font(isSelected ? RefineTheme.Font.pillActive : RefineTheme.Font.pill)
+                        .foregroundStyle(isSelected ? RefineTheme.accent : .secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                                    .fill(RefineTheme.accentSoft(reduceTransparency: reduceTransparency))
+                            }
+                        }
+                        .overlay {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                                    .strokeBorder(
+                                        RefineTheme.accentBorder(reduceTransparency: reduceTransparency),
+                                        lineWidth: 1
+                                    )
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .help("\(tone.title) (⌘\(index + 1))")
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .fill(RefineTheme.trayFill(reduceTransparency: reduceTransparency))
+        )
+    }
+}
+
+/// Small icon/text toolbar chip inside candidate bar and detail cards (`.icon-btn`).
+struct RefineIconChip: View {
+    var title: String? = nil
+    var systemImage: String? = nil
+    var isActive: Bool = false
+    var helpText: String = ""
+    var action: () -> Void
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 11, weight: .medium))
+                }
+                if let title {
+                    Text(title)
+                        .font(.system(size: 11, weight: .medium))
+                }
+            }
+            .foregroundStyle(isActive ? RefineTheme.accent : .secondary)
+            .frame(minWidth: 24, minHeight: 24)
+            .padding(.horizontal, title == nil ? 4 : 7)
+            .background(
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                    .fill(isActive
+                          ? RefineTheme.accentSoft(reduceTransparency: reduceTransparency)
+                          : .clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+    }
+}
+
+/// Primary adopt action chip matching `.adopt-chip` while preserving `.primary` text contrast per AGENTS.md §6.
+struct RefineAdoptChip: View {
+    var title: String
+    var keycap: String = "↩"
+    var action: () -> Void
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                RefineKeycap(text: keycap, accented: true)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 4)
+            .padding(.vertical, 2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(GlassMetrics.primaryActionBackground(reduceTransparency: reduceTransparency))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        RefineTheme.accentBorder(reduceTransparency: reduceTransparency),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Capsule status/tone tag matching `.pill-tag` from the mockup.
+struct RefinePillTag: View {
+    enum Style {
+        case accent
+        case neutral
+    }
+
+    var text: String
+    var style: Style = .neutral
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        Text(text)
+            .font(RefineTheme.Font.tag)
+            .foregroundStyle(style == .accent ? RefineTheme.accent : .secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(
+                Capsule()
+                    .fill(style == .accent
+                          ? RefineTheme.accentSoft(reduceTransparency: reduceTransparency)
+                          : RefineTheme.trayFill(reduceTransparency: reduceTransparency))
+            )
+    }
+}
+
+/// Luminare-style segmented pill control (`.lum-seg`) for Settings rows and History diff toggle.
+struct RefineSegmentedControl<Value: Hashable>: View {
+    struct Option: Identifiable {
+        var id: Value { value }
+        let value: Value
+        let label: String
+    }
+
+    var selection: Value
+    var options: [Option]
+    var onSelect: (Value) -> Void
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options) { option in
+                let isSelected = option.value == selection
+                Button {
+                    onSelect(option.value)
+                } label: {
+                    Text(option.label)
+                        .font(isSelected ? RefineTheme.Font.pillActive : RefineTheme.Font.pill)
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                                    .fill(RefineTheme.controlHoverFill(reduceTransparency: reduceTransparency))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                                            .strokeBorder(
+                                                RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                                                lineWidth: 0.5
+                                            )
+                                    )
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .fill(RefineTheme.trayFill(reduceTransparency: reduceTransparency))
+        )
+    }
+}
+
+/// Luminare-style Settings section group (`.lum-section-title` + `.lum-group`).
+struct RefineSettingsGroup<Content: View>: View {
+    var icon: String
+    var title: String
+    @ViewBuilder var content: Content
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(title)
+                    .font(RefineTheme.Font.sectionTitle)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.leading, 4)
+
+            VStack(alignment: .leading, spacing: 0) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.card, style: .continuous)
+                    .fill(RefineTheme.cardFill(reduceTransparency: reduceTransparency))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.card, style: .continuous)
+                    .strokeBorder(
+                        RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                        lineWidth: 0.75
+                    )
+            )
+        }
+    }
+}
+
+/// Single row inside a `RefineSettingsGroup` (`.lum-row`).
+struct RefineSettingsRow<Control: View>: View {
+    var title: String
+    var description: String? = nil
+    @ViewBuilder var control: Control
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(RefineTheme.Font.rowLabel)
+                    .foregroundStyle(.primary)
+                if let description, !description.isEmpty {
+                    Text(description)
+                        .font(RefineTheme.Font.rowDesc)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            control
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+}
+
+/// Hairline horizontal divider inside `RefineSettingsGroup` or cards.
+struct RefineHairline: View {
+    var opacity: Double = 0.08
+
+    var body: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(opacity))
+            .frame(height: 0.5)
+    }
+}

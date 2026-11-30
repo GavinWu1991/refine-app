@@ -7,6 +7,7 @@ import RefineMacSystem
 final class PanelController {
     let model: PolishPanelModel
     private let panel: FloatingPanel
+    private let toastPanel = MicroToastPanel()
     private let capture: TextCaptureService
     private let tracker = FrontAppTracker()
     private let dismissMonitor: PanelDismissMonitor
@@ -23,15 +24,45 @@ final class PanelController {
         self.panel = panel
         let monitor = PanelDismissMonitor(panel: panel)
         dismissMonitor = monitor
-        let controller = UnownedBox(panel: panel, monitor: monitor, model: model)
+        let controller = UnownedBox(panel: panel, toastPanel: toastPanel, monitor: monitor, model: model)
+        monitor.isDraftSession = {
+            model.origin == .draft
+        }
         monitor.onDismiss = {
             controller.dismiss()
         }
-        monitor.onAdopt = { index in
-            controller.adopt(index)
+        monitor.onSelectTone = { index in
+            let tones = TonePreset.allCases
+            guard tones.indices.contains(index) else { return }
+            model.selectTone(tones[index])
         }
-        model.onFinished = {
-            controller.dismiss()
+        monitor.onCycleTone = { backward in
+            model.cycleTone(backward: backward)
+        }
+        monitor.onPrimaryAction = {
+            model.performPrimaryAction()
+        }
+        monitor.onSecondaryAction = {
+            model.performSecondaryAction()
+        }
+        monitor.onDraftCommandReturn = {
+            model.handleDraftCommandReturn()
+        }
+        monitor.onCycleDiffMode = {
+            model.cycleDiffMode()
+        }
+        monitor.onToggleExpand = {
+            model.toggleExpanded()
+        }
+        model.onAdoptedDismiss = { toast, anchor in
+            controller.dismissWithToast(toast, at: anchor)
+        }
+        model.onLayoutChanged = { isExpanded in
+            let hint = model.selectedCard.text.isEmpty ? model.sourceText : model.selectedCard.text
+            panel.configureLayout(isExpanded: isExpanded, anchor: nil, compactTextHint: hint)
+        }
+        model.onCompactContentChanged = { text, hasExtra in
+            panel.updateCompactSize(for: text, hasExtraLine: hasExtra)
         }
         panel.embed(PolishPanelView(
             model: model,
@@ -45,6 +76,9 @@ final class PanelController {
 
     func recapture() async {
         guard !isCapturing else { return }
+        if panel.isVisible && model.hasNonEmptyDraft {
+            return
+        }
         isCapturing = true
         defer { isCapturing = false }
         // Cancel any in-flight streams or adoption immediately before capturing the new selection.
@@ -55,20 +89,17 @@ final class PanelController {
     }
 
     private func show(_ selection: CapturedSelection) {
+        toastPanel.hideImmediately()
+        let mouse = NSEvent.mouseLocation
         // `apply` cancels the previous session and any adoption still in flight.
-        model.apply(selection)
-        if let frame = selection.frame {
-            panel.place(near: frame)
-        } else {
-            panel.placeNearPointer()
-        }
-        if selection.isDraft {
-            panel.becomesKeyOnlyIfNeeded = false
-            panel.makeKeyAndOrderFront(nil)
-        } else {
-            panel.becomesKeyOnlyIfNeeded = true
-            panel.orderFrontRegardless()
-        }
+        model.apply(selection, pointerLocation: (Double(mouse.x), Double(mouse.y)))
+        panel.configureLayout(
+            isExpanded: model.isExpanded,
+            anchor: model.anchor,
+            compactTextHint: selection.isDraft ? nil : selection.text
+        )
+        panel.becomesKeyOnlyIfNeeded = !selection.isDraft
+        panel.presentWithMotion(orderKey: selection.isDraft)
         dismissMonitor.setEnabled(true)
     }
 }
@@ -78,27 +109,30 @@ final class PanelController {
 private final class UnownedBox {
     weak var owner: PanelController?
     private let panel: FloatingPanel
+    private let toastPanel: MicroToastPanel
     private let monitor: PanelDismissMonitor
     private let model: PolishPanelModel
 
-    init(panel: FloatingPanel, monitor: PanelDismissMonitor, model: PolishPanelModel) {
+    init(panel: FloatingPanel, toastPanel: MicroToastPanel, monitor: PanelDismissMonitor, model: PolishPanelModel) {
         self.panel = panel
+        self.toastPanel = toastPanel
         self.monitor = monitor
         self.model = model
     }
 
-    /// Esc, the close button, and a successful adoption all end here. The session is cancelled first,
-    /// so nothing is written after the panel hides.
+    /// Esc and the close button end here. The session is cancelled first; no toast is shown.
     func dismiss() {
         model.cancelAndDismiss()
         panel.orderOut(nil)
         monitor.setEnabled(false)
     }
 
-    func adopt(_ index: Int) {
-        let tones = TonePreset.allCases
-        guard tones.indices.contains(index) else { return }
-        model.adopt(tones[index])
+    /// Successful adoption ends here: hide candidate panel first, then show the 1s micro toast at the anchor.
+    func dismissWithToast(_ toast: MicroToastMessage, at anchor: CandidateAnchorKind) {
+        panel.orderOut(nil)
+        monitor.setEnabled(false)
+        model.cancelAndDismiss()
+        toastPanel.show(toast, at: anchor)
     }
 
     func recapture() {

@@ -77,7 +77,7 @@ public struct TextReplacementService: TextReplacing, Sendable {
     }
 
     /// Result of the AX section. `notAccepted` means AX did not take the write, so paste may run.
-    private enum AXSection: Sendable {
+    private enum AXSection: Sendable, Equatable {
         case replaced
         case unconfirmed
         case notAccepted
@@ -191,6 +191,13 @@ public struct TextReplacementService: TextReplacing, Sendable {
         )
         guard status == .success else { return .notAccepted }
 
+        let firstCheck = confirm(element: element, written: request.text, original: request.original)
+        if firstCheck != .unconfirmed || cancelFlag.isCancelled {
+            return firstCheck
+        }
+        // Some apps apply `kAXSelectedTextAttribute` on the next run-loop tick. Wait briefly and re-verify once.
+        Thread.sleep(forTimeInterval: 0.04)
+        guard !cancelFlag.isCancelled else { return .failed(.timedOut) }
         return confirm(element: element, written: request.text, original: request.original)
     }
 
@@ -203,22 +210,13 @@ public struct TextReplacementService: TextReplacing, Sendable {
         if IsSecureEventInputEnabled() {
             return .failed(.secureField)
         }
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.4)
-        var focused: CFTypeRef?
-        let focusedStatus = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused)
-        switch focusedStatus {
-        case .success:
-            break
-        case .cannotComplete:
-            return .failed(.timedOut)
-        case .apiDisabled:
-            return .failed(.accessibilityDenied)
-        default:
-            return .failed(.selectionChanged)
+        let element: AXUIElement
+        switch resolveFocusedElement(for: anchor.pid) {
+        case .element(let resolved):
+            element = resolved
+        case .failed(let failure):
+            return .failed(failure)
         }
-        guard let focused else { return .failed(.selectionChanged) }
-        let element = focused as! AXUIElement
         AXUIElementSetMessagingTimeout(element, 0.4)
 
         let roleResult = stringAttribute(kAXRoleAttribute, of: element)
@@ -259,27 +257,119 @@ public struct TextReplacementService: TextReplacing, Sendable {
         return .element(element)
     }
 
+    /// Resolves the focused element for `targetPID`. If the system-wide focused element is our own
+    /// floating panel (or missing without timing out), queries the target application directly.
+    private static func resolveFocusedElement(for targetPID: pid_t) -> Preflight {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.4)
+        var focused: CFTypeRef?
+        let focusedStatus = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused)
+        if focusedStatus == .cannotComplete {
+            return .failed(.timedOut)
+        }
+        if focusedStatus == .apiDisabled {
+            return .failed(.accessibilityDenied)
+        }
+        if focusedStatus == .success, let focused {
+            let candidate = focused as! AXUIElement
+            var candidatePID: pid_t = 0
+            if AXUIElementGetPid(candidate, &candidatePID) == .success, candidatePID == targetPID {
+                return .element(candidate)
+            }
+        }
+
+        let app = AXUIElementCreateApplication(targetPID)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        var appFocused: CFTypeRef?
+        let appStatus = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &appFocused)
+        switch appStatus {
+        case .success:
+            if let appFocused {
+                return .element(appFocused as! AXUIElement)
+            }
+            return .failed(.selectionChanged)
+        case .cannotComplete:
+            return .failed(.timedOut)
+        case .apiDisabled:
+            return .failed(.accessibilityDenied)
+        default:
+            return .failed(.selectionChanged)
+        }
+    }
+
     /// Reads the selection back after an accepted AX write and decides whether it landed.
     private static func confirm(element: AXUIElement, written: String, original: String) -> AXSection {
+        let normalizedWritten = normalized(written)
+        let normalizedOriginal = normalized(original)
+
         let result = stringAttribute(kAXSelectedTextAttribute, of: element)
-        guard result.status == .success, let readBack = result.value else { return .unconfirmed }
-        if normalized(readBack) == normalized(written) {
+        if result.status == .cannotComplete {
+            return .unconfirmed
+        }
+        if result.status == .success, let readBack = result.value, !readBack.isEmpty {
+            let normalizedReadBack = normalized(readBack)
+            if normalizedReadBack == normalizedWritten {
+                return .replaced
+            }
+            if normalizedReadBack == normalizedOriginal {
+                // AX accepted the call but changed nothing. Safe to paste: the selection is untouched.
+                return .notAccepted
+            }
+            return .unconfirmed
+        }
+
+        // Selection collapsed (empty string or `.noValue`). Check the text right before the caret first,
+        // which works even in rich text or WebKit views where `kAXValueAttribute` is unsupported.
+        if let preceding = textBeforeCaret(of: element, utf16Length: written.utf16.count),
+           normalized(preceding) == normalizedWritten {
             return .replaced
         }
-        if normalized(readBack) == normalized(original) {
-            // AX accepted the call but changed nothing. Safe to paste: the selection is untouched.
-            return .notAccepted
-        }
-        if readBack.isEmpty, let value = stringAttribute(kAXValueAttribute, of: element).value,
-           normalized(value).contains(normalized(written)) {
-            // Selection collapsed after the write, and the field now contains the new text.
-            return .replaced
+
+        let valueResult = stringAttribute(kAXValueAttribute, of: element)
+        if valueResult.status == .success, let value = valueResult.value {
+            let normalizedValue = normalized(value)
+            if normalizedValue.contains(normalizedWritten) {
+                return .replaced
+            }
         }
         return .unconfirmed
     }
 
+    /// Reads `utf16Length` characters immediately before the collapsed caret via `kAXStringForRangeParameterizedAttribute`.
+    private static func textBeforeCaret(of element: AXUIElement, utf16Length: Int) -> String? {
+        guard utf16Length > 0 else { return nil }
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+              let rangeRef,
+              CFGetTypeID(rangeRef) == AXValueGetTypeID()
+        else { return nil }
+        let axRange = rangeRef as! AXValue
+        guard AXValueGetType(axRange) == .cfRange else { return nil }
+        var selection = CFRange(location: 0, length: 0)
+        guard AXValueGetValue(axRange, .cfRange, &selection) else { return nil }
+        let start = selection.location - utf16Length
+        guard start >= 0 else { return nil }
+        var probe = CFRange(location: start, length: utf16Length)
+        guard let probeValue = AXValueCreate(.cfRange, &probe) else { return nil }
+        var textRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXStringForRangeParameterizedAttribute as CFString,
+            probeValue,
+            &textRef
+        ) == .success else { return nil }
+        return textRef as? String
+    }
+
     private static func normalized(_ text: String) -> String {
-        text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{201C}", with: "\"")
+            .replacingOccurrences(of: "\u{201D}", with: "\"")
     }
 
     private static func stringAttribute(_ attribute: String, of element: AXUIElement) -> (status: AXError, value: String?) {
