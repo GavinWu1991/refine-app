@@ -69,7 +69,7 @@ final class FloatingPanel: NSPanel {
                 trackResize(from: event, edges: edges)
                 return
             }
-            if !isKeyWindow {
+            if !becomesKeyOnlyIfNeeded && !isKeyWindow {
                 makeKey()
             }
         }
