@@ -4,9 +4,10 @@ import RefineCore
 
 @MainActor
 final class FloatingPanel: NSPanel {
-    static let compactDefaultSize = NSSize(width: 420, height: 112)
-    static let compactMinSize = NSSize(width: 340, height: 104)
-    static let compactMaxSize = NSSize(width: 480, height: 220)
+    static let compactDefaultSize = NSSize(width: 390, height: 74)
+    static let compactMinSize = NSSize(width: 340, height: 70)
+    /// Caps compact height at ~10 lines of 14pt text (~220pt body + chrome); also clamped to screen height.
+    static let compactMaxSize = NSSize(width: 480, height: 290)
 
     static let expandedDefaultSize = NSSize(width: 560, height: 440)
     static let expandedMinSize = NSSize(width: 480, height: 320)
@@ -16,6 +17,10 @@ final class FloatingPanel: NSPanel {
     private let fallbackView: WindowBackgroundView
     private var hostingView: NSView?
     private var isExpandedLayout = false
+    private var lastAnchor: CandidateAnchorKind?
+    private var userResizedManually = false
+    private var userMovedManually = false
+    private var isProgrammaticMove = false
 
     init() {
         let effect = NSVisualEffectView()
@@ -53,10 +58,17 @@ final class FloatingPanel: NSPanel {
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: NSWorkspace.shared
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(windowDidMoveNotification),
+            name: NSWindow.didMoveNotification,
+            object: self
+        )
     }
 
     deinit {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
     }
 
     override var canBecomeKey: Bool { true }
@@ -86,8 +98,13 @@ final class FloatingPanel: NSPanel {
         installChrome()
     }
 
-    func configureLayout(isExpanded: Bool, anchor: CandidateAnchorKind? = nil) {
+    func configureLayout(isExpanded: Bool, anchor: CandidateAnchorKind? = nil, compactTextHint: String? = nil) {
         isExpandedLayout = isExpanded
+        userResizedManually = false
+        if let anchor {
+            lastAnchor = anchor
+            userMovedManually = false
+        }
         if isExpanded {
             contentMinSize = Self.expandedMinSize
             contentMaxSize = Self.expandedMaxSize
@@ -99,13 +116,68 @@ final class FloatingPanel: NSPanel {
         } else {
             contentMinSize = Self.compactMinSize
             contentMaxSize = Self.compactMaxSize
-            setContentSize(Self.compactDefaultSize)
+            let targetSize = compactTextHint.map {
+                measuredCompactSize(for: $0, hasExtraLine: false)
+            } ?? Self.compactDefaultSize
+            setContentSize(targetSize)
         }
-        if let anchor {
-            place(anchor: anchor)
+        if !userMovedManually, let resolvedAnchor = anchor ?? lastAnchor {
+            place(anchor: resolvedAnchor)
         } else {
             clampToCurrentScreen()
         }
+    }
+
+    /// Dynamically updates compact panel width and height to fit `text`, keeping the bottom edge
+    /// anchored above the user's text (or top edge anchored below when flipped) and aligned with
+    /// the start of the text. Respects manual drags and never recreates `NSVisualEffectView`.
+    func updateCompactSize(for text: String, hasExtraLine: Bool) {
+        guard !isExpandedLayout, !userResizedManually else { return }
+        let target = measuredCompactSize(for: text, hasExtraLine: hasExtraLine)
+        guard abs(target.width - frame.width) > 2 || abs(target.height - frame.height) > 2 else {
+            return
+        }
+        if !userMovedManually, let anchor = lastAnchor {
+            setContentSize(target)
+            place(anchor: anchor)
+        } else {
+            setContentSize(target)
+            clampToCurrentScreen()
+        }
+    }
+
+    private func measuredCompactSize(for text: String, hasExtraLine: Bool) -> NSSize {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return Self.compactDefaultSize
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: GlassMetrics.candidateBodySize),
+            .paragraphStyle: paragraph,
+        ]
+        let attributed = NSAttributedString(string: trimmed, attributes: attributes)
+
+        // Compute ideal width based on natural single-line width, clamped to [340, 480].
+        let singleLineWidth = ceil(attributed.size().width) + 24 + 12
+        let targetWidth = min(Self.compactMaxSize.width, max(Self.compactMinSize.width, singleLineWidth))
+
+        // Compute wrapped height at the chosen width, capped at ~10 lines and never exceeding screen height.
+        let contentWidth = targetWidth - 24
+        let bounds = attributed.boundingRect(
+            with: NSSize(width: contentWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        let textHeight = max(21, ceil(bounds.height)) + 8
+        let chromeHeight: CGFloat = 33 + 18 + (hasExtraLine ? 20 : 0)
+        let screenVisibleHeight = (self.screen ?? NSScreen.screens.first)?.visibleFrame.height ?? Self.compactMaxSize.height
+        let effectiveMaxHeight = min(
+            Self.compactMaxSize.height,
+            max(Self.compactMinSize.height, floor(screenVisibleHeight - 48))
+        )
+        let targetHeight = min(effectiveMaxHeight, max(Self.compactMinSize.height, textHeight + chromeHeight))
+        return NSSize(width: targetWidth, height: targetHeight)
     }
 
     @discardableResult
@@ -138,7 +210,7 @@ final class FloatingPanel: NSPanel {
                 height: Double(visible.height)
             )
         )
-        setFrameOrigin(NSPoint(x: placement.x, y: placement.y))
+        setProgrammaticOrigin(NSPoint(x: placement.x, y: placement.y))
         return placement
     }
 
@@ -154,19 +226,30 @@ final class FloatingPanel: NSPanel {
             return
         }
         let targetOrigin = frame.origin
-        setFrameOrigin(NSPoint(x: targetOrigin.x, y: targetOrigin.y - 4))
+        setProgrammaticOrigin(NSPoint(x: targetOrigin.x, y: targetOrigin.y - 4))
         alphaValue = 0
         if orderKey {
             makeKeyAndOrderFront(nil)
         } else {
             orderFrontRegardless()
         }
-        NSAnimationContext.runAnimationGroup { context in
+        isProgrammaticMove = true
+        NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.16
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             self.animator().alphaValue = 1
             self.animator().setFrameOrigin(targetOrigin)
-        }
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.isProgrammaticMove = false
+            }
+        })
+    }
+
+    private func setProgrammaticOrigin(_ origin: NSPoint) {
+        isProgrammaticMove = true
+        setFrameOrigin(origin)
+        isProgrammaticMove = false
     }
 
     private func clampToCurrentScreen() {
@@ -175,7 +258,14 @@ final class FloatingPanel: NSPanel {
         var origin = frame.origin
         origin.x = min(max(origin.x, visible.minX), max(visible.minX, visible.maxX - frame.width))
         origin.y = min(max(origin.y, visible.minY), max(visible.minY, visible.maxY - frame.height))
-        setFrameOrigin(origin)
+        setProgrammaticOrigin(origin)
+    }
+
+    @objc
+    private func windowDidMoveNotification(_ notification: Notification) {
+        if !isProgrammaticMove {
+            userMovedManually = true
+        }
     }
 
     @objc
@@ -214,6 +304,7 @@ final class FloatingPanel: NSPanel {
     }
 
     private func trackResize(from event: NSEvent, edges: PanelEdges) {
+        userResizedManually = true
         let startFrame = frame
         let start = NSEvent.mouseLocation
         let minimum = contentMinSize
@@ -274,7 +365,7 @@ private struct PanelEdges: OptionSet {
 
 private final class PanelHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override var mouseDownCanMoveWindow: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { true }
 }
 
 private final class WindowBackgroundView: NSView {

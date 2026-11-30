@@ -69,6 +69,9 @@ final class PolishPanelModel {
     /// Set by `PanelController`; called when `isExpanded` toggles so the single panel resizes in place.
     var onLayoutChanged: @MainActor (Bool) -> Void = { _ in }
 
+    /// Set by `PanelController`; called when compact body text changes so the panel resizes dynamically.
+    var onCompactContentChanged: @MainActor (String, Bool) -> Void = { _, _ in }
+
     private let records: any PolishRecordRepository
     private let credentials: any ModelCredentialProviding
     private let providers: any ProviderSnapshotProviding
@@ -249,6 +252,7 @@ final class PolishPanelModel {
         else { return }
 
         if cards[targetIndex].status == .completed {
+            notifyCompactSizeIfNeeded()
             return
         }
 
@@ -274,6 +278,7 @@ final class PolishPanelModel {
         let nextAttempt = cards[targetIndex].attempt + 1
         cards[targetIndex].restart(attempt: nextAttempt)
         startStream(for: tone, sessionID: id, source: sessionSourceText, provider: chosen, credentials: ready)
+        notifyCompactSizeIfNeeded()
     }
 
     func cycleDiffMode() {
@@ -281,6 +286,7 @@ final class PolishPanelModel {
             return
         }
         diffMode = diffMode.next
+        notifyCompactSizeIfNeeded()
     }
 
     func toggleExpanded() {
@@ -523,6 +529,25 @@ final class PolishPanelModel {
                 analyze(index)
             }
         }
+        notifyCompactSizeIfNeeded()
+    }
+
+    private func notifyCompactSizeIfNeeded() {
+        guard !isExpanded else { return }
+        let card = selectedCard
+        let displayText: String
+        if card.status == .completed, let diff = card.diff {
+            let rendered = diffMode.apply(to: diff).changes.map(\.text).joined()
+            displayText = rendered.isEmpty ? card.text : rendered
+        } else if !card.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            displayText = card.text
+        } else if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            displayText = sourceText
+        } else {
+            displayText = message ?? ""
+        }
+        let hasExtra = (message != nil && !(message?.isEmpty ?? true)) || !card.missingSpans.isEmpty
+        onCompactContentChanged(displayText, hasExtra)
     }
 
     /// Computes the word diff and missing protected spans for a completed card, off the main actor.
@@ -566,6 +591,9 @@ final class PolishPanelModel {
         else { return }
         cards[index].diff = diff
         cards[index].missingSpans = missing
+        if tone == selectedTone {
+            notifyCompactSizeIfNeeded()
+        }
     }
 
     private static func client(for provider: ModelProvider) -> any PolishStreaming {

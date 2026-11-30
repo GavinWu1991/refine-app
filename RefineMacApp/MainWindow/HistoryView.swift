@@ -143,11 +143,12 @@ private struct HistoryContent: View {
                 }
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
-                    .font(.callout)
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                TextField("搜索原文或润色结果", text: $model.query)
+                TextField("搜索润色历史或知识点…", text: $model.query)
+                    .font(.system(size: 12.5))
                     .textFieldStyle(.plain)
                 if !model.query.isEmpty {
                     Button {
@@ -160,14 +161,18 @@ private struct HistoryContent: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                    .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+            )
             .overlay {
-                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
-                    .strokeBorder(GlassMetrics.strokeColor(reduceTransparency: reduceTransparency), lineWidth: GlassMetrics.strokeWidth)
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                    .strokeBorder(RefineTheme.stroke(reduceTransparency: reduceTransparency), lineWidth: 0.75)
             }
 
-            Divider()
+            RefineHairline()
 
             if case .failed(let message) = model.phase {
                 Spacer(minLength: 16)
@@ -307,49 +312,57 @@ private struct HistoryRowTile: View {
 
     var body: some View {
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(record.polishedText ?? record.sourceText)
-                    .font(.callout)
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text(record.sourceText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineSpacing(2)
+                    .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 6) {
-                    Text(HistoryPresentation.toneTitle(record.tone))
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    if let app = record.sourceAppName, !app.isEmpty {
-                        Text("· \(app)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    RefinePillTag(
+                        text: HistoryPresentation.toneTitle(record.tone),
+                        style: isSelected ? .accent : .neutral
+                    )
                     Spacer(minLength: 4)
-                    Text(HistoryPresentation.shortTimestamp(record.adoptedAt ?? record.createdAt))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        if let app = record.sourceAppName, !app.isEmpty {
+                            Text(app)
+                                .lineLimit(1)
+                            Text("·")
+                        }
+                        Text(HistoryPresentation.shortTimestamp(record.adoptedAt ?? record.createdAt))
+                            .monospacedDigit()
+                    }
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
                 }
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 10)
-            .padding(.vertical, 9)
+            .padding(.leading, 14)
+            .padding(.trailing, 11)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.row, style: .continuous)
                     .fill(rowBackground)
+            }
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: RefineTheme.Radius.row, style: .continuous)
+                        .strokeBorder(
+                            RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                            lineWidth: 0.75
+                        )
+                }
             }
             .overlay(alignment: .leading) {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(GlassMetrics.indigo)
+                        .fill(RefineTheme.accent)
                         .frame(width: 3)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 10)
+                        .padding(.leading, 4)
                 }
             }
         }
@@ -359,10 +372,10 @@ private struct HistoryRowTile: View {
 
     private var rowBackground: Color {
         if isSelected {
-            return GlassMetrics.indigo.opacity(reduceTransparency ? 0.16 : 0.09)
+            return RefineTheme.controlHoverFill(reduceTransparency: reduceTransparency)
         }
         if isHovered {
-            return Color.primary.opacity(reduceTransparency ? 0.10 : 0.05)
+            return RefineTheme.controlFill(reduceTransparency: reduceTransparency)
         }
         return .clear
     }
@@ -385,20 +398,25 @@ private struct HistoryDetail: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
-                GlassSectionHeader(
-                    HistoryPresentation.toneTitle(record.tone),
-                    subtitle: headerSubtitle,
-                    prominent: true
-                ) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("润色详情与表达复盘")
+                            .font(RefineTheme.Font.detailTitle)
+                            .foregroundStyle(.primary)
+                        Text(headerSubtitle)
+                            .font(RefineTheme.Font.detailSubtitle)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
                     HStack(spacing: 8) {
                         let badge = HistoryPresentation.extractionBadge(record.extractionState)
-                        GlassStatusBadge(text: badge.label, tone: badge.tone, isBusy: badge.isBusy)
-                        Button("隐藏这条记录") {
-                            onHideRecord()
+                        if record.extractionState == ExtractionState.succeeded && !points.isEmpty {
+                            RefinePillTag(text: "✓ 已提炼 \(points.count) 个知识点", style: .accent)
+                        } else {
+                            GlassStatusBadge(text: badge.label, tone: badge.tone, isBusy: badge.isBusy)
                         }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
+                        RefineIconChip(title: "隐藏", helpText: "隐藏这条记录", action: onHideRecord)
                     }
                 }
 
@@ -406,10 +424,11 @@ private struct HistoryDetail: View {
                 polishedSection
                 // 2. Source text and compact metadata below
                 sourceAndMetadataSection
-                // 3. Knowledge points as light capsules
+                // 3. Knowledge points as light chips
                 extractionSection
             }
-            .padding(GlassMetrics.pagePadding)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollContentBackground(.hidden)
@@ -486,32 +505,27 @@ private struct HistoryDetail: View {
 
     private var polishedSection: some View {
         GlassCard {
-            VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("采纳结果")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                    Text("采纳结果 · 词级 Diff")
+                        .font(RefineTheme.Font.sectionTitle)
+                        .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-                    Picker("对比方式", selection: $viewState.detailDiffMode) {
-                        ForEach(DiffDisplayMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 210)
-                    .controlSize(.small)
-
-                    Button(copiedTag == "polished" ? "已复制" : "复制") {
+                    RefineSegmentedControl(
+                        selection: viewState.detailDiffMode,
+                        options: DiffDisplayMode.allCases.map { .init(value: $0, label: $0.title) },
+                        onSelect: { viewState.detailDiffMode = $0 }
+                    )
+                    RefineIconChip(
+                        title: copiedTag == "polished" ? "已复制" : "复制结果",
+                        isActive: copiedTag == "polished",
+                        helpText: "复制采纳后的纯文本"
+                    ) {
                         onCopy(record.polishedText ?? "", "polished")
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
                     .disabled((record.polishedText ?? "").isEmpty)
                 }
-                Rectangle()
-                    .fill(GlassMetrics.separatorColor)
-                    .frame(height: 0.5)
+                RefineHairline()
                 DiffReadout(
                     diff: WordDiffEngine.diff(
                         original: record.sourceText,
@@ -520,44 +534,45 @@ private struct HistoryDetail: View {
                     fallback: record.polishedText ?? "",
                     mode: viewState.detailDiffMode
                 )
-                .font(.system(size: GlassMetrics.candidateBodySize))
+                .font(RefineTheme.Font.candidateBody)
+                .lineSpacing(4)
             }
         }
     }
 
     private var sourceAndMetadataSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("原文")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button(copiedTag == "source" ? "已复制" : "复制原文") {
-                    onCopy(record.sourceText, "source")
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("原文草稿")
+                        .font(RefineTheme.Font.sectionTitle)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    RefineIconChip(
+                        title: copiedTag == "source" ? "已复制" : "复制原文",
+                        isActive: copiedTag == "source",
+                        helpText: "复制原文"
+                    ) {
+                        onCopy(record.sourceText, "source")
+                    }
                 }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
 
-            Text(record.sourceText)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
-                        .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
-                )
+                Text(record.sourceText)
+                    .font(RefineTheme.Font.expandedToneText)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 16) {
-                MetadataItem(title: "语气", value: HistoryPresentation.toneTitle(record.tone))
-                MetadataItem(title: "模型", value: HistoryPresentation.modelSummary(provider: record.provider, model: record.model))
-                MetadataItem(title: "来源应用", value: record.sourceAppName ?? "草稿输入")
-                Spacer(minLength: 0)
+                RefineHairline()
+
+                HStack(spacing: 18) {
+                    MetadataItem(title: "语气", value: HistoryPresentation.toneTitle(record.tone))
+                    MetadataItem(title: "模型", value: HistoryPresentation.modelSummary(provider: record.provider, model: record.model))
+                    MetadataItem(title: "来源应用", value: record.sourceAppName ?? "草稿输入")
+                    Spacer(minLength: 0)
+                }
             }
-            .padding(.top, 2)
         }
     }
 }
@@ -570,45 +585,31 @@ private struct KnowledgePointRowView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(HistoryPresentation.knowledgeKindTitle(point.kind))
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule()
-                            .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
-                    )
+                RefinePillTag(text: HistoryPresentation.knowledgeKindTitle(point.kind), style: .neutral)
                 Text(point.title)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(RefineTheme.accent)
                 Spacer(minLength: 4)
                 if let confidence = point.confidence {
                     Text(HistoryPresentation.confidenceText(confidence))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Button("在档案中查看", action: onViewInArchive)
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("隐藏", action: onHidePoint)
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                RefineIconChip(title: "在档案中查看", helpText: "跳转到档案簇", action: onViewInArchive)
+                RefineIconChip(title: "隐藏", helpText: "隐藏这条知识点", action: onHidePoint)
             }
 
             Text(point.preferredText)
-                .font(.callout)
+                .font(RefineTheme.Font.expandedToneText)
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if let span = point.sourceSpan?.trimmingCharacters(in: .whitespacesAndNewlines), !span.isEmpty {
                 Text("原文片段：\(span)")
-                    .font(.caption)
+                    .font(RefineTheme.Font.hint)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -616,17 +617,24 @@ private struct KnowledgePointRowView: View {
 
             if let rationale = point.rationale?.trimmingCharacters(in: .whitespacesAndNewlines), !rationale.isEmpty {
                 Text(rationale)
-                    .font(.caption)
+                    .font(RefineTheme.Font.hint)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
-                .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .strokeBorder(
+                    RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                    lineWidth: 0.75
+                )
         )
     }
 }

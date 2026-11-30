@@ -186,13 +186,22 @@ final class MicroToastPanel: NSPanel {
 private struct MicroToastContentView: View {
     var state: MicroToastState
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
         Text(state.text)
-            .font(.callout.weight(.medium))
+            .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(.primary)
             .fixedSize()
             .padding(.horizontal, 14)
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                        lineWidth: 1
+                    )
+            )
     }
 }
 

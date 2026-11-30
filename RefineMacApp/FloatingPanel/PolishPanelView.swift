@@ -10,7 +10,6 @@ struct PolishPanelView: View {
     var onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -21,6 +20,14 @@ struct PolishPanelView: View {
             }
         }
         .background(.clear)
+        .overlay(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.hud, style: .continuous)
+                .strokeBorder(
+                    RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                    lineWidth: 1
+                )
+                .allowsHitTesting(false)
+        )
         .onAppear {
             model.refreshAccessibility()
         }
@@ -33,116 +40,133 @@ struct PolishPanelView: View {
         }
     }
 
-    // MARK: - Compact Candidate View
+    // MARK: - Compact Candidate Bar (Single-Row Chrome + Body)
 
     private var compactView: some View {
         VStack(alignment: .leading, spacing: 0) {
-            compactTopBar
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+            compactSingleRowBar
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
 
-            hairlineDivider
+            RefineHairline(opacity: GlassMetrics.separatorOpacity)
 
             compactBody
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.vertical, 9)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            hairlineDivider
-
-            compactFooter
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private var compactTopBar: some View {
+    private var compactSingleRowBar: some View {
         HStack(spacing: 4) {
-            toneCapsules
-
-            Spacer(minLength: 6)
-
-            diffModeButton
-            expandToggleButton
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
+            RefineTonePillBar(selected: model.selectedTone) { tone in
+                model.selectTone(tone)
             }
-            .buttonStyle(.plain)
-            .help("关闭 (Esc)")
-        }
-    }
 
-    private var toneCapsules: some View {
-        HStack(spacing: 4) {
-            ForEach(Array(TonePreset.allCases.enumerated()), id: \.element.id) { index, tone in
-                let isSelected = model.selectedTone == tone
-                Button {
-                    if reduceMotion {
-                        model.selectTone(tone)
-                    } else {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            model.selectTone(tone)
-                        }
+            Spacer(minLength: 4)
+
+            HStack(spacing: 3) {
+                if !model.accessibilityTrusted {
+                    RefineIconChip(
+                        systemImage: "hand.raised",
+                        helpText: "需要辅助功能权限以支持原位替换"
+                    ) {
+                        AccessibilityPermission.request()
                     }
-                } label: {
-                    Text(tone.title)
-                        .font(.caption.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? .primary : .secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(GlassMetrics.indigo.opacity(reduceTransparency ? 0.24 : 0.16))
-                            }
-                        }
-                        .overlay {
-                            if isSelected {
-                                Capsule()
-                                    .strokeBorder(GlassMetrics.indigo.opacity(0.45), lineWidth: 0.5)
-                            }
-                        }
                 }
-                .buttonStyle(.plain)
-                .help("\(tone.title) (⌘\(index + 1))")
+
+                RefineIconChip(
+                    title: compactDiffLabel,
+                    isActive: model.diffMode != .clean,
+                    helpText: "切换对比模式：\(model.diffMode.title) (⌘D)"
+                ) {
+                    model.cycleDiffMode()
+                }
+
+                RefineIconChip(
+                    systemImage: "arrow.up.left.and.arrow.down.right",
+                    helpText: "展开原文与三档对比 (⌘E)"
+                ) {
+                    model.toggleExpanded()
+                }
+
+                if model.phase == .running {
+                    RefineAdoptChip(title: model.primaryActionTitle, keycap: "↩") {
+                        model.performPrimaryAction()
+                    }
+                    .help("↩ \(model.primaryActionTitle) · ⇧↩ \(model.secondaryActionTitle) · Tab 切风格")
+                }
+
+                RefineIconChip(
+                    systemImage: "xmark",
+                    helpText: "取消并关闭 (Esc)",
+                    action: onClose
+                )
             }
         }
     }
 
-    private var diffModeButton: some View {
-        Button {
-            model.cycleDiffMode()
-        } label: {
-            Text(model.diffMode.title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(
-                    Capsule()
-                        .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
-                )
+    private var compactDiffLabel: String {
+        switch model.diffMode {
+        case .full: "完整"
+        case .insertsOnly: "新增"
+        case .clean: "纯净"
         }
-        .buttonStyle(.plain)
-        .help("切换对比方式 (⌘D)")
     }
 
-    private var expandToggleButton: some View {
-        Button {
-            model.toggleExpanded()
-        } label: {
-            Image(systemName: model.isExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(width: 20, height: 20)
+    private var topChromeBar: some View {
+        HStack(spacing: 6) {
+            RefineTonePillBar(selected: model.selectedTone) { tone in
+                model.selectTone(tone)
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 3) {
+                RefineIconChip(
+                    title: shortDiffLabel,
+                    isActive: model.diffMode != .clean,
+                    helpText: "切换 Diff 显示模式 (⌘D)"
+                ) {
+                    model.cycleDiffMode()
+                }
+
+                RefineIconChip(
+                    systemImage: model.isExpanded
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right",
+                    isActive: model.isExpanded,
+                    helpText: model.isExpanded ? "收起候选框 (⌘E)" : "展开原文与三档对比 (⌘E)"
+                ) {
+                    model.toggleExpanded()
+                }
+
+                if model.isExpanded {
+                    RefineIconChip(
+                        systemImage: "slider.horizontal.3",
+                        helpText: "打开设置"
+                    ) {
+                        onNeedsKeyWindow()
+                        onOpenSettings()
+                    }
+                }
+
+                RefineIconChip(
+                    systemImage: "xmark",
+                    helpText: "取消并关闭 (Esc)",
+                    action: onClose
+                )
+            }
         }
-        .buttonStyle(.plain)
-        .help(model.isExpanded ? "收起 (⌘E)" : "展开原文与三档 (⌘E)")
+    }
+
+    private var shortDiffLabel: String {
+        switch model.diffMode {
+        case .full: "Diff: 完整"
+        case .insertsOnly: "Diff: 新增"
+        case .clean: "纯净"
+        }
     }
 
     @ViewBuilder
@@ -151,7 +175,7 @@ struct PolishPanelView: View {
         case .noProvider:
             HStack(spacing: 8) {
                 Text("还没有可用的大模型配置。")
-                    .font(.system(size: GlassMetrics.candidateBodySize))
+                    .font(RefineTheme.Font.candidateBody)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Button("打开设置") {
@@ -163,11 +187,12 @@ struct PolishPanelView: View {
             }
         case .partialPreview:
             Text(model.message ?? "选区过长，请缩短后再试。")
-                .font(.system(size: GlassMetrics.candidateBodySize))
+                .font(RefineTheme.Font.candidateBody)
                 .foregroundStyle(.secondary)
+                .lineSpacing(4)
         case .idle:
             Text("准备中…")
-                .font(.system(size: GlassMetrics.candidateBodySize))
+                .font(RefineTheme.Font.candidateBody)
                 .foregroundStyle(.secondary)
         case .running:
             ScrollView {
@@ -175,12 +200,12 @@ struct PolishPanelView: View {
                     candidateBodyText(for: model.selectedCard)
                     if let message = model.message, !message.isEmpty {
                         Text(message)
-                            .font(.caption)
+                            .font(RefineTheme.Font.hint)
                             .foregroundStyle(.secondary)
                     }
                     if !model.selectedCard.missingSpans.isEmpty {
                         Text("未原样保留：" + model.selectedCard.missingSpans.map(\.text).joined(separator: "、"))
-                            .font(.caption)
+                            .font(RefineTheme.Font.hint)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -191,85 +216,15 @@ struct PolishPanelView: View {
         }
     }
 
-    private var compactFooter: some View {
-        HStack(spacing: 8) {
-            if !model.accessibilityTrusted {
-                Button("辅助功能") {
-                    AccessibilityPermission.request()
-                }
-                .buttonStyle(.plain)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
-
-            keyHint("Tab", label: "换档")
-            keyHint("⇧↩", label: model.secondaryActionTitle)
-            keyHint("Esc", label: "取消")
-
-            Spacer(minLength: 6)
-
-            if model.phase == .running {
-                primaryActionButton
-            }
-        }
-    }
-
-    private var primaryActionButton: some View {
-        Button {
-            model.performPrimaryAction()
-        } label: {
-            HStack(spacing: 4) {
-                Text(model.primaryActionTitle)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                Text("↩")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: GlassMetrics.keycapRadius, style: .continuous)
-                    .fill(GlassMetrics.primaryActionBackground(reduceTransparency: reduceTransparency))
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Expanded / Draft View
+    // MARK: - Expanded / Draft View (Mockup Scene 1 Expanded)
 
     private var expandedView: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                toneCapsules
-                Spacer(minLength: 6)
-                diffModeButton
-                expandToggleButton
-                Button {
-                    onNeedsKeyWindow()
-                    onOpenSettings()
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.plain)
-                .help("打开设置")
+            topChromeBar
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
 
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.plain)
-                .help("关闭 (Esc)")
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-
-            hairlineDivider
+            RefineHairline(opacity: GlassMetrics.separatorOpacity)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -277,14 +232,14 @@ struct PolishPanelView: View {
 
                     if let message = model.message, !message.isEmpty {
                         Text(message)
-                            .font(.caption)
+                            .font(RefineTheme.Font.hint)
                             .foregroundStyle(.secondary)
                     }
 
                     if model.phase == .noProvider {
                         HStack {
                             Text("还没有可用的大模型配置。")
-                                .font(.caption)
+                                .font(RefineTheme.Font.rowDesc)
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("打开设置") {
@@ -297,55 +252,42 @@ struct PolishPanelView: View {
                     } else if model.phase == .running {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
-                                expandedToneRow(card: card, shortcutNumber: index + 1)
+                                expandedToneCard(card: card, shortcutNumber: index + 1)
                             }
                         }
                     }
                 }
-                .padding(14)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
             }
             .scrollContentBackground(.hidden)
 
-            hairlineDivider
+            RefineHairline(opacity: GlassMetrics.separatorOpacity)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if model.origin == .selection {
-                    keyHint("⌘E", label: "收起")
-                    keyHint("⇧↩", label: model.secondaryActionTitle)
+                    RefineKeyHint(key: "⌘E", label: "收起")
+                    RefineKeyHint(key: "⇧↩", label: model.secondaryActionTitle)
                 } else {
-                    keyHint("⌘D", label: model.diffMode.title)
+                    RefineKeyHint(key: "⌘D", label: model.diffMode.title)
                 }
-                keyHint("Esc", label: "关闭")
+                RefineKeyHint(key: "Esc")
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
                 if model.origin == .draft && !model.isPartialPreview {
                     let canCopyNow = model.phase == .running && model.selectedCard.isAdoptable
-                    Button {
+                    RefineAdoptChip(title: canCopyNow ? "复制" : "润色", keycap: "⌘↩") {
                         onNeedsKeyWindow()
                         model.handleDraftCommandReturn()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(canCopyNow ? "复制" : "润色")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text("⌘↩")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 3.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: GlassMetrics.keycapRadius, style: .continuous)
-                                .fill(GlassMetrics.primaryActionBackground(reduceTransparency: reduceTransparency))
-                        )
                     }
-                    .buttonStyle(.plain)
                 } else if model.phase == .running {
-                    primaryActionButton
+                    RefineAdoptChip(title: model.primaryActionTitle, keycap: "↩") {
+                        model.performPrimaryAction()
+                    }
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -353,10 +295,10 @@ struct PolishPanelView: View {
 
     @ViewBuilder
     private var expandedSourceSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(model.origin == .draft ? "草稿" : "原文")
-                    .font(.caption.weight(.medium))
+                Text(model.origin == .draft ? "草稿输入" : "原文")
+                    .font(RefineTheme.Font.sectionTitle)
                     .foregroundStyle(.secondary)
                 Spacer()
                 Text("\(model.sourceText.count) 字符")
@@ -366,19 +308,26 @@ struct PolishPanelView: View {
 
             if model.origin == .draft {
                 TextEditor(text: $model.sourceText)
-                    .font(.system(size: GlassMetrics.candidateBodySize))
+                    .font(RefineTheme.Font.candidateBody)
                     .foregroundStyle(.primary)
                     .scrollContentBackground(.hidden)
-                    .frame(minHeight: 64, maxHeight: 110)
+                    .frame(minHeight: 68, maxHeight: 112)
                     .padding(8)
                     .background(
-                        RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
-                            .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
+                        RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                            .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                            .strokeBorder(
+                                RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                                lineWidth: 0.75
+                            )
                     )
                     .overlay(alignment: .topLeading) {
                         if model.sourceText.isEmpty {
                             Text("输入要润色的英文…")
-                                .font(.system(size: GlassMetrics.candidateBodySize))
+                                .font(RefineTheme.Font.candidateBody)
                                 .foregroundStyle(.secondary)
                                 .padding(.top, 12)
                                 .padding(.leading, 13)
@@ -387,108 +336,113 @@ struct PolishPanelView: View {
                     }
             } else {
                 Text(model.sourceText)
-                    .font(.callout)
+                    .font(RefineTheme.Font.expandedToneText)
                     .foregroundStyle(.secondary)
+                    .lineSpacing(3)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
                     .background(
-                        RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
-                            .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
+                        RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                            .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
                     )
             }
         }
     }
 
-    private func expandedToneRow(card: ToneCard, shortcutNumber: Int) -> some View {
+    private func expandedToneCard(card: ToneCard, shortcutNumber: Int) -> some View {
         let isSelected = model.selectedTone == card.tone
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text(card.tone.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text("⌘\(shortcutNumber)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isSelected ? RefineTheme.accent : .secondary)
+                RefineKeycap(text: "⌘\(shortcutNumber)")
                 Spacer()
                 if card.truncated {
-                    Text("已截断")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    RefinePillTag(text: "已截断", style: .neutral)
                 }
             }
-            candidateBodyText(for: card)
+
+            candidateBodyText(for: card, font: RefineTheme.Font.expandedToneText)
+
             if !card.missingSpans.isEmpty {
                 Text("未原样保留：" + card.missingSpans.map(\.text).joined(separator: "、"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(isSelected
-                      ? GlassMetrics.indigo.opacity(reduceTransparency ? 0.14 : 0.08)
-                      : GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
+                      ? RefineTheme.accentSoft(reduceTransparency: reduceTransparency)
+                      : RefineTheme.controlFill(reduceTransparency: reduceTransparency))
         )
-        .overlay(alignment: .leading) {
-            if isSelected {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(GlassMetrics.indigo)
-                    .frame(width: 3)
-                    .padding(.vertical, 6)
-            }
-        }
-        .contentShape(Rectangle())
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    isSelected
+                        ? RefineTheme.accentBorder(reduceTransparency: reduceTransparency)
+                        : RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                    lineWidth: 1
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onTapGesture {
             model.selectTone(card.tone)
         }
     }
 
-    // MARK: - Shared Helpers
+    // MARK: - Shared Candidate Text
 
     @ViewBuilder
-    private func candidateBodyText(for card: ToneCard) -> some View {
+    private func candidateBodyText(for card: ToneCard, font: SwiftUI.Font = RefineTheme.Font.candidateBody) -> some View {
         switch card.status {
         case .completed:
             if let diff = card.diff {
                 DiffReadout(diff: diff, fallback: card.text, mode: model.diffMode)
-                    .font(.system(size: GlassMetrics.candidateBodySize))
+                    .font(font)
+                    .lineSpacing(4)
             } else {
                 Text(card.text)
-                    .font(.system(size: GlassMetrics.candidateBodySize))
+                    .font(font)
                     .foregroundStyle(.primary)
+                    .lineSpacing(4)
                     .textSelection(.enabled)
             }
         case .streaming:
             HStack(alignment: .bottom, spacing: 2) {
                 Text(card.text.isEmpty ? " " : card.text)
-                    .font(.system(size: GlassMetrics.candidateBodySize))
+                    .font(font)
                     .foregroundStyle(.primary)
-                Rectangle()
-                    .fill(GlassMetrics.indigo)
-                    .frame(width: 1.5, height: 15)
+                    .lineSpacing(4)
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(RefineTheme.accent)
+                    .frame(width: 2, height: 15)
             }
         case .queued:
             if model.isStreamActive(for: card.tone) {
                 HStack(spacing: 6) {
                     Text("生成中")
-                        .font(.system(size: GlassMetrics.candidateBodySize))
+                        .font(font)
                         .foregroundStyle(.secondary)
-                    Rectangle()
-                        .fill(GlassMetrics.indigo)
-                        .frame(width: 1.5, height: 14)
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(RefineTheme.accent)
+                        .frame(width: 2, height: 14)
                 }
             } else {
                 Text("未生成")
-                    .font(.caption)
+                    .font(RefineTheme.Font.hint)
                     .foregroundStyle(.secondary)
             }
         case .failed(let failure):
             HStack(spacing: 8) {
                 Text(failureMessage(failure))
-                    .font(.caption)
+                    .font(RefineTheme.Font.hint)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Button("重试") {
@@ -500,7 +454,7 @@ struct PolishPanelView: View {
         case .empty:
             HStack(spacing: 8) {
                 Text("没有得到结果。")
-                    .font(.caption)
+                    .font(RefineTheme.Font.hint)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Button("重试") {
@@ -511,30 +465,7 @@ struct PolishPanelView: View {
             }
         case .cancelled:
             Text("已取消")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var hairlineDivider: some View {
-        Rectangle()
-            .fill(GlassMetrics.separatorColor)
-            .frame(height: 0.5)
-    }
-
-    private func keyHint(_ key: String, label: String) -> some View {
-        HStack(spacing: 4) {
-            Text(key)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1.5)
-                .background(
-                    RoundedRectangle(cornerRadius: GlassMetrics.keycapRadius, style: .continuous)
-                        .fill(GlassMetrics.subtleWashColor(reduceTransparency: reduceTransparency))
-                )
-            Text(label)
-                .font(.caption2)
+                .font(RefineTheme.Font.hint)
                 .foregroundStyle(.secondary)
         }
     }

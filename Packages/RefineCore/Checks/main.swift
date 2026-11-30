@@ -1248,17 +1248,7 @@ private func candidateAnchorPlacementRules() {
     )
     expect(!fieldPlaced.flippedBelow && fieldPlaced.x == 100 && fieldPlaced.y == 409, "field places 9pt above")
 
-    // Pointer branch uses 8pt below pointer and clamps
-    let pointerPlaced = CandidateAnchor.place(
-        anchor: .pointer(x: 1350, y: 50),
-        panelWidth: 400,
-        panelHeight: 112,
-        primaryScreenHeight: primaryHeight,
-        visibleFrame: visible
-    )
-    expect(!pointerPlaced.flippedBelow, "pointer branch is not flippedBelow")
-    expect(pointerPlaced.x == 1040 && pointerPlaced.y == 0, "pointer clamps inside visibleFrame")
-
+    // Pointer branch places 8pt above cursor when room allows, flipping below near top edge and clamping
     let pointerMid = CandidateAnchor.place(
         anchor: .pointer(x: 500, y: 500),
         panelWidth: 400,
@@ -1266,7 +1256,16 @@ private func candidateAnchorPlacementRules() {
         primaryScreenHeight: primaryHeight,
         visibleFrame: visible
     )
-    expect(pointerMid.x == 500 && pointerMid.y == 380, "pointer places 8pt below cursor")
+    expect(!pointerMid.flippedBelow && pointerMid.x == 500 && pointerMid.y == 508, "pointer places 8pt above cursor")
+
+    let pointerTop = CandidateAnchor.place(
+        anchor: .pointer(x: 1350, y: 840),
+        panelWidth: 400,
+        panelHeight: 112,
+        primaryScreenHeight: primaryHeight,
+        visibleFrame: visible
+    )
+    expect(pointerTop.flippedBelow && pointerTop.x == 1040 && pointerTop.y == 720, "pointer flips below near top edge and clamps")
 
     // Resolution priority: selection > field > pointer
     expect(

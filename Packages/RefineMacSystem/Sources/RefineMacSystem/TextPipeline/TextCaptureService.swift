@@ -162,23 +162,31 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         var pid: pid_t = 0
         let pidStatus = AXUIElementGetPid(element, &pid)
         let resolvedPID: pid_t? = pidStatus == .success ? pid : (targetPID ?? frontmostPID)
+        var activeElement = element
         if let resolvedPID {
             let application = AXUIElementCreateApplication(resolvedPID)
             AXUIElementSetMessagingTimeout(application, 0.4)
-            wakeIfNeeded(application, pid: resolvedPID, wake: wake)
+            if wakeIfNeeded(application, pid: resolvedPID, wake: wake) {
+                var wokenFocused: CFTypeRef?
+                if AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &wokenFocused) == .success,
+                   let wokenFocused {
+                    activeElement = wokenFocused as! AXUIElement
+                    AXUIElementSetMessagingTimeout(activeElement, 0.4)
+                }
+            }
         }
-        if role(of: element) == "AXSecureTextField" || subrole(of: element) == "AXSecureTextField" {
+        if role(of: activeElement) == "AXSecureTextField" || subrole(of: activeElement) == "AXSecureTextField" {
             return AXOutcome(kind: .secure, text: "", frame: nil, pid: resolvedPID, anchorID: nil)
         }
         var selected: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected)
+        let status = AXUIElementCopyAttributeValue(activeElement, kAXSelectedTextAttribute as CFString, &selected)
         let text = status == .success ? (selected as? String ?? "") : ""
         let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // The anchor lets replacement check later that this is still the same element and selection.
         let anchorID = resolvedPID.map {
-            CaptureAnchorStore.shared.register(pid: $0, element: element, selectedText: blank ? "" : text)
+            CaptureAnchorStore.shared.register(pid: $0, element: activeElement, selectedText: blank ? "" : text)
         }
-        let frames = boundsAndFieldFrame(of: element)
+        let frames = boundsAndFieldFrame(of: activeElement)
         if blank {
             return AXOutcome(
                 kind: .empty,
@@ -199,11 +207,12 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         )
     }
 
-    private static func wakeIfNeeded(_ application: AXUIElement, pid: pid_t, wake: WakeMemory) {
-        guard !wake.contains(pid) else { return }
+    @discardableResult
+    private static func wakeIfNeeded(_ application: AXUIElement, pid: pid_t, wake: WakeMemory) -> Bool {
+        guard !wake.contains(pid) else { return false }
         let status = AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         wake.insert(pid)
-        guard status != .attributeUnsupported else { return }
+        guard status != .attributeUnsupported else { return false }
         let children = axChildren(application)
         for child in children {
             AXUIElementSetMessagingTimeout(child, 0.4)
@@ -215,9 +224,10 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         }
         let deadline = Date().addingTimeInterval(0.2)
         while Date() < deadline {
-            if !axChildren(application).isEmpty { return }
+            if !axChildren(application).isEmpty { return true }
             Thread.sleep(forTimeInterval: 0.02)
         }
+        return true
     }
 
     private static func axChildren(_ element: AXUIElement) -> [AXUIElement] {
@@ -275,7 +285,8 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             if boundsStatus == .cannotComplete {
                 return (nil, nil)
             }
-            if boundsStatus == .success, let value, let rect = cgRect(from: value) {
+            if boundsStatus == .success, let value, let rect = cgRect(from: value),
+               isUsableSelectionRect(rect) {
                 return (
                     SelectionFrame(
                         x: rect.origin.x,
@@ -287,17 +298,76 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
                 )
             }
         }
+
+        // WebKit / Chromium / Electron apps often expose selection bounds via TextMarkerRange instead of NSRange.
+        var markerRange: CFTypeRef?
+        let markerStatus = AXUIElementCopyAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, &markerRange)
+        if markerStatus == .cannotComplete {
+            return (nil, nil)
+        }
+        if markerStatus == .success, let markerRange {
+            var markerBounds: CFTypeRef?
+            let markerBoundsStatus = AXUIElementCopyParameterizedAttributeValue(
+                element,
+                "AXBoundsForTextMarkerRange" as CFString,
+                markerRange,
+                &markerBounds
+            )
+            if markerBoundsStatus == .cannotComplete {
+                return (nil, nil)
+            }
+            if markerBoundsStatus == .success, let markerBounds, let rect = cgRect(from: markerBounds),
+               isUsableSelectionRect(rect) {
+                return (
+                    SelectionFrame(
+                        x: rect.origin.x,
+                        y: rect.origin.y,
+                        width: rect.size.width,
+                        height: rect.size.height
+                    ),
+                    nil
+                )
+            }
+        }
+
         return (nil, elementFrame(of: element))
     }
 
+    /// Rejects all-zero placeholder rects `(0, 0, 0, 0)` that Electron/WebKit often return
+    /// when `AXBoundsForRange` is unsupported, while still allowing valid zero-height caret rects.
+    private static func isUsableSelectionRect(_ rect: CGRect) -> Bool {
+        !(rect.origin.x == 0 && rect.origin.y == 0 && rect.size.width == 0 && rect.size.height == 0)
+    }
+
+    /// Rejects full-window / document-sized containers (e.g. an entire `AXWebArea` or `AXWindow`)
+    /// so we don't anchor above the top of the whole window and flip to the bottom of the screen.
+    private static func isUsableFieldRect(_ rect: CGRect) -> Bool {
+        isUsableSelectionRect(rect) && (rect.width > 0 || rect.height > 0) && rect.height <= 320
+    }
+
     private static func elementFrame(of element: AXUIElement) -> SelectionFrame? {
+        if let direct = directElementFrame(of: element) {
+            return direct
+        }
+        // If an inner text node has no frame, check its immediate parent once (with 0.4s timeout).
+        var parentRef: CFTypeRef?
+        let parentStatus = AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parentRef)
+        guard parentStatus == .success, let parentRef,
+              CFGetTypeID(parentRef) == AXUIElementGetTypeID()
+        else { return nil }
+        let parent = parentRef as! AXUIElement
+        AXUIElementSetMessagingTimeout(parent, 0.4)
+        return directElementFrame(of: parent)
+    }
+
+    private static func directElementFrame(of element: AXUIElement) -> SelectionFrame? {
         var frameValue: CFTypeRef?
         let frameStatus = AXUIElementCopyAttributeValue(element, "AXFrame" as CFString, &frameValue)
         if frameStatus == .cannotComplete {
             return nil
         }
         if frameStatus == .success, let frameValue, let rect = cgRect(from: frameValue),
-           rect.width > 0 || rect.height > 0 {
+           isUsableFieldRect(rect) {
             return SelectionFrame(
                 x: rect.origin.x,
                 y: rect.origin.y,
@@ -319,7 +389,9 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         let axSize = sizeValue as! AXValue
         guard AXValueGetType(axSize) == .cgSize else { return nil }
         var size = CGSize.zero
-        guard AXValueGetValue(axSize, .cgSize, &size), size.width > 0 || size.height > 0 else { return nil }
+        guard AXValueGetValue(axSize, .cgSize, &size) else { return nil }
+        let rect = CGRect(origin: point, size: size)
+        guard isUsableFieldRect(rect) else { return nil }
         return SelectionFrame(x: point.x, y: point.y, width: size.width, height: size.height)
     }
 

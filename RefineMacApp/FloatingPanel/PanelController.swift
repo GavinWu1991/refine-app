@@ -58,7 +58,11 @@ final class PanelController {
             controller.dismissWithToast(toast, at: anchor)
         }
         model.onLayoutChanged = { isExpanded in
-            panel.configureLayout(isExpanded: isExpanded, anchor: model.anchor)
+            let hint = model.selectedCard.text.isEmpty ? model.sourceText : model.selectedCard.text
+            panel.configureLayout(isExpanded: isExpanded, anchor: nil, compactTextHint: hint)
+        }
+        model.onCompactContentChanged = { text, hasExtra in
+            panel.updateCompactSize(for: text, hasExtraLine: hasExtra)
         }
         panel.embed(PolishPanelView(
             model: model,
@@ -89,7 +93,11 @@ final class PanelController {
         let mouse = NSEvent.mouseLocation
         // `apply` cancels the previous session and any adoption still in flight.
         model.apply(selection, pointerLocation: (Double(mouse.x), Double(mouse.y)))
-        panel.configureLayout(isExpanded: model.isExpanded, anchor: model.anchor)
+        panel.configureLayout(
+            isExpanded: model.isExpanded,
+            anchor: model.anchor,
+            compactTextHint: selection.isDraft ? nil : selection.text
+        )
         panel.becomesKeyOnlyIfNeeded = !selection.isDraft
         panel.presentWithMotion(orderKey: selection.isDraft)
         dismissMonitor.setEnabled(true)

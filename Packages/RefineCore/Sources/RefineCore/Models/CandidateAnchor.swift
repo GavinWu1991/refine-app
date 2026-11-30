@@ -98,8 +98,14 @@ public enum CandidateAnchor {
             }
         case .pointer(let x, let y):
             rawX = x
-            rawY = y - panelHeight - pointerSpacing
-            flippedBelow = false
+            let aboveY = y + pointerSpacing
+            if aboveY + panelHeight <= visibleFrame.maxY {
+                rawY = aboveY
+                flippedBelow = false
+            } else {
+                rawY = y - panelHeight - pointerSpacing
+                flippedBelow = true
+            }
         }
 
         let maxOriginX = max(visibleFrame.minX, visibleFrame.maxX - panelWidth)
