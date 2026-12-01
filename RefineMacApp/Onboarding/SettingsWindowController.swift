@@ -4,12 +4,14 @@ import SwiftUI
 enum SettingsTab: String, CaseIterable, Equatable {
     case general
     case styles
+    case voiceProfile
     case privacy
 
     var title: String {
         switch self {
         case .general: return "常规与模型"
         case .styles: return "润色风格"
+        case .voiceProfile: return "表达画像"
         case .privacy: return "隐私与脱敏"
         }
     }
@@ -59,8 +61,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         let created = FrostedWindowHost(
             title: "大模型配置与设置",
-            contentSize: NSSize(width: 580, height: 660),
-            minSize: NSSize(width: 520, height: 520),
+            contentSize: NSSize(width: 620, height: 680),
+            minSize: NSSize(width: 560, height: 540),
             delegate: self,
             rootView: KeySetupView(bootstrap: bootstrap, navigation: navigation)
         )

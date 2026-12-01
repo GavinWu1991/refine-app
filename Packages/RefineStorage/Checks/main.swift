@@ -17,6 +17,8 @@ enum RefineStorageChecks {
             try await v4CustomRedactionRulesAndHistoryNonLeakage()
             try await slowLoopDisabledPersistsNotStarted()
             try await v5CustomPolishStylesAndSnapshots()
+            try await v6UserVoiceProfileAndPositiveSampling()
+            try await v6UserVoiceProfileMuteAntiResurrectionAndReset()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -931,4 +933,217 @@ private func v5CustomPolishStylesAndSnapshots() async throws {
         policy: .localDefault
     )
     expect(afterDeleteCatalog.quickStyleIDs == [PolishStyleID.casual, PolishStyleID.technical, PolishStyleID.formal], "delete backfilled slot 3 from rank 4")
+}
+
+private func v6UserVoiceProfileAndPositiveSampling() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-tests-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    // 1. Migrate from v5 -> v6 and check Sync-Ready invariants
+    _ = try DatabaseManager(databaseURL: databaseURL, targetMigration: "v5")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+
+    let schemaOK = try await manager.pool.read { db -> Bool in
+        let ddlProfiles = try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_voice_profiles'") ?? ""
+        let ddlTraits = try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_voice_traits'") ?? ""
+        let combined = (ddlProfiles + "\n" + ddlTraits).uppercased()
+        let hasForbidden = combined.contains("WITHOUT ROWID") || combined.contains("FOREIGN KEY") || combined.contains("CHECK") || combined.contains("UNIQUE")
+        let hasReserved = ddlProfiles.contains("deleted_at") && ddlProfiles.contains("ck_system_fields")
+            && ddlTraits.contains("deleted_at") && ddlTraits.contains("ck_system_fields")
+        return !hasForbidden && hasReserved
+    }
+    expect(schemaOK, "v6 tables satisfy Sync-Ready invariants")
+
+    // 2. Insert adopted + discarded records and phrasing vs term/tone/glossary knowledge points
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    let knowledge = GRDBKnowledgePointRepository(pool: manager.pool)
+    let voiceRepo = GRDBUserVoiceProfileRepository(pool: manager.pool)
+
+    let adoptedRecord = PolishRecord.pendingDraft(
+        sourceText: "RAW_ERROR_THERE_HAVE_A_BUG",
+        polishedText: "There is a regression in PROJ-12.",
+        tone: .technical,
+        targetLocale: nil,
+        provider: .openai,
+        model: "gpt-4o-mini",
+        sourceAppBundleID: "com.example",
+        sourceAppName: "Example"
+    )
+    let storedAdopted = try await records.insertAdopted(adoptedRecord, at: "2026-12-01T10:00:00Z", startExtraction: false)
+
+    let pendingRecord = PolishRecord.pendingDraft(
+        sourceText: "RAW_PENDING_TEXT",
+        polishedText: "SHOULD_NOT_APPEAR_PENDING",
+        tone: .casual,
+        targetLocale: nil,
+        provider: .openai,
+        model: "gpt-4o-mini",
+        sourceAppBundleID: nil,
+        sourceAppName: nil
+    )
+    try await records.insert(pendingRecord)
+
+    try await knowledge.insert([
+        KnowledgePoint(
+            id: UUID().uuidString.lowercased(),
+            polishRecordID: storedAdopted.id,
+            kind: "phrasing",
+            title: "There have grammar fix",
+            sourceSpan: "there have",
+            preferredText: "there is",
+            rationale: "Grammar fix",
+            confidence: 0.95,
+            schemaVersion: "1",
+            extractorProvider: "openai",
+            extractorModel: "gpt-4o",
+            createdAt: "2026-12-01T10:00:00Z",
+            updatedAt: "2026-12-01T10:00:00Z",
+            deletedAt: nil
+        ),
+        KnowledgePoint(
+            id: UUID().uuidString.lowercased(),
+            polishRecordID: storedAdopted.id,
+            kind: "term",
+            title: "SLO",
+            sourceSpan: nil,
+            preferredText: "SLO",
+            rationale: "Keep team abbreviation",
+            confidence: 0.9,
+            schemaVersion: "1",
+            extractorProvider: "openai",
+            extractorModel: "gpt-4o",
+            createdAt: "2026-12-01T10:00:00Z",
+            updatedAt: "2026-12-01T10:00:00Z",
+            deletedAt: nil
+        ),
+    ])
+
+    let bundle = try await voiceRepo.adoptedSynthesisSamples(limit: 20)
+    expect(bundle.totalAdoptedCount == 1, "only 1 adopted record counted")
+    expect(bundle.samples.count == 1 && bundle.samples[0].polishedText == "There is a regression in PROJ-12.", "adopted sample reads only polished_text")
+    expect(bundle.positiveKnowledge.count == 1 && bundle.positiveKnowledge[0].kind == "term", "positive knowledge excludes phrasing grammar fixes")
+}
+
+private func v6UserVoiceProfileMuteAntiResurrectionAndReset() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-tests-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    let voiceRepo = GRDBUserVoiceProfileRepository(pool: manager.pool)
+
+    // Seed 1 adopted record & 1 completed knowledge point to verify reset never deletes them
+    let adopted = try await records.insertAdopted(
+        PolishRecord.pendingDraft(
+            sourceText: "raw source",
+            polishedText: "Context first. Thanks,",
+            tone: .casual,
+            targetLocale: nil,
+            provider: .openai,
+            model: "gpt-4o-mini",
+            sourceAppBundleID: "com.apple.Mail",
+            sourceAppName: "Mail"
+        ),
+        at: "2026-12-01T10:00:00Z",
+        startExtraction: true
+    )
+    let completed = try await records.completeExtraction(
+        id: adopted.id,
+        points: [
+            KnowledgePoint(
+                id: UUID().uuidString.lowercased(),
+                polishRecordID: adopted.id,
+                kind: "tone",
+                title: "Brief Sign-off",
+                sourceSpan: nil,
+                preferredText: "Thanks,",
+                rationale: "Keep sign-offs concise.",
+                confidence: 0.9,
+                schemaVersion: "1",
+                extractorProvider: "openai",
+                extractorModel: "gpt-4o",
+                createdAt: "2026-12-01T10:00:00Z",
+                updatedAt: "2026-12-01T10:00:00Z",
+                deletedAt: nil
+            ),
+        ],
+        at: "2026-12-01T10:00:05Z"
+    )
+    expect(completed, "seeded completed extraction")
+
+    let t0 = "2026-12-01T10:05:00Z"
+    let initial = try await voiceRepo.loadSnapshot(now: t0)
+    let keyA = VoiceTraitKeyNormalizer.normalize(category: .registerStance, title: "Direct", guidance: "Stay direct.")
+    let keyB = VoiceTraitKeyNormalizer.normalize(category: .stylisticPreference, title: "Sign-off", guidance: "End with Thanks,")
+
+    let traitA = UserVoiceTrait(
+        profileID: initial.profile.id,
+        category: .registerStance,
+        traitKey: keyA,
+        title: "Direct",
+        guidance: "Stay direct.",
+        evidenceCount: 5,
+        confidence: 0.9,
+        createdAt: t0,
+        updatedAt: t0
+    )
+    let traitB = UserVoiceTrait(
+        profileID: initial.profile.id,
+        category: .stylisticPreference,
+        traitKey: keyB,
+        title: "Sign-off",
+        guidance: "End with Thanks,",
+        evidenceCount: 4,
+        confidence: 0.85,
+        createdAt: t0,
+        updatedAt: t0
+    )
+    var nextProfile = initial.profile
+    nextProfile.summaryText = VoiceProfileSummaryBuilder.build(traits: [traitA, traitB])
+    nextProfile.lastSynthesizedRecordCount = 1
+    nextProfile.lastSynthesizedAt = t0
+    let saved = try await voiceRepo.saveSynthesisResult(profile: nextProfile, traits: [traitA, traitB], at: t0)
+    expect(saved.activeTraits.count == 2 && saved.profile.summaryText.contains("End with Thanks,"), "saved 2 active traits")
+
+    // Mute traitB -> atomic summary update excludes traitB
+    let afterMuteSummary = VoiceProfileSummaryBuilder.build(traits: [traitA])
+    let mutedSnap = try await voiceRepo.updateTraitState(
+        traitID: traitB.id,
+        state: .muted,
+        summaryText: afterMuteSummary,
+        at: "2026-12-01T10:06:00Z"
+    )
+    expect(mutedSnap.mutedTraits.map(\.id) == [traitB.id], "traitB muted")
+    expect(!mutedSnap.profile.summaryText.contains("End with Thanks,"), "summary excludes muted trait")
+
+    // Soft-delete traitA -> keyA appears in suppressedTraitKeys
+    let deletedSnap = try await voiceRepo.softDeleteTrait(
+        traitID: traitA.id,
+        summaryText: "",
+        at: "2026-12-01T10:07:00Z"
+    )
+    expect(deletedSnap.suppressedTraitKeys.contains(keyA), "soft-deleted trait key suppressed")
+    expect(deletedSnap.activeTraits.isEmpty, "no active traits left")
+
+    // Reopen DB and verify state persists
+    let reopened = try DatabaseManager(databaseURL: databaseURL)
+    let reopenedRepo = GRDBUserVoiceProfileRepository(pool: reopened.pool)
+    let reopenedSnap = try await reopenedRepo.loadSnapshot(now: "2026-12-01T10:08:00Z")
+    expect(reopenedSnap.profile.id == initial.profile.id, "same profile persisted")
+    expect(reopenedSnap.mutedTraits.map(\.id) == [traitB.id], "muted trait persisted across reopen")
+    expect(reopenedSnap.suppressedTraitKeys.contains(keyA), "suppressed key persisted across reopen")
+
+    // Reset profile -> new profile generation, traits empty, history & knowledge 100% preserved
+    let resetSnap = try await reopenedRepo.resetProfile(at: "2026-12-01T10:09:00Z")
+    expect(resetSnap.profile.id != initial.profile.id, "reset creates new profile generation")
+    expect(resetSnap.traits.isEmpty && resetSnap.suppressedTraitKeys.isEmpty && resetSnap.profile.summaryText.isEmpty, "reset clears traits and summary")
+    expect(resetSnap.profile.lastSynthesizedRecordCount == 1, "reset anchors watermark at current adopted count")
+
+    let remainingHistory = try await GRDBPolishRecordRepository(pool: reopened.pool).recent(limit: 10)
+    let remainingArchive = try await GRDBKnowledgePointRepository(pool: reopened.pool).archivePoints()
+    expect(remainingHistory.count == 1 && remainingArchive.count == 1, "reset preserves 100% of history and weakness archive")
 }

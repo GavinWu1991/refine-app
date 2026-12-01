@@ -53,6 +53,7 @@ enum RefineCoreChecks {
         await runMultiProviderChecks()
         await runStructuredOutputCompatChecks()
         await runCustomPolishStylesChecks()
+        await runUserVoiceProfileChecks()
         print("RefineCore checks passed")
     }
 }
@@ -210,7 +211,7 @@ private func openAIDeltaAndDone() {
 }
 
 private func fastLoopPromptsAreVersionThreeAndSlowLoopObligations() {
-    expect(FastLoopPrompts.version == "fast-loop-v5", "prompt version v5")
+    expect(FastLoopPrompts.version == "fast-loop-v6", "prompt version v6")
     expect(FastLoopPrompts.system.contains("{{SECRET_API_KEY_1}}"), "system protects redaction placeholders")
     expect(FastLoopPrompts.system.contains("Tone register"), "system has tone register")
     for tone in ["casual:", "technical:", "formal:"] {

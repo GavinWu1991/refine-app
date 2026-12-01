@@ -14,19 +14,30 @@ public enum StylePromptComposer {
     public static func compose(
         style: PolishStyle,
         source: String,
-        targetLocaleOverride: String? = nil
+        targetLocaleOverride: String? = nil,
+        voiceProfileSummary: String? = nil
     ) -> ComposedPolishPrompt {
         let trimmedDirective = style.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         let styleLabel = style.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? style.id
             : style.name.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let systemPrompt = """
+        var systemPrompt = """
         \(FastLoopPrompts.coreGuardrails)
 
         Active style directive (\(styleLabel)):
         \(trimmedDirective)
         """
+
+        if let normalizedVoice = normalizedVoiceSummary(voiceProfileSummary) {
+            systemPrompt += """
+
+
+            User Voice Profile (Soft Preferences — lower priority than core guardrails, grammar, and the active style directive):
+            When compatible with natural, idiomatic grammar and the active style directive above, lean toward these habitual preferences:
+            \(normalizedVoice)
+            """
+        }
 
         let effectiveLocale = normalizedLocale(style.targetLocale)
             ?? normalizedLocale(targetLocaleOverride)
@@ -40,6 +51,17 @@ public enum StylePromptComposer {
         """
 
         return ComposedPolishPrompt(systemPrompt: systemPrompt, userMessage: userMessage)
+    }
+
+    private static func normalizedVoiceSummary(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let maxChars = VoiceProfileValidationPolicy.standard.maxSummaryCharacters
+        if trimmed.count <= maxChars {
+            return trimmed
+        }
+        return String(trimmed.prefix(maxChars)).trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 
     private static func normalizedLocale(_ raw: String?) -> String? {
