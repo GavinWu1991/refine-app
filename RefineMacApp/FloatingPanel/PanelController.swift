@@ -29,16 +29,17 @@ final class PanelController {
         monitor.isDraftSession = {
             model.origin == .draft
         }
+        monitor.maxStyleShortcutCount = {
+            model.isExpanded ? min(8, model.orderedStyles.count) : min(3, model.quickStyles.count)
+        }
         monitor.onDismiss = {
             controller.dismiss()
         }
         monitor.onSelectTone = { index in
-            let tones = TonePreset.allCases
-            guard tones.indices.contains(index) else { return }
-            model.selectTone(tones[index])
+            model.selectStyle(atVisibleIndex: index)
         }
         monitor.onCycleTone = { backward in
-            model.cycleTone(backward: backward)
+            model.cycleStyle(backward: backward)
         }
         monitor.onPrimaryAction = {
             model.performPrimaryAction()
@@ -59,7 +60,7 @@ final class PanelController {
             controller.dismissWithToast(toast, at: anchor)
         }
         model.onLayoutChanged = { isExpanded in
-            let hint = model.selectedCard.text.isEmpty ? model.sourceText : model.selectedCard.text
+            let hint = model.selectedTab.text.isEmpty ? model.sourceText : model.selectedTab.text
             panel.configureLayout(isExpanded: isExpanded, anchor: nil, compactTextHint: hint)
         }
         model.onCompactContentChanged = { text, hasExtra in

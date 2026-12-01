@@ -256,6 +256,183 @@ struct RefineSegmentedControl<Value: Hashable>: View {
     }
 }
 
+/// Top-3 compact candidate style pill tray driven by global style ordering.
+struct RefineStylePillBar: View {
+    var styles: [PolishStyle]
+    var selectedStyleID: String
+    var onSelect: (String) -> Void
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(styles.enumerated()), id: \.element.id) { index, style in
+                let isSelected = selectedStyleID == style.id
+                Button {
+                    if reduceMotion {
+                        onSelect(style.id)
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            onSelect(style.id)
+                        }
+                    }
+                } label: {
+                    Text(style.name)
+                        .font(isSelected ? RefineTheme.Font.pillActive : RefineTheme.Font.pill)
+                        .foregroundStyle(isSelected ? RefineTheme.accent : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 96)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                                    .fill(RefineTheme.accentSoft(reduceTransparency: reduceTransparency))
+                            }
+                        }
+                        .overlay {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                                    .strokeBorder(
+                                        RefineTheme.accentBorder(reduceTransparency: reduceTransparency),
+                                        lineWidth: 1
+                                    )
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .help("\(style.name) (⌘\(index + 1))")
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .fill(RefineTheme.trayFill(reduceTransparency: reduceTransparency))
+        )
+        .fixedSize()
+    }
+}
+
+/// Full candidate panel horizontal style tab bar supporting up to 8 styles with Top-3 separator.
+struct RefineStyleTabBar: View {
+    var styles: [PolishStyle]
+    var quickLimit: Int
+    var selectedStyleID: String
+    var statuses: [String: StyleTabStatus]
+    var onSelect: (String) -> Void
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 3) {
+                    ForEach(Array(styles.enumerated()), id: \.element.id) { index, style in
+                        if index == quickLimit && styles.count > quickLimit {
+                            Rectangle()
+                                .fill(Color.primary.opacity(GlassMetrics.separatorOpacity))
+                                .frame(width: 0.5, height: 14)
+                                .padding(.horizontal, 3)
+                        }
+
+                        let isSelected = style.id == selectedStyleID
+                        let status = statuses[style.id] ?? .idle
+                        Button {
+                            if reduceMotion {
+                                onSelect(style.id)
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    onSelect(style.id)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                statusDot(for: status)
+                                Text(style.name)
+                                    .font(isSelected ? RefineTheme.Font.pillActive : RefineTheme.Font.pill)
+                                    .foregroundStyle(isSelected ? .primary : .secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: 112)
+                                if index < 8 {
+                                    Text("⌘\(index + 1)")
+                                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(isSelected ? RefineTheme.accent : .secondary.opacity(0.75))
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                                        .fill(RefineTheme.accentSoft(reduceTransparency: reduceTransparency))
+                                }
+                            }
+                            .overlay {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                                        .strokeBorder(
+                                            RefineTheme.accentBorder(reduceTransparency: reduceTransparency),
+                                            lineWidth: 1
+                                        )
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .id(style.id)
+                        .help(styleHelpText(style: style, index: index))
+                    }
+                }
+                .padding(3)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                    .fill(RefineTheme.trayFill(reduceTransparency: reduceTransparency))
+            )
+            .onChange(of: selectedStyleID) { _, newValue in
+                if reduceMotion {
+                    proxy.scrollTo(newValue, anchor: .center)
+                } else {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        proxy.scrollTo(newValue, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusDot(for status: StyleTabStatus) -> some View {
+        switch status {
+        case .streaming:
+            Circle()
+                .fill(RefineTheme.accent)
+                .frame(width: 5.5, height: 5.5)
+        case .completed:
+            Circle()
+                .fill(Color.green.opacity(0.85))
+                .frame(width: 5, height: 5)
+        case .failed, .empty:
+            Circle()
+                .fill(Color.red.opacity(0.85))
+                .frame(width: 5, height: 5)
+        case .idle, .cancelled:
+            EmptyView()
+        }
+    }
+
+    private func styleHelpText(style: PolishStyle, index: Int) -> String {
+        let shortcut = index < 8 ? " (⌘\(index + 1))" : ""
+        if let summary = style.summary, !summary.isEmpty {
+            return "\(style.name)\(shortcut) · \(summary)"
+        }
+        return "\(style.name)\(shortcut)"
+    }
+}
+
 /// Luminare-style Settings section group (`.lum-section-title` + `.lum-group`).
 struct RefineSettingsGroup<Content: View>: View {
     var icon: String

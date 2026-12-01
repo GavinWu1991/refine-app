@@ -3,11 +3,13 @@ import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Equatable {
     case general
+    case styles
     case privacy
 
     var title: String {
         switch self {
         case .general: return "常规与模型"
+        case .styles: return "润色风格"
         case .privacy: return "隐私与脱敏"
         }
     }

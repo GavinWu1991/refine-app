@@ -47,6 +47,80 @@ public struct PolishSessionRunner: Sendable {
         }
     }
 
+    public func runStyle(
+        sessionID: UUID,
+        client: any PolishStreaming,
+        sourceText: String,
+        targetLocale: String? = nil,
+        credentials: LLMCredentials,
+        style: PolishStyle,
+        attempt: Int = 1
+    ) -> AsyncStream<StyleSessionEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                let request = PolishRequest(
+                    sourceText: sourceText,
+                    style: style,
+                    targetLocale: targetLocale,
+                    credentials: credentials
+                )
+                await Self.runSingleStyle(
+                    sessionID: sessionID,
+                    client: client,
+                    request: request,
+                    attempt: attempt,
+                    continuation: continuation
+                )
+                continuation.finish()
+            }
+            continuation.onTermination = { @Sendable _ in
+                task.cancel()
+            }
+        }
+    }
+
+    private static func runSingleStyle(
+        sessionID: UUID,
+        client: any PolishStreaming,
+        request: PolishRequest,
+        attempt: Int,
+        continuation: AsyncStream<StyleSessionEvent>.Continuation
+    ) async {
+        let styleID = request.style.id
+        func emit(_ kind: StyleSessionEvent.Kind) {
+            guard !Task.isCancelled else { return }
+            continuation.yield(
+                StyleSessionEvent(sessionID: sessionID, styleID: styleID, attempt: attempt, kind: kind)
+            )
+        }
+
+        emit(.started)
+        var sawDelta = false
+        do {
+            for try await chunk in client.stream(request) {
+                try Task.checkCancellation()
+                switch chunk {
+                case .delta(let piece):
+                    guard !piece.isEmpty else { continue }
+                    sawDelta = true
+                    emit(.delta(piece))
+                case .finished(let truncated):
+                    if sawDelta {
+                        emit(.finished(truncated: truncated))
+                    } else {
+                        emit(.failed(.emptyOrMalformed))
+                    }
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            emit(.failed(sawDelta ? .network : .emptyOrMalformed))
+        } catch {
+            if PolishFailure.isCancellation(error) || Task.isCancelled { return }
+            emit(.failed(PolishFailure.classify(error: error)))
+        }
+    }
+
     private static func runTone(
         sessionID: UUID,
         client: any PolishStreaming,

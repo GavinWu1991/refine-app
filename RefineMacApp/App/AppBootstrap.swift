@@ -11,6 +11,7 @@ final class AppBootstrap {
     private(set) var keys: KeySetupModel?
     private(set) var panel: PanelController?
     private(set) var customRedactionLibrary: CustomRedactionLibraryModel?
+    private(set) var styleLibrary: StyleLibraryModel?
     let candidatePreferences = CandidatePreferenceStore()
     let privacyPreferences = PrivacyPreferenceStore()
     private(set) var launchError: String?
@@ -28,6 +29,7 @@ final class AppBootstrap {
             let records = GRDBPolishRecordRepository(pool: database.pool)
             let knowledge = GRDBKnowledgePointRepository(pool: database.pool)
             let customRulesRepo = GRDBCustomRedactionRuleRepository(pool: database.pool)
+            let customStylesRepo = GRDBPolishStyleRepository(pool: database.pool)
             let redactionLibrary = CustomRedactionLibraryModel(
                 repository: customRulesRepo,
                 privacyPreferences: privacyPreferences
@@ -38,6 +40,22 @@ final class AppBootstrap {
             let preferences = UserDefaultsProviderPreferences()
             let capabilityCache = UserDefaultsStructuredOutputCapabilityCache()
             let credentials = LiveCredentials(keys: keys, preferences: preferences)
+            let loadFastLoopCredentials: @Sendable () -> LLMCredentials? = {
+                let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences)
+                let states = snapshot.providerStates()
+                let policy = preferences.routingPolicy()
+                guard let fast = ProviderSelection.resolveFast(policy: policy, states: states) else {
+                    return nil
+                }
+                return try? credentials.credentials(for: fast.providerID, modelOverride: fast.modelOverride)
+            }
+            let styles = StyleLibraryModel(
+                repository: customStylesRepo,
+                quotaPolicy: .localDefault,
+                fastCredentialsProvider: loadFastLoopCredentials
+            )
+            self.styleLibrary = styles
+            styles.reload()
             let loadSlowLoopCredentials: @Sendable () -> LLMCredentials? = {
                 let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences)
                 let states = snapshot.providerStates()
@@ -101,6 +119,9 @@ final class AppBootstrap {
                     replacer: TextReplacementService(),
                     preferenceStore: candidatePreferences,
                     privacyPreferenceStore: privacyPreferences,
+                    styleCatalogProvider: { [weak styles] in
+                        styles?.catalog ?? .defaultCatalog
+                    },
                     routingPolicyProvider: {
                         preferences.routingPolicy()
                     },

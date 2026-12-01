@@ -34,6 +34,9 @@ struct PolishPanelView: View {
         }
         .onChange(of: model.sourceText) { _, _ in
             model.refreshAccessibility()
+            if model.origin == .draft {
+                model.handleDraftSourceTextChanged()
+            }
         }
         .onKeyPress(.escape) {
             onClose()
@@ -41,7 +44,7 @@ struct PolishPanelView: View {
         }
     }
 
-    // MARK: - Compact Candidate Bar (Single-Row Chrome + Body)
+    // MARK: - Compact Candidate Bar (Top 3 Quick Styles)
 
     private var compactView: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -61,8 +64,11 @@ struct PolishPanelView: View {
 
     private var compactSingleRowBar: some View {
         HStack(spacing: 4) {
-            RefineTonePillBar(selected: model.selectedTone) { tone in
-                model.selectTone(tone)
+            RefineStylePillBar(
+                styles: model.quickStyles,
+                selectedStyleID: model.selectedStyleID
+            ) { styleID in
+                model.selectStyle(styleID)
             }
 
             Spacer(minLength: 4)
@@ -92,7 +98,7 @@ struct PolishPanelView: View {
 
                 RefineIconChip(
                     systemImage: "arrow.up.left.and.arrow.down.right",
-                    helpText: "展开原文与三档对比 (⌘E)"
+                    helpText: "展开原文与全部风格 Tab (⌘E)"
                 ) {
                     model.toggleExpanded()
                 }
@@ -123,9 +129,9 @@ struct PolishPanelView: View {
 
     private var topChromeBar: some View {
         HStack(spacing: 6) {
-            RefineTonePillBar(selected: model.selectedTone) { tone in
-                model.selectTone(tone)
-            }
+            Text(model.origin == .draft ? "草稿润色" : "全部风格候选")
+                .font(RefineTheme.Font.sectionTitle)
+                .foregroundStyle(.secondary)
 
             Spacer(minLength: 4)
 
@@ -143,24 +149,22 @@ struct PolishPanelView: View {
                     model.cycleDiffMode()
                 }
 
-                RefineIconChip(
-                    systemImage: model.isExpanded
-                        ? "arrow.down.right.and.arrow.up.left"
-                        : "arrow.up.left.and.arrow.down.right",
-                    isActive: model.isExpanded,
-                    helpText: model.isExpanded ? "收起候选框 (⌘E)" : "展开原文与三档对比 (⌘E)"
-                ) {
-                    model.toggleExpanded()
+                if model.origin == .selection {
+                    RefineIconChip(
+                        systemImage: "arrow.down.right.and.arrow.up.left",
+                        isActive: true,
+                        helpText: "收起至快速候选框 (⌘E)"
+                    ) {
+                        model.toggleExpanded()
+                    }
                 }
 
-                if model.isExpanded {
-                    RefineIconChip(
-                        systemImage: "slider.horizontal.3",
-                        helpText: "打开设置"
-                    ) {
-                        onNeedsKeyWindow()
-                        onOpenSettings()
-                    }
+                RefineIconChip(
+                    systemImage: "slider.horizontal.3",
+                    helpText: "打开设置与风格管理"
+                ) {
+                    onNeedsKeyWindow()
+                    onOpenSettings()
                 }
 
                 RefineIconChip(
@@ -184,18 +188,7 @@ struct PolishPanelView: View {
     private var compactBody: some View {
         switch model.phase {
         case .noProvider:
-            HStack(spacing: 8) {
-                Text("还没有可用的大模型配置。")
-                    .font(RefineTheme.Font.candidateBody)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                Button("打开设置") {
-                    onNeedsKeyWindow()
-                    onOpenSettings()
-                }
-                .buttonStyle(.glass)
-                .controlSize(.small)
-            }
+            noProviderBanner
         case .partialPreview:
             Text(model.message ?? "选区过长，请缩短后再试。")
                 .font(RefineTheme.Font.candidateBody)
@@ -208,15 +201,15 @@ struct PolishPanelView: View {
         case .running:
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    if model.hasMissingPlaceholdersForSelectedTone {
+                    if model.hasMissingPlaceholdersForSelectedStyle {
                         GlassNoticeBanner(
                             "部分脱敏标记未完整保留，已阻止自动还原。可选择「以脱敏形式复制」或重试。",
                             tone: .warning,
                             icon: "exclamationmark.triangle"
                         )
                     }
-                    candidateBodyText(for: model.selectedCard)
-                    if model.hasRedactions && model.selectedCard.isAdoptable {
+                    candidateBodyText(for: model.selectedTab)
+                    if model.hasRedactions && model.selectedTab.isAdoptable {
                         HStack(spacing: 6) {
                             Button("以脱敏形式复制") {
                                 model.copySelectedRedacted()
@@ -231,8 +224,8 @@ struct PolishPanelView: View {
                             .font(RefineTheme.Font.hint)
                             .foregroundStyle(.secondary)
                     }
-                    if !model.selectedCard.missingSpans.isEmpty {
-                        Text("未原样保留：" + model.selectedCard.missingSpans.map(\.text).joined(separator: "、"))
+                    if !model.selectedTab.missingSpans.isEmpty {
+                        Text("未原样保留：" + model.selectedTab.missingSpans.map(\.text).joined(separator: "、"))
                             .font(RefineTheme.Font.hint)
                             .foregroundStyle(.secondary)
                     }
@@ -244,7 +237,7 @@ struct PolishPanelView: View {
         }
     }
 
-    // MARK: - Expanded / Draft View (Mockup Scene 1 Expanded)
+    // MARK: - Expanded / Draft View (Source + Style Tabs + Single Primary Preview)
 
     private var expandedView: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -258,8 +251,17 @@ struct PolishPanelView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     expandedSourceSection
 
-                    if !model.accessibilityTrusted {
+                    if !model.accessibilityTrusted && model.origin == .selection {
                         accessibilityNoticeBanner
+                    }
+
+                    RefineStyleTabBar(
+                        styles: model.orderedStyles,
+                        quickLimit: model.quickLimit,
+                        selectedStyleID: model.selectedStyleID,
+                        statuses: model.tabStatuses
+                    ) { styleID in
+                        model.selectStyle(styleID)
                     }
 
                     if let message = model.message, !message.isEmpty {
@@ -269,24 +271,13 @@ struct PolishPanelView: View {
                     }
 
                     if model.phase == .noProvider {
-                        HStack(spacing: 8) {
-                            Text("还没有可用的大模型配置。")
-                                .font(RefineTheme.Font.rowDesc)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("打开设置") {
-                                onNeedsKeyWindow()
-                                onOpenSettings()
-                            }
-                            .buttonStyle(.glass)
-                            .controlSize(.small)
-                        }
-                    } else if model.phase == .running {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
-                                expandedToneCard(card: card, shortcutNumber: index + 1)
-                            }
-                        }
+                        noProviderBanner
+                    } else if model.phase == .partialPreview {
+                        Text(model.message ?? "选区过长，请缩短后再试。")
+                            .font(RefineTheme.Font.candidateBody)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        singleTabPreviewCard(tab: model.selectedTab)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -308,7 +299,7 @@ struct PolishPanelView: View {
                 Spacer(minLength: 4)
 
                 if model.origin == .draft && !model.isPartialPreview {
-                    let canCopyNow = model.phase == .running && model.selectedCard.isAdoptable
+                    let canCopyNow = model.phase == .running && model.selectedTab.isAdoptable
                     RefineAdoptChip(title: canCopyNow ? "复制" : "润色", keycap: "⌘↩") {
                         onNeedsKeyWindow()
                         model.handleDraftCommandReturn()
@@ -323,6 +314,21 @@ struct PolishPanelView: View {
             .padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var noProviderBanner: some View {
+        HStack(spacing: 8) {
+            Text("还没有可用的大模型配置。")
+                .font(RefineTheme.Font.rowDesc)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Button("打开设置") {
+                onNeedsKeyWindow()
+                onOpenSettings()
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+        }
     }
 
     private var accessibilityNoticeBanner: some View {
@@ -386,7 +392,7 @@ struct PolishPanelView: View {
                     )
                     .overlay(alignment: .topLeading) {
                         if model.sourceText.isEmpty {
-                            Text("输入要润色的英文…")
+                            Text("输入要润色的草稿…")
                                 .font(RefineTheme.Font.candidateBody)
                                 .foregroundStyle(.secondary)
                                 .padding(.top, 12)
@@ -411,58 +417,76 @@ struct PolishPanelView: View {
         }
     }
 
-    private func expandedToneCard(card: ToneCard, shortcutNumber: Int) -> some View {
-        let isSelected = model.selectedTone == card.tone
-        return VStack(alignment: .leading, spacing: 5) {
+    private func singleTabPreviewCard(tab: StyleTabSession) -> some View {
+        let shortcutIndex = model.orderedStyles.firstIndex(where: { $0.id == tab.id })
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(card.tone.title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? RefineTheme.accent : .secondary)
-                RefineKeycap(text: "⌘\(shortcutNumber)")
+                Text(tab.style.name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(RefineTheme.accent)
+
+                RefinePillTag(
+                    text: tab.style.isBuiltin ? "内置" : "自定义",
+                    style: tab.style.isBuiltin ? .neutral : .accent
+                )
+
+                if let locale = tab.style.targetLocale, !locale.isEmpty {
+                    GlassStatusBadge(text: locale, tone: .neutral, monospaced: true)
+                }
+
+                if let shortcutIndex, shortcutIndex < 8 {
+                    RefineKeycap(text: "⌘\(shortcutIndex + 1)")
+                }
+
                 Spacer()
-                if card.truncated {
+
+                if tab.truncated {
                     RefinePillTag(text: "已截断", style: .neutral)
                 }
             }
 
-            candidateBodyText(for: card, font: RefineTheme.Font.expandedToneText)
+            candidateBodyText(for: tab, font: RefineTheme.Font.candidateBody)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            if !model.missingPlaceholders(for: card.tone).isEmpty {
+            if !model.missingPlaceholders(for: tab.id).isEmpty {
                 GlassNoticeBanner(
-                    "部分脱敏标记未完整保留，已阻止自动还原。",
+                    "部分脱敏标记未完整保留，已阻止自动还原。可选择「以脱敏形式复制」或重试。",
                     tone: .warning,
                     icon: "exclamationmark.triangle"
                 )
             }
 
-            if !card.missingSpans.isEmpty {
-                Text("未原样保留：" + card.missingSpans.map(\.text).joined(separator: "、"))
+            if model.hasRedactions && tab.isAdoptable {
+                HStack(spacing: 6) {
+                    Button("以脱敏形式复制") {
+                        model.copySelectedRedacted()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if !tab.missingSpans.isEmpty {
+                Text("未原样保留：" + tab.missingSpans.map(\.text).joined(separator: "、"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isSelected
-                      ? RefineTheme.accentSoft(reduceTransparency: reduceTransparency)
-                      : RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.card, style: .continuous)
+                .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.card, style: .continuous)
                 .strokeBorder(
-                    isSelected
-                        ? RefineTheme.accentBorder(reduceTransparency: reduceTransparency)
-                        : RefineTheme.stroke(reduceTransparency: reduceTransparency),
-                    lineWidth: 1
+                    RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                    lineWidth: 0.75
                 )
         )
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onTapGesture {
-            model.selectTone(card.tone)
-        }
     }
 
     // MARK: - Redaction Badge & Popover
@@ -529,11 +553,11 @@ struct PolishPanelView: View {
     // MARK: - Shared Candidate Text
 
     @ViewBuilder
-    private func candidateBodyText(for card: ToneCard, font: SwiftUI.Font = RefineTheme.Font.candidateBody) -> some View {
-        let visibleText = model.displayText(for: card)
-        switch card.status {
+    private func candidateBodyText(for tab: StyleTabSession, font: SwiftUI.Font = RefineTheme.Font.candidateBody) -> some View {
+        let visibleText = model.displayText(for: tab)
+        switch tab.status {
         case .completed:
-            if let diff = card.diff {
+            if let diff = tab.diff {
                 DiffReadout(diff: diff, fallback: visibleText, mode: model.diffMode)
                     .font(font)
                     .lineSpacing(4)
@@ -554,8 +578,8 @@ struct PolishPanelView: View {
                     .fill(RefineTheme.accent)
                     .frame(width: 2, height: 15)
             }
-        case .queued:
-            if model.isStreamActive(for: card.tone) {
+        case .idle:
+            if model.isStreamActive(for: tab.id) {
                 HStack(spacing: 6) {
                     Text("生成中")
                         .font(font)
@@ -564,8 +588,12 @@ struct PolishPanelView: View {
                         .fill(RefineTheme.accent)
                         .frame(width: 2, height: 14)
                 }
+            } else if model.origin == .draft && !model.coordinator.hasTriggeredDraftPolish {
+                Text("输入草稿后按 ⌘↩ 生成「\(tab.style.name)」版本；切换上方 Tab 可随时更换目标风格。")
+                    .font(RefineTheme.Font.hint)
+                    .foregroundStyle(.secondary)
             } else {
-                Text("未生成")
+                Text("未开始")
                     .font(RefineTheme.Font.hint)
                     .foregroundStyle(.secondary)
             }
@@ -584,7 +612,7 @@ struct PolishPanelView: View {
                     .controlSize(.mini)
                 }
                 Button("重试") {
-                    model.retry(card.tone)
+                    model.retry(tab.id)
                 }
                 .buttonStyle(.glass)
                 .controlSize(.mini)
@@ -596,15 +624,23 @@ struct PolishPanelView: View {
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Button("重试") {
-                    model.retry(card.tone)
+                    model.retry(tab.id)
                 }
                 .buttonStyle(.glass)
                 .controlSize(.mini)
             }
         case .cancelled:
-            Text("已取消")
-                .font(RefineTheme.Font.hint)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("已取消（再次切换或点击重试可重新生成）")
+                    .font(RefineTheme.Font.hint)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Button("重新生成") {
+                    model.selectStyle(tab.id)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.mini)
+            }
         }
     }
 }

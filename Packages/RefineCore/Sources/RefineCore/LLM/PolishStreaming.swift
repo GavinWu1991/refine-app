@@ -2,15 +2,28 @@ import Foundation
 
 public struct PolishRequest: Sendable {
     public var sourceText: String
-    public var tone: TonePreset
+    public var style: PolishStyle
     public var targetLocale: String?
     public var credentials: LLMCredentials
 
-    public init(sourceText: String, tone: TonePreset, targetLocale: String?, credentials: LLMCredentials) {
+    public var tone: TonePreset {
+        PolishStyleID.builtinTone(for: style.id) ?? .technical
+    }
+
+    public init(sourceText: String, style: PolishStyle, targetLocale: String?, credentials: LLMCredentials) {
         self.sourceText = sourceText
-        self.tone = tone
+        self.style = style
         self.targetLocale = targetLocale
         self.credentials = credentials
+    }
+
+    public init(sourceText: String, tone: TonePreset, targetLocale: String?, credentials: LLMCredentials) {
+        self.init(
+            sourceText: sourceText,
+            style: PolishStyle.builtIn(for: tone),
+            targetLocale: targetLocale,
+            credentials: credentials
+        )
     }
 }
 
@@ -45,17 +58,18 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
         if !trimmedKey.isEmpty {
             urlRequest.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         }
+        let composed = StylePromptComposer.compose(
+            style: request.style,
+            source: request.sourceText,
+            targetLocaleOverride: request.targetLocale
+        )
         var body: [String: Any] = [
             "model": request.credentials.model,
             "temperature": 0,
             "stream": true,
             "messages": [
-                ["role": "system", "content": FastLoopPrompts.system],
-                ["role": "user", "content": FastLoopPrompts.userMessage(
-                    source: request.sourceText,
-                    tone: request.tone,
-                    targetLocale: request.targetLocale
-                )],
+                ["role": "system", "content": composed.systemPrompt],
+                ["role": "user", "content": composed.userMessage],
             ],
         ]
         if request.credentials.supportsStreamObfuscationOption {
@@ -87,18 +101,19 @@ public struct AnthropicClient: PolishStreaming, Sendable {
         urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         urlRequest.setValue(request.credentials.apiKey, forHTTPHeaderField: "x-api-key")
         urlRequest.setValue(LLMHTTP.anthropicVersion, forHTTPHeaderField: "anthropic-version")
+        let composed = StylePromptComposer.compose(
+            style: request.style,
+            source: request.sourceText,
+            targetLocaleOverride: request.targetLocale
+        )
         let body: [String: Any] = [
             "model": request.credentials.model,
             "max_tokens": 4096,
             "temperature": 0,
             "stream": true,
-            "system": FastLoopPrompts.system,
+            "system": composed.systemPrompt,
             "messages": [
-                ["role": "user", "content": FastLoopPrompts.userMessage(
-                    source: request.sourceText,
-                    tone: request.tone,
-                    targetLocale: request.targetLocale
-                )],
+                ["role": "user", "content": composed.userMessage],
             ],
         ]
         guard let data = try? LLMHTTP.jsonBody(body) else {
