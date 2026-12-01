@@ -119,6 +119,7 @@ public enum ProtectedSpanLexer {
 
     /// The protected span starting at `index`, with its kind, or `nil` if none starts there.
     static func match(in text: String, from index: String.Index) -> (end: String.Index, kind: ProtectedSpan.Kind)? {
+        if let end = redactionPlaceholder(in: text, from: index) { return (end, .redactionPlaceholder) }
         if let end = backtick(in: text, from: index) { return (end, .backtickCode) }
         if let end = url(in: text, from: index) { return (end, .url) }
         if let end = email(in: text, from: index) { return (end, .email) }
@@ -136,6 +137,25 @@ public enum ProtectedSpanLexer {
             return (end, .camelOrPascal)
         }
         return nil
+    }
+
+    private static func redactionPlaceholder(in text: String, from index: String.Index) -> String.Index? {
+        guard text[index...].hasPrefix("{{") else { return nil }
+        let bodyStart = text.index(index, offsetBy: 2)
+        guard bodyStart < text.endIndex, isASCIIUpper(text[bodyStart]) else { return nil }
+        var cursor = text.index(after: bodyStart)
+        var length = 1
+        while cursor < text.endIndex, length < 48 {
+            let ch = text[cursor]
+            if isASCIIUpperOrDigit(ch) || ch == "_" {
+                cursor = text.index(after: cursor)
+                length += 1
+            } else {
+                break
+            }
+        }
+        guard length >= 3, text[cursor...].hasPrefix("}}") else { return nil }
+        return text.index(cursor, offsetBy: 2)
     }
 
     private static func backtick(in text: String, from index: String.Index) -> String.Index? {

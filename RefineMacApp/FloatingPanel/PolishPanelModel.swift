@@ -19,6 +19,7 @@ enum PanelPhase: Equatable {
 final class PolishPanelModel {
     /// The text shown in the editor and sent for polishing. In draft mode the user types here.
     var sourceText = ""
+    var isRedactionPopoverPresented = false
     private(set) var phase: PanelPhase = .idle
     private(set) var cards: [ToneCard] = TonePreset.allCases.map { ToneCard(tone: $0) }
     private(set) var selectedTone: TonePreset = CandidatePreferences.default.defaultTone
@@ -37,6 +38,52 @@ final class PolishPanelModel {
     private(set) var sessionID: UUID?
 
     private let preferenceStore: CandidatePreferenceStore
+    private let privacyPreferenceStore: PrivacyPreferenceStore
+    private let compiledCustomRules: @MainActor () -> CompiledCustomRules
+    private let redactionEngine = RedactionEngine()
+
+    /// Active in-memory redaction state for the current session; destroyed immediately on cancel/dismiss/adopt.
+    private(set) var sessionRedaction: RedactionResult?
+    private var streamingDisplayBuffers: [TonePreset: RedactionStreamDisplayBuffer] = [:]
+    private(set) var maskedStreamingText: [TonePreset: String] = [:]
+    private(set) var missingPlaceholdersByTone: [TonePreset: [String]] = [:]
+
+    var hasRedactions: Bool {
+        sessionRedaction?.hasRedactions ?? false
+    }
+
+    var totalRedactedCount: Int {
+        sessionRedaction?.totalRedactedCount ?? 0
+    }
+
+    var redactionCategoryCounts: [RedactionCategorySummary] {
+        sessionRedaction?.categoryCounts ?? []
+    }
+
+    var maskedSourcePreview: String {
+        guard let redaction = sessionRedaction, redaction.hasRedactions else {
+            return sourceText
+        }
+        return redactionEngine.maskedDisplayText(from: redaction.redactedText, using: redaction.map)
+    }
+
+    func displayText(for card: ToneCard) -> String {
+        guard let redaction = sessionRedaction, redaction.hasRedactions else {
+            return card.text
+        }
+        if card.status == .streaming {
+            return maskedStreamingText[card.tone] ?? ""
+        }
+        return redactionEngine.maskedDisplayText(from: card.text, using: redaction.map)
+    }
+
+    func missingPlaceholders(for tone: TonePreset) -> [String] {
+        missingPlaceholdersByTone[tone] ?? []
+    }
+
+    var hasMissingPlaceholdersForSelectedTone: Bool {
+        !missingPlaceholders(for: selectedTone).isEmpty
+    }
 
     var preferences: CandidatePreferences {
         preferenceStore.preferences
@@ -101,6 +148,8 @@ final class PolishPanelModel {
         providers: any ProviderSnapshotProviding,
         replacer: any TextReplacing,
         preferenceStore: CandidatePreferenceStore = CandidatePreferenceStore(),
+        privacyPreferenceStore: PrivacyPreferenceStore = PrivacyPreferenceStore(),
+        compiledCustomRules: @escaping @MainActor () -> CompiledCustomRules = { .empty },
         copyText: @escaping @MainActor (String) -> Void,
         onAdopted: @escaping @MainActor (PolishRecord, LLMCredentials) -> Void
     ) {
@@ -109,6 +158,8 @@ final class PolishPanelModel {
         self.providers = providers
         self.replacer = replacer
         self.preferenceStore = preferenceStore
+        self.privacyPreferenceStore = privacyPreferenceStore
+        self.compiledCustomRules = compiledCustomRules
         self.copyText = copyText
         self.onAdopted = onAdopted
     }
@@ -189,13 +240,22 @@ final class PolishPanelModel {
         let id = UUID()
         sessionID = id
         sessionSourceText = source
+        let redaction = redactionEngine.redact(
+            source,
+            preferences: privacyPreferenceStore.preferences,
+            customRules: compiledCustomRules()
+        )
+        sessionRedaction = redaction
+        streamingDisplayBuffers = [:]
+        maskedStreamingText = [:]
+        missingPlaceholdersByTone = [:]
         provider = chosen
         activeCredentials = ready
         phase = .running
         message = nil
         cards = TonePreset.allCases.map { ToneCard(tone: $0) }
 
-        startStream(for: selectedTone, sessionID: id, source: source, provider: chosen, credentials: ready)
+        startStream(for: selectedTone, sessionID: id, source: redaction.redactedText, provider: chosen, credentials: ready)
     }
 
     private func startStream(
@@ -208,10 +268,18 @@ final class PolishPanelModel {
         guard let index = cards.firstIndex(where: { $0.tone == tone }) else { return }
         let attempt = cards[index].attempt
         toneStreamTasks[tone]?.cancel()
+        if let map = sessionRedaction?.map, !map.isEmpty {
+            streamingDisplayBuffers[tone] = RedactionStreamDisplayBuffer(map: map)
+        } else {
+            streamingDisplayBuffers.removeValue(forKey: tone)
+        }
+        maskedStreamingText[tone] = ""
+        missingPlaceholdersByTone.removeValue(forKey: tone)
+        let outboundSource = sessionRedaction?.redactedText ?? source
         let stream = runner.run(
             sessionID: id,
             client: Self.client(for: chosen),
-            sourceText: source,
+            sourceText: outboundSource,
             credentials: ready,
             tones: [tone],
             attempts: [tone: attempt]
@@ -341,19 +409,23 @@ final class PolishPanelModel {
         }
     }
 
+    func copySelectedRedacted() {
+        adopt(selectedTone, copyOnly: true, copyRedacted: true)
+    }
+
     /// Adopts one card.
     ///
     /// Copy writes trimmed plain text to the clipboard. Replace uses `ReplacementPlan.framed`.
     /// A failed replacement falls back to copying and records the adoption; `unconfirmed` keeps the panel open.
-    func adopt(_ tone: TonePreset, copyOnly: Bool = false) {
+    func adopt(_ tone: TonePreset, copyOnly: Bool = false, copyRedacted: Bool = false) {
         guard adoptTask == nil else { return }
         guard let card = cards.first(where: { $0.tone == tone }) else { return }
         guard card.isAdoptable else {
             message = Self.blockedMessage(for: card.status)
             return
         }
-        let body = card.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else {
+        let rawBody = card.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawBody.isEmpty else {
             message = "这一版没有可采纳的文字。"
             return
         }
@@ -362,15 +434,59 @@ final class PolishPanelModel {
             return
         }
 
-        let replaceInSource = !copyOnly && origin == .selection
+        let redaction = sessionRedaction
+        let finalUserText: String
+        if let redaction, redaction.hasRedactions {
+            if copyRedacted {
+                finalUserText = rawBody
+            } else {
+                switch redactionEngine.restore(rawBody, using: redaction.map) {
+                case .restored(let restored):
+                    finalUserText = restored
+                case .incompletePlaceholders(let missing, _):
+                    missingPlaceholdersByTone[tone] = missing
+                    message = "部分脱敏标记未完整保留，已阻止自动还原。可选择「以脱敏形式复制」或重试。"
+                    return
+                }
+            }
+        } else {
+            finalUserText = rawBody
+        }
+
+        // Compute history-safe text (masks high-risk secrets & redactInHistory custom rules)
+        // and Slow Loop text (always full redacted version with placeholders).
+        let historySourceText: String
+        let historyPolishedText: String
+        let slowLoopSourceText: String
+        let slowLoopPolishedText: String
+
+        if let redaction, redaction.hasRedactions {
+            historySourceText = redactionEngine.historySafeText(from: redaction.redactedText, using: redaction.map)
+            historyPolishedText = redactionEngine.historySafeText(from: rawBody, using: redaction.map)
+            slowLoopSourceText = redaction.redactedText
+            slowLoopPolishedText = rawBody
+        } else if !privacyPreferenceStore.preferences.isEnabled
+                    && privacyPreferenceStore.preferences.protectSecretsInHistoryWhenDisabled {
+            let compiled = compiledCustomRules()
+            historySourceText = redactionEngine.maskHighRiskForHistory(sessionSourceText, customRules: compiled)
+            historyPolishedText = redactionEngine.maskHighRiskForHistory(finalUserText, customRules: compiled)
+            slowLoopSourceText = historySourceText
+            slowLoopPolishedText = historyPolishedText
+        } else {
+            historySourceText = sessionSourceText
+            historyPolishedText = finalUserText
+            slowLoopSourceText = sessionSourceText
+            slowLoopPolishedText = finalUserText
+        }
+
+        let replaceInSource = !copyOnly && !copyRedacted && origin == .selection
         let original = capturedText
         let anchorID = self.anchorID
         let route = captureRoute
         let bundle = bundleID
-        let source = sessionSourceText
         let appName = appName
         let currentAnchor = self.anchor
-        let framedText = ReplacementPlan.framed(original: original, polished: body)
+        let framedText = ReplacementPlan.framed(original: original, polished: finalUserText)
         let token = UUID()
         activeAdoptToken = token
         message = nil
@@ -387,20 +503,20 @@ final class PolishPanelModel {
                 )
                 switch outcome {
                 case .replaced:
-                    result = .done(toast: .replaced, recordedText: framedText, accessibilityDenied: false)
+                    result = .done(toast: .replaced, recordedText: historyPolishedText, accessibilityDenied: false)
                 case .unconfirmed:
                     result = .unconfirmed
                 case .failed(let failure):
-                    copyText(body)
+                    copyText(finalUserText)
                     result = .done(
                         toast: .copiedReplaceFallback,
-                        recordedText: body,
+                        recordedText: historyPolishedText,
                         accessibilityDenied: failure == .accessibilityDenied
                     )
                 }
             } else {
-                copyText(body)
-                result = .done(toast: .copied, recordedText: body, accessibilityDenied: false)
+                copyText(finalUserText)
+                result = .done(toast: .copied, recordedText: historyPolishedText, accessibilityDenied: false)
             }
 
             guard let self else { return }
@@ -420,7 +536,7 @@ final class PolishPanelModel {
             }
 
             let draft = PolishRecord.pendingDraft(
-                sourceText: source,
+                sourceText: historySourceText,
                 polishedText: recordedText,
                 tone: tone,
                 targetLocale: nil,
@@ -433,9 +549,13 @@ final class PolishPanelModel {
                 let adopted = try await AdoptPolish(records: records).execute(draft)
                 guard !Task.isCancelled, self.activeAdoptToken == token else { return }
                 self.preferenceStore.remember(tone, in: bundle)
+                self.clearRedactionSession()
                 CaptureAnchorStore.shared.clear()
                 self.onAdoptedDismiss(toast, currentAnchor)
-                onAdopted(adopted, ready)
+                var slowLoopRecord = adopted
+                slowLoopRecord.sourceText = slowLoopSourceText
+                slowLoopRecord.polishedText = slowLoopPolishedText
+                onAdopted(slowLoopRecord, ready)
             } catch is CancellationError {
                 return
             } catch {
@@ -462,9 +582,17 @@ final class PolishPanelModel {
         pendingEvents = []
         sessionID = nil
         activeCredentials = nil
+        clearRedactionSession()
         for index in cards.indices {
             cards[index].cancel()
         }
+    }
+
+    private func clearRedactionSession() {
+        sessionRedaction = nil
+        streamingDisplayBuffers = [:]
+        maskedStreamingText = [:]
+        missingPlaceholdersByTone = [:]
     }
 
     private func report(_ result: AdoptionResult) {
@@ -525,6 +653,22 @@ final class PolishPanelModel {
             guard let index = cards.firstIndex(where: { $0.tone == event.tone }) else { continue }
             let wasCompleted = cards[index].status == .completed
             cards[index].apply(event)
+            switch event.kind {
+            case .delta(let piece):
+                if var buffer = streamingDisplayBuffers[event.tone] {
+                    let emitted = buffer.append(piece)
+                    streamingDisplayBuffers[event.tone] = buffer
+                    maskedStreamingText[event.tone, default: ""].append(emitted)
+                }
+            case .finished:
+                if var buffer = streamingDisplayBuffers[event.tone] {
+                    let tail = buffer.finish()
+                    streamingDisplayBuffers[event.tone] = buffer
+                    maskedStreamingText[event.tone, default: ""].append(tail)
+                }
+            case .started, .failed:
+                break
+            }
             if !wasCompleted, cards[index].status == .completed {
                 analyze(index)
             }
@@ -555,13 +699,32 @@ final class PolishPanelModel {
     private func analyze(_ index: Int) {
         let card = cards[index]
         let sid = sessionID
-        let source = sessionSourceText
+        let redaction = sessionRedaction
+        let rawSource = redaction?.redactedText ?? sessionSourceText
         let polished = card.text
         let attempt = card.attempt
         let tone = card.tone
+        let engine = redactionEngine
         Task.detached(priority: .utility) { [weak self] in
-            let diff = WordDiffEngine.diff(original: source, polished: polished)
-            let missing = ProtectedSpanLexer.missing(source: source, polished: polished)
+            let diffSource: String
+            let diffPolished: String
+            let missingPlaceholders: [String]
+            if let redaction, redaction.hasRedactions {
+                diffSource = engine.maskedDisplayText(from: redaction.redactedText, using: redaction.map)
+                diffPolished = engine.maskedDisplayText(from: polished, using: redaction.map)
+                if case .incompletePlaceholders(let missing, _) = engine.restore(polished, using: redaction.map) {
+                    missingPlaceholders = missing
+                } else {
+                    missingPlaceholders = []
+                }
+            } else {
+                diffSource = rawSource
+                diffPolished = polished
+                missingPlaceholders = []
+            }
+            let diff = WordDiffEngine.diff(original: diffSource, polished: diffPolished)
+            let missing = ProtectedSpanLexer.missing(source: rawSource, polished: polished)
+                .filter { $0.kind != .redactionPlaceholder }
             await MainActor.run {
                 self?.applyAnalysis(
                     sessionID: sid,
@@ -569,7 +732,8 @@ final class PolishPanelModel {
                     attempt: attempt,
                     polished: polished,
                     diff: diff,
-                    missing: missing
+                    missing: missing,
+                    missingPlaceholders: missingPlaceholders
                 )
             }
         }
@@ -581,7 +745,8 @@ final class PolishPanelModel {
         attempt: Int,
         polished: String,
         diff: WordDiff,
-        missing: [ProtectedSpan]
+        missing: [ProtectedSpan],
+        missingPlaceholders: [String]
     ) {
         guard sid != nil, sid == sessionID,
               let index = cards.firstIndex(where: { $0.tone == tone }),
@@ -591,6 +756,7 @@ final class PolishPanelModel {
         else { return }
         cards[index].diff = diff
         cards[index].missingSpans = missing
+        missingPlaceholdersByTone[tone] = missingPlaceholders
         if tone == selectedTone {
             notifyCompactSizeIfNeeded()
         }

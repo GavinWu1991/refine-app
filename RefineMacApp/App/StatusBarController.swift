@@ -1,0 +1,116 @@
+import AppKit
+import RefineCore
+import RefineMacSystem
+
+/// AppKit-managed menu bar status item (`NSStatusItem`).
+///
+/// Replaces SwiftUI `MenuBarExtra`, which can silently disappear on macOS 14+ / 26+ when
+/// `NSApp.setActivationPolicy` toggles between `.accessory` and `.regular` or when macOS
+/// persists a stale `NSStatusItem Visible` preference.
+@MainActor
+final class StatusBarController: NSObject, NSMenuDelegate {
+    private let bootstrap: AppBootstrap
+    private let statusItem: NSStatusItem
+    private let menu: NSMenu
+
+    init(bootstrap: AppBootstrap) {
+        self.bootstrap = bootstrap
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        self.menu = NSMenu()
+        super.init()
+
+        statusItem.behavior = []
+        statusItem.isVisible = true
+        configureButton()
+
+        menu.autoenablesItems = false
+        menu.delegate = self
+        statusItem.menu = menu
+    }
+
+    /// Re-asserts visibility after activation policy transitions so the status item never drops.
+    func ensureVisible() {
+        if statusItem.button?.image == nil && (statusItem.button?.title.isEmpty ?? true) {
+            configureButton()
+        }
+        statusItem.isVisible = true
+    }
+
+    private func configureButton() {
+        guard let button = statusItem.button else { return }
+        button.image = AppBrandIcon.statusBarTemplateImage()
+        button.imageScaling = .scaleProportionallyDown
+        button.title = ""
+        button.toolTip = "Refine"
+    }
+
+    // MARK: - NSMenuDelegate
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        if let error = bootstrap.launchError,
+           !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let lines = GuideStatus.menuLines(
+                activeSummary: nil,
+                accessibilityGranted: true,
+                launchError: error
+            )
+            for line in lines {
+                menu.addItem(infoItem(line))
+            }
+            menu.addItem(.separator())
+            menu.addItem(actionItem("退出", action: #selector(quitApp)))
+            return
+        }
+
+        menu.addItem(actionItem("润色选中文本", action: #selector(polishSelection)))
+        menu.addItem(actionItem("历史", action: #selector(openHistory)))
+        menu.addItem(actionItem("模型与设置…", action: #selector(openSettings)))
+        menu.addItem(.separator())
+
+        let statusLines = GuideStatus.menuLines(
+            activeSummary: bootstrap.activeModelSummary,
+            accessibilityGranted: AccessibilityPermission.isTrusted()
+        )
+        for line in statusLines {
+            menu.addItem(infoItem(line))
+        }
+        menu.addItem(infoItem("热键 \(GlobalShortcutStore.current.display)"))
+        menu.addItem(.separator())
+        menu.addItem(actionItem("退出", action: #selector(quitApp)))
+    }
+
+    private func actionItem(_ title: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.isEnabled = true
+        return item
+    }
+
+    private func infoItem(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    @objc
+    private func polishSelection() {
+        Task { await bootstrap.panel?.recapture() }
+    }
+
+    @objc
+    private func openHistory() {
+        bootstrap.openHistory()
+    }
+
+    @objc
+    private func openSettings() {
+        bootstrap.openSettings()
+    }
+
+    @objc
+    private func quitApp() {
+        NSApp.terminate(nil)
+    }
+}

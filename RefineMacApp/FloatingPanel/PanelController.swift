@@ -16,7 +16,8 @@ final class PanelController {
     init(
         model: PolishPanelModel,
         capture: TextCaptureService = TextCaptureService(),
-        onOpenSettings: @escaping () -> Void
+        onOpenSettings: @escaping () -> Void,
+        onOpenRedactionLibrary: @escaping (String?) -> Void = { _ in }
     ) {
         self.model = model
         self.capture = capture
@@ -69,7 +70,8 @@ final class PanelController {
             onRecapture: { controller.recapture() },
             onClose: { controller.dismiss() },
             onNeedsKeyWindow: { controller.makeKey() },
-            onOpenSettings: onOpenSettings
+            onOpenSettings: onOpenSettings,
+            onOpenRedactionLibrary: onOpenRedactionLibrary
         ))
         controller.owner = self
     }

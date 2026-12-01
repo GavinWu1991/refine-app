@@ -49,6 +49,7 @@ enum RefineCoreChecks {
         candidatePreferencesDefaultsAndPerAppMemory()
         capturedSelectionFieldFrameSemantics()
         guideStatusFormattingAndRules()
+        runRedactionChecks()
         print("RefineCore checks passed")
     }
 }
@@ -206,7 +207,8 @@ private func openAIDeltaAndDone() {
 }
 
 private func fastLoopPromptsAreVersionThreeAndSlowLoopObligations() {
-    expect(FastLoopPrompts.version == "fast-loop-v3", "prompt version v3")
+    expect(FastLoopPrompts.version == "fast-loop-v4", "prompt version v4")
+    expect(FastLoopPrompts.system.contains("{{SECRET_API_KEY_1}}"), "system protects redaction placeholders")
     expect(FastLoopPrompts.system.contains("Tone register"), "system has tone register")
     for tone in ["casual:", "technical:", "formal:"] {
         expect(FastLoopPrompts.system.contains(tone), "system mentions \(tone)")

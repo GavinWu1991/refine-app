@@ -4,13 +4,17 @@ import RefineMacSystem
 
 struct KeySetupView: View {
     let bootstrap: AppBootstrap
+    var navigation: SettingsNavigationState = SettingsNavigationState()
 
     var body: some View {
         if let model = bootstrap.keys {
             KeySetupContent(
                 model: model,
                 shortcuts: model.shortcuts,
-                candidatePreferences: bootstrap.candidatePreferences
+                candidatePreferences: bootstrap.candidatePreferences,
+                privacyPreferences: bootstrap.privacyPreferences,
+                customRedactionLibrary: bootstrap.customRedactionLibrary,
+                navigation: navigation
             )
         } else if let error = bootstrap.launchError {
             VStack(spacing: GlassMetrics.itemSpacing) {
@@ -19,13 +23,11 @@ struct KeySetupView: View {
                 }
             }
             .padding(GlassMetrics.pagePadding)
-            .frame(minWidth: 460, minHeight: 240)
-            .background(GlassBackground(material: .thinMaterial))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ProgressView("正在启动…")
                 .padding(24)
-                .frame(minWidth: 460, minHeight: 240)
-                .background(GlassBackground(material: .thinMaterial))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -34,25 +36,66 @@ private struct KeySetupContent: View {
     @Bindable var model: KeySetupModel
     @Bindable var shortcuts: ShortcutRecorderModel
     var candidatePreferences: CandidatePreferenceStore
+    var privacyPreferences: PrivacyPreferenceStore
+    var customRedactionLibrary: CustomRedactionLibraryModel?
+    @Bindable var navigation: SettingsNavigationState
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
-                GlassSectionHeader(
-                    "设置",
-                    subtitle: GuideStatus.settingsStatus(activeSummary: model.activeModelSummary),
-                    prominent: true
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("设置")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(GuideStatus.settingsStatus(activeSummary: model.activeModelSummary))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                RefineSegmentedControl(
+                    selection: navigation.selectedTab,
+                    options: SettingsTab.allCases.map { .init(value: $0, label: $0.title) },
+                    onSelect: { next in navigation.selectedTab = next }
                 )
-                candidateInteractionCard
-                providerRoutingCard
-                modelConnectionCard
-                systemIntegrationCard
             }
-            .padding(GlassMetrics.pagePadding)
+            .padding(.horizontal, GlassMetrics.pagePadding)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+
+            RefineHairline()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
+                    switch navigation.selectedTab {
+                    case .general:
+                        candidateInteractionCard
+                        providerRoutingCard
+                        modelConnectionCard
+                        systemIntegrationCard
+                    case .privacy:
+                        PrivacySettingsView(
+                            privacyPreferences: privacyPreferences,
+                            customLibrary: customRedactionLibrary
+                        )
+                    }
+                }
+                .padding(GlassMetrics.pagePadding)
+            }
+            .scrollContentBackground(.hidden)
         }
-        .scrollContentBackground(.hidden)
-        .frame(minWidth: 500, idealWidth: 560, minHeight: 520, idealHeight: 640)
-        .background(GlassBackground(material: .thinMaterial))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(isPresented: Binding(
+            get: { customRedactionLibrary?.isLibrarySheetPresented ?? false },
+            set: { value in customRedactionLibrary?.isLibrarySheetPresented = value }
+        )) {
+            if let library = customRedactionLibrary {
+                CustomRedactionLibraryView(
+                    model: library,
+                    privacyPreferences: privacyPreferences
+                )
+            }
+        }
         .onAppear {
             model.refreshSystemState()
         }
@@ -153,7 +196,7 @@ private struct KeySetupContent: View {
     private var modelConnectionCard: some View {
         RefineSettingsGroup(icon: "network", title: "\(model.provider.displayName) 连接") {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
+                HStack(spacing: GlassMetrics.controlSpacing) {
                     ForEach(model.presets) { preset in
                         Button(preset.name) {
                             model.applyPreset(preset)
@@ -162,7 +205,7 @@ private struct KeySetupContent: View {
                         .controlSize(.small)
                         .disabled(model.isChecking)
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                     Button("恢复默认") {
                         model.resetDefaults()
                     }

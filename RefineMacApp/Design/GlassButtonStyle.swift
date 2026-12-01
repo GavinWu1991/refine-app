@@ -16,11 +16,12 @@ private struct GlassButtonLabel: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
 
     var body: some View {
         configuration.label
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
             .foregroundStyle(.primary)
             .background {
                 ZStack {
@@ -40,6 +41,24 @@ private struct GlassButtonLabel: View {
                     .allowsHitTesting(false)
             }
             .opacity(isEnabled ? 1 : 0.45)
+    }
+
+    private var horizontalPadding: CGFloat {
+        switch controlSize {
+        case .mini: 7
+        case .small: 9
+        case .large, .extraLarge: 14
+        default: 12
+        }
+    }
+
+    private var verticalPadding: CGFloat {
+        switch controlSize {
+        case .mini: 3
+        case .small: 4
+        case .large, .extraLarge: 8
+        default: 6
+        }
     }
 
     private var fill: AnyShapeStyle {
