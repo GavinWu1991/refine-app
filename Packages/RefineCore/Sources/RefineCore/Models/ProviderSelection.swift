@@ -2,22 +2,34 @@ import Foundation
 
 /// What the panel needs to know about one provider to pick it. Holds no secret.
 public struct ProviderState: Sendable, Equatable {
-    public var provider: ModelProvider
+    public var provider: ProviderPresetID
+    public var category: ProviderCategory
     public var hasKey: Bool
+    public var allowsEmptyKey: Bool
     public var hasModelName: Bool
     public var status: ConnectivityStatus
     /// ISO-8601 UTC timestamp of the last connectivity check, if any.
     public var checkedAt: String?
 
+    public var providerID: ProviderPresetID { provider }
+
+    public var isUsable: Bool {
+        (hasKey || allowsEmptyKey) && hasModelName && status == .accepted
+    }
+
     public init(
-        provider: ModelProvider,
+        provider: ProviderPresetID,
+        category: ProviderCategory? = nil,
         hasKey: Bool,
+        allowsEmptyKey: Bool = false,
         hasModelName: Bool,
         status: ConnectivityStatus,
         checkedAt: String?
     ) {
         self.provider = provider
+        self.category = category ?? ProviderCatalog.preset(for: provider)?.category ?? .custom
         self.hasKey = hasKey
+        self.allowsEmptyKey = allowsEmptyKey
         self.hasModelName = hasModelName
         self.status = status
         self.checkedAt = checkedAt
@@ -28,25 +40,71 @@ public struct ProviderState: Sendable, Equatable {
 /// Keychain and UserDefaults; the panel model only sees this protocol.
 public protocol ProviderSnapshotProviding: Sendable {
     func providerStates() -> [ProviderState]
-    func preferredProvider() -> ModelProvider?
+    func preferredProvider() -> ProviderPresetID?
 }
 
 public enum ProviderSelection {
     /// The provider a new polish session should use, or `nil` when none is usable.
     ///
-    /// 1. The preferred provider, if it has a key, a non-blank model name, and its last check was `accepted`.
+    /// 1. The preferred provider, if usable (`hasKey || allowsEmptyKey`, non-blank model, `accepted`).
     /// 2. Otherwise the usable provider with the most recent `checkedAt`.
     /// 3. Otherwise `nil`.
-    public static func choose(preferred: ModelProvider?, states: [ProviderState]) -> ModelProvider? {
-        func isUsable(_ state: ProviderState) -> Bool {
-            state.hasKey && state.hasModelName && state.status == .accepted
-        }
-        if let preferred, let state = states.first(where: { $0.provider == preferred }), isUsable(state) {
+    public static func choose(preferred: ProviderPresetID?, states: [ProviderState]) -> ProviderPresetID? {
+        if let preferred,
+           let state = states.first(where: { $0.provider == preferred }),
+           state.isUsable {
             return preferred
         }
         return states
-            .filter(isUsable)
+            .filter(\.isUsable)
             .max { ($0.checkedAt ?? "") < ($1.checkedAt ?? "") }?
             .provider
+    }
+
+    public static func resolveFast(
+        policy: ModelRoutingPolicy,
+        states: [ProviderState]
+    ) -> ResolvedRouteTarget? {
+        guard let providerID = choose(preferred: policy.fastProviderID, states: states) else {
+            return nil
+        }
+        let trimmedOverride = policy.fastModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveOverride: String? = (policy.isHybridEnabled
+            && policy.fastProviderID == providerID
+            && !(trimmedOverride?.isEmpty ?? true))
+            ? trimmedOverride
+            : nil
+        return ResolvedRouteTarget(providerID: providerID, modelOverride: effectiveOverride)
+    }
+
+    public static func isSlowLoopDisabled(policy: ModelRoutingPolicy) -> Bool {
+        policy.isHybridEnabled && policy.slowLoopRoute == .disabled
+    }
+
+    public static func resolveSlow(
+        policy: ModelRoutingPolicy,
+        fastTarget: ResolvedRouteTarget?,
+        states: [ProviderState]
+    ) -> ResolvedRouteTarget? {
+        guard policy.isHybridEnabled else {
+            return fastTarget
+        }
+        switch policy.slowLoopRoute {
+        case .followFastLoop:
+            return fastTarget
+        case .disabled:
+            return nil
+        case .custom(let providerID, let model):
+            guard let state = states.first(where: { $0.provider == providerID }),
+                  state.isUsable
+            else {
+                return nil
+            }
+            let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ResolvedRouteTarget(
+                providerID: providerID,
+                modelOverride: (trimmed?.isEmpty ?? true) ? nil : trimmed
+            )
+        }
     }
 }

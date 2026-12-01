@@ -9,23 +9,30 @@ public struct SlowLoopClient: Sendable {
 
     public func extract(source: String, polished: String, credentials: LLMCredentials) async throws -> [AcceptedKnowledge] {
         let initialUser = SlowLoopSchema.userMessage(source: source, polished: polished)
-        var useJSONObject = Self.prefersJSONObjectMode(for: credentials)
+        var useJSONObject = credentials.wireProtocol == .openaiCompatible
+            && credentials.structuredOutputMode == .jsonObject
+        let allowAutoFallback = credentials.wireProtocol == .openaiCompatible
+            && credentials.structuredOutputMode == .auto
         let first: Outcome
         do {
             first = try await complete(
                 credentials: credentials,
                 user: initialUser,
                 allowRepair: true,
-                useJSONObject: useJSONObject
+                useJSONObject: useJSONObject,
+                detectUnsupportedJSONSchema: allowAutoFallback && !useJSONObject
             )
         } catch let error as CompatibilityFallbackError {
-            guard error == .jsonSchemaUnsupported, !useJSONObject else { throw LLMError.schemaRejected }
+            guard error == .jsonSchemaUnsupported, allowAutoFallback, !useJSONObject else {
+                throw LLMError.schemaRejected
+            }
             useJSONObject = true
             let fallback = try await complete(
                 credentials: credentials,
                 user: initialUser,
                 allowRepair: false,
-                useJSONObject: true
+                useJSONObject: true,
+                detectUnsupportedJSONSchema: false
             )
             switch fallback {
             case .accepted(let points):
@@ -42,7 +49,8 @@ public struct SlowLoopClient: Sendable {
                 credentials: credentials,
                 user: SlowLoopSchema.repairMessage(previous: previous, notes: notes),
                 allowRepair: false,
-                useJSONObject: useJSONObject
+                useJSONObject: useJSONObject,
+                detectUnsupportedJSONSchema: false
             )
             switch second {
             case .accepted(let points):
@@ -57,13 +65,6 @@ public struct SlowLoopClient: Sendable {
         case jsonSchemaUnsupported
     }
 
-    private static func prefersJSONObjectMode(for credentials: LLMCredentials) -> Bool {
-        guard credentials.provider == .openai,
-              let host = credentials.baseURL.host?.lowercased()
-        else { return false }
-        return host == "deepseek.com" || host.hasSuffix(".deepseek.com")
-    }
-
     private enum Outcome {
         case accepted([AcceptedKnowledge])
         case repair(notes: String, previous: String)
@@ -73,9 +74,15 @@ public struct SlowLoopClient: Sendable {
         credentials: LLMCredentials,
         user: String,
         allowRepair: Bool,
-        useJSONObject: Bool
+        useJSONObject: Bool,
+        detectUnsupportedJSONSchema: Bool
     ) async throws -> Outcome {
-        let (text, stop) = try await request(credentials: credentials, user: user, useJSONObject: useJSONObject)
+        let (text, stop) = try await request(
+            credentials: credentials,
+            user: user,
+            useJSONObject: useJSONObject,
+            detectUnsupportedJSONSchema: detectUnsupportedJSONSchema
+        )
         if stop == .refused { throw LLMError.refused }
         let cleaned = JSONRepair.stripFences(text)
         guard let data = cleaned.data(using: .utf8) else { throw LLMError.emptyContent }
@@ -102,16 +109,31 @@ public struct SlowLoopClient: Sendable {
         case refused
     }
 
-    private func request(credentials: LLMCredentials, user: String, useJSONObject: Bool) async throws -> (String, Stop) {
-        switch credentials.provider {
-        case .openai:
-            try await openAI(credentials: credentials, user: user, useJSONObject: useJSONObject)
+    private func request(
+        credentials: LLMCredentials,
+        user: String,
+        useJSONObject: Bool,
+        detectUnsupportedJSONSchema: Bool
+    ) async throws -> (String, Stop) {
+        switch credentials.wireProtocol {
+        case .openaiCompatible:
+            try await openAI(
+                credentials: credentials,
+                user: user,
+                useJSONObject: useJSONObject,
+                detectUnsupportedJSONSchema: detectUnsupportedJSONSchema
+            )
         case .anthropic:
             try await anthropic(credentials: credentials, user: user)
         }
     }
 
-    private func openAI(credentials: LLMCredentials, user: String, useJSONObject: Bool) async throws -> (String, Stop) {
+    private func openAI(
+        credentials: LLMCredentials,
+        user: String,
+        useJSONObject: Bool,
+        detectUnsupportedJSONSchema: Bool
+    ) async throws -> (String, Stop) {
         guard let url = LLMHTTP.endpoint(base: credentials.baseURL, path: "chat/completions") else {
             throw LLMError.invalidURL
         }
@@ -136,11 +158,16 @@ public struct SlowLoopClient: Sendable {
             ],
             "response_format": responseFormat,
         ]
+        var headers: [String: String] = [:]
+        let trimmedKey = credentials.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            headers["Authorization"] = "Bearer \(trimmedKey)"
+        }
         let object = try await post(
             url: url,
             body: body,
-            headers: ["Authorization": "Bearer \(credentials.apiKey)"],
-            detectUnsupportedJSONSchema: !useJSONObject
+            headers: headers,
+            detectUnsupportedJSONSchema: detectUnsupportedJSONSchema
         )
         let choice = (object["choices"] as? [[String: Any]])?.first
         let message = choice?["message"] as? [String: Any]
@@ -209,7 +236,8 @@ public struct SlowLoopClient: Sendable {
             let bodyText = String(data: data.prefix(4_000), encoding: .utf8) ?? ""
             if http.statusCode == 400 {
                 if detectUnsupportedJSONSchema,
-                   bodyText.localizedCaseInsensitiveContains("json_schema") {
+                   bodyText.localizedCaseInsensitiveContains("json_schema")
+                    || bodyText.localizedCaseInsensitiveContains("response_format") {
                     throw CompatibilityFallbackError.jsonSchemaUnsupported
                 }
                 throw LLMError.schemaRejected

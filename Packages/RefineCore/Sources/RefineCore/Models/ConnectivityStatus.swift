@@ -3,6 +3,7 @@ import Foundation
 public enum ConnectivityStatus: String, Sendable, Equatable, Codable {
     case notChecked
     case accepted
+    case noModelsInstalled
     case rejected
     case unreachable
 

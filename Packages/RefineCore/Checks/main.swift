@@ -50,6 +50,7 @@ enum RefineCoreChecks {
         capturedSelectionFieldFrameSemantics()
         guideStatusFormattingAndRules()
         runRedactionChecks()
+        await runMultiProviderChecks()
         print("RefineCore checks passed")
     }
 }

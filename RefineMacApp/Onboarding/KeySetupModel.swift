@@ -2,25 +2,18 @@ import Foundation
 import RefineCore
 import RefineMacSystem
 
-struct EndpointPreset: Identifiable, Sendable, Equatable {
-    var id: String { name }
-    var name: String
-    var baseURL: String
-    var model: String
+enum SlowLoopMode: String, CaseIterable, Identifiable {
+    case followFastLoop
+    case custom
+    case disabled
 
-    static func presets(for provider: ModelProvider) -> [EndpointPreset] {
-        switch provider {
-        case .openai:
-            [
-                EndpointPreset(name: "OpenAI 官方", baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini"),
-                EndpointPreset(name: "DeepSeek", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat"),
-                EndpointPreset(name: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini"),
-                EndpointPreset(name: "本地 Ollama", baseURL: "http://localhost:11434/v1", model: "llama3.2"),
-            ]
-        case .anthropic:
-            [
-                EndpointPreset(name: "Anthropic 官方", baseURL: "https://api.anthropic.com", model: "claude-sonnet-4-5"),
-            ]
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .followFastLoop: "跟随快速润色"
+        case .custom: "指定平台"
+        case .disabled: "关闭后台提炼"
         }
     }
 }
@@ -28,28 +21,36 @@ struct EndpointPreset: Identifiable, Sendable, Equatable {
 @MainActor
 @Observable
 final class KeySetupModel {
-    var provider: ModelProvider = .openai
+    var selectedCategory: ProviderCategory = .cloud
+    var provider: ProviderPresetID = .openai
     var baseURL = ""
     var modelName = ""
     var draftKey = ""
+    var allowUnauthenticatedRemote = false
+
+    var isHybridEnabled = false
+    var fastProviderID: ProviderPresetID?
+    var fastModelOverride = ""
+    var slowLoopMode: SlowLoopMode = .followFastLoop
+    var slowProviderID: ProviderPresetID?
+    var slowModelOverride = ""
+
     private(set) var hasStoredKey = false
     private(set) var maskedKey = ""
     private(set) var status: ConnectivityStatus = .notChecked
     private(set) var lastCheckedAt: String?
-    private(set) var checkingProvider: ModelProvider?
+    private(set) var discoveredModels: [String] = []
+    private(set) var checkingProvider: ProviderPresetID?
     private(set) var message: String?
     private(set) var messageTone: GlassStatusTone = .neutral
-    /// Providers that currently have a key in the Keychain. Used to limit the default-provider picker.
-    private(set) var keyedProviders: Set<ModelProvider> = []
     private(set) var providerStates: [ProviderState] = []
-    private(set) var preferredProvider: ModelProvider?
     private(set) var accessibilityTrusted = AccessibilityPermission.isTrusted()
     var onCredentialsChanged: () -> Void = {}
 
     private let store: any APIKeyStore
     private let preferences: UserDefaultsProviderPreferences
     private let probe = ConnectivityProbe()
-    private var probeTask: Task<ConnectivityStatus, Never>?
+    private var probeTask: Task<ConnectivityProbeResult, Never>?
     private var probeToken: UUID?
     let shortcuts = ShortcutRecorderModel()
 
@@ -64,25 +65,122 @@ final class KeySetupModel {
     init(store: any APIKeyStore, preferences: UserDefaultsProviderPreferences) {
         self.store = store
         self.preferences = preferences
-        self.preferredProvider = preferences.preferredProvider()
+        loadRoutingFields()
         refreshProviderStates()
+        if let activeID = activeFastTarget?.providerID {
+            provider = activeID
+            selectedCategory = ProviderCatalog.preset(for: activeID)?.category ?? .cloud
+        }
         loadFields()
     }
 
-    var activeProvider: ModelProvider? {
-        ProviderSelection.choose(preferred: preferredProvider, states: providerStates)
+    var currentPreset: ProviderPreset {
+        ProviderCatalog.preset(for: provider) ?? ProviderCatalog.allPresets[0]
     }
 
-    var activeModelSummary: String? {
-        guard let active = activeProvider else { return nil }
-        return GuideStatus.summary(
-            providerName: active.displayName,
-            modelName: preferences.model(for: active)
+    var categoryPresets: [ProviderPreset] {
+        ProviderCatalog.presets(in: selectedCategory)
+    }
+
+    var routingPolicy: ModelRoutingPolicy {
+        let slowRoute: SlowLoopRoute
+        if !isHybridEnabled {
+            slowRoute = .followFastLoop
+        } else {
+            switch slowLoopMode {
+            case .followFastLoop:
+                slowRoute = .followFastLoop
+            case .disabled:
+                slowRoute = .disabled
+            case .custom:
+                if let slowProviderID {
+                    let trimmed = slowModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+                    slowRoute = .custom(providerID: slowProviderID, model: trimmed.isEmpty ? nil : trimmed)
+                } else {
+                    slowRoute = .followFastLoop
+                }
+            }
+        }
+        let trimmedFast = fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ModelRoutingPolicy(
+            isHybridEnabled: isHybridEnabled,
+            fastProviderID: fastProviderID,
+            fastModelOverride: trimmedFast.isEmpty ? nil : trimmedFast,
+            slowLoopRoute: slowRoute
         )
     }
 
-    var presets: [EndpointPreset] {
-        EndpointPreset.presets(for: provider)
+    var activeFastTarget: ResolvedRouteTarget? {
+        ProviderSelection.resolveFast(policy: routingPolicy, states: providerStates)
+    }
+
+    var activeSlowTarget: ResolvedRouteTarget? {
+        ProviderSelection.resolveSlow(policy: routingPolicy, fastTarget: activeFastTarget, states: providerStates)
+    }
+
+    var isSlowDisabled: Bool {
+        ProviderSelection.isSlowLoopDisabled(policy: routingPolicy)
+    }
+
+    var activeProvider: ProviderPresetID? {
+        activeFastTarget?.providerID
+    }
+
+    var activeModelSummary: String? {
+        guard let fast = activeFastTarget else { return nil }
+        let fastModel = fast.modelOverride ?? preferences.model(for: fast.providerID)
+        guard let base = GuideStatus.summary(
+            providerName: fast.providerID.displayName,
+            modelName: fastModel
+        ) else { return nil }
+        if !isHybridEnabled {
+            return base
+        }
+        if isSlowDisabled {
+            return "\(base)（提炼已关闭）"
+        }
+        if case .custom = routingPolicy.slowLoopRoute {
+            if let slow = activeSlowTarget {
+                return "\(base) / 提炼：\(slow.providerID.displayName)"
+            }
+            return "\(base)（提炼未就绪）"
+        }
+        return base
+    }
+
+    var usableProviders: [ProviderPreset] {
+        ProviderCatalog.allPresets.filter { state(for: $0.id).isUsable }
+    }
+
+    var selectableRouteProviders: [ProviderPreset] {
+        ProviderCatalog.allPresets.filter {
+            let s = state(for: $0.id)
+            return s.isUsable || s.hasKey || s.allowsEmptyKey
+        }
+    }
+
+    func routeOptions(including selected: ProviderPresetID?) -> [ProviderPreset] {
+        var list = selectableRouteProviders
+        if let selected,
+           !list.contains(where: { $0.id == selected }),
+           let preset = ProviderCatalog.preset(for: selected) {
+            list.append(preset)
+        }
+        return list
+    }
+
+    var isCurrentLoopback: Bool {
+        EndpointPolicy.validateURL(baseURL).map(EndpointPolicy.isLoopbackHost) ?? false
+    }
+
+    var needsNonLoopbackConfirmation: Bool {
+        currentPreset.category != .cloud
+            && EndpointPolicy.validateURL(baseURL) != nil
+            && !isCurrentLoopback
+    }
+
+    var canRecheck: Bool {
+        !isChecking && (hasStoredKey || currentPreset.category != .cloud)
     }
 
     var hasUnsavedEndpointEdits: Bool {
@@ -92,50 +190,116 @@ final class KeySetupModel {
         return !trimmedKey.isEmpty
             || trimmedBase != preferences.baseURL(for: provider)
             || trimmedModel != preferences.model(for: provider)
+            || allowUnauthenticatedRemote != preferences.allowUnauthenticatedRemote(for: provider)
     }
 
-    func state(for target: ModelProvider) -> ProviderState {
+    func state(for target: ProviderPresetID) -> ProviderState {
         providerStates.first { $0.provider == target } ?? ProviderState(
             provider: target,
+            category: ProviderCatalog.preset(for: target)?.category ?? .custom,
             hasKey: false,
+            allowsEmptyKey: false,
             hasModelName: false,
             status: .notChecked,
             checkedAt: nil
         )
     }
 
-    func statusLabel(for target: ModelProvider) -> String {
-        let state = state(for: target)
-        return Self.statusText(hasKey: state.hasKey, status: state.status)
+    func statusLabel(for target: ProviderPresetID) -> String {
+        Self.statusText(for: state(for: target))
+    }
+
+    func statusTone(for target: ProviderPresetID) -> GlassStatusTone {
+        Self.statusTone(for: state(for: target))
     }
 
     var statusText: String {
-        Self.statusText(hasKey: hasStoredKey, status: status)
+        Self.statusText(for: state(for: provider))
     }
 
-    /// Picks the default provider used by new polish sessions. `nil` means automatic.
-    func setPreferredProvider(_ provider: ModelProvider?) {
-        preferences.savePreferredProvider(provider)
-        preferredProvider = provider
-        onCredentialsChanged()
+    var currentStatusTone: GlassStatusTone {
+        Self.statusTone(for: state(for: provider))
     }
 
-    func selectProvider(_ next: ModelProvider) {
+    func roleBadge(for target: ProviderPresetID) -> String? {
+        if activeFastTarget?.providerID == target {
+            if isHybridEnabled && !isSlowDisabled && activeSlowTarget?.providerID == target {
+                return "Fast/Slow"
+            }
+            return isHybridEnabled ? "Fast" : "生效中"
+        }
+        if isHybridEnabled && !isSlowDisabled && activeSlowTarget?.providerID == target {
+            return "Slow"
+        }
+        return nil
+    }
+
+    func selectCategory(_ category: ProviderCategory) {
+        guard selectedCategory != category else { return }
+        selectedCategory = category
+        let presets = ProviderCatalog.presets(in: category)
+        if !presets.contains(where: { $0.id == provider }), let first = presets.first {
+            selectProvider(first.id)
+        }
+    }
+
+    func selectProvider(_ next: ProviderPresetID) {
         guard provider != next else { return }
         provider = next
+        if let cat = ProviderCatalog.preset(for: next)?.category {
+            selectedCategory = cat
+        }
         loadFields()
     }
 
-    func applyPreset(_ preset: EndpointPreset) {
-        baseURL = preset.baseURL
-        modelName = preset.model
-        setMessage("已填入「\(preset.name)」预设，请点击「保存并检查」生效。", tone: .neutral)
+    func selectModel(_ id: String) {
+        modelName = id
+        setMessage("已选择模型「\(id)」，请点击「保存并测试」应用。", tone: .neutral)
     }
 
     func resetDefaults() {
-        baseURL = provider.defaultBaseURL.absoluteString
-        modelName = provider.defaultModel
-        setMessage("已恢复 \(provider.displayName) 默认地址与模型，请点击「保存并检查」生效。", tone: .neutral)
+        baseURL = currentPreset.defaultBaseURL.absoluteString
+        modelName = currentPreset.defaultModel
+        allowUnauthenticatedRemote = false
+        setMessage("已恢复 \(currentPreset.displayName) 默认地址与推荐模型，请点击「保存并测试」生效。", tone: .neutral)
+    }
+
+    func setPreferredProvider(_ provider: ProviderPresetID?) {
+        fastProviderID = provider
+        persistRoutingChanges()
+    }
+
+    func setHybridEnabled(_ enabled: Bool) {
+        isHybridEnabled = enabled
+        if enabled && slowLoopMode == .custom && slowProviderID == nil {
+            slowProviderID = usableProviders.first(where: { $0.id != activeFastTarget?.providerID })?.id
+                ?? usableProviders.first?.id
+        }
+        persistRoutingChanges()
+    }
+
+    func setFastModelOverride(_ value: String) {
+        fastModelOverride = value
+        persistRoutingChanges()
+    }
+
+    func setSlowLoopMode(_ mode: SlowLoopMode) {
+        slowLoopMode = mode
+        if mode == .custom && slowProviderID == nil {
+            slowProviderID = usableProviders.first(where: { $0.id != activeFastTarget?.providerID })?.id
+                ?? usableProviders.first?.id
+        }
+        persistRoutingChanges()
+    }
+
+    func setSlowProvider(_ provider: ProviderPresetID?) {
+        slowProviderID = provider
+        persistRoutingChanges()
+    }
+
+    func setSlowModelOverride(_ value: String) {
+        slowModelOverride = value
+        persistRoutingChanges()
     }
 
     func refreshSystemState() {
@@ -143,8 +307,7 @@ final class KeySetupModel {
         refreshProviderStates()
     }
 
-    /// Cancels an in-flight connectivity probe when the Settings window closes so an unfinished check
-    /// cannot later mark a provider as connected or leave controls locked on reopen.
+    /// Cancels an in-flight connectivity probe when the Settings window closes.
     func cancelPendingCheck() {
         guard isChecking else { return }
         probeTask?.cancel()
@@ -159,6 +322,8 @@ final class KeySetupModel {
     func loadFields() {
         baseURL = preferences.baseURL(for: provider)
         modelName = preferences.model(for: provider)
+        allowUnauthenticatedRemote = preferences.allowUnauthenticatedRemote(for: provider)
+        discoveredModels = preferences.discoveredModels(for: provider)
         draftKey = ""
         status = preferences.connectivityStatus(for: provider)
         lastCheckedAt = preferences.connectivityCheckedAt(for: provider)
@@ -180,7 +345,10 @@ final class KeySetupModel {
     func save() async {
         guard !isChecking else { return }
         let targetProvider = provider
-        guard let validated = validateEndpoint() else { return }
+        let preset = ProviderCatalog.preset(for: targetProvider) ?? currentPreset
+        guard let validated = validateEndpoint(preset: preset, allowBlankLocalModel: preset.category == .local) else {
+            return
+        }
 
         let enteredKey = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
@@ -193,25 +361,36 @@ final class KeySetupModel {
                 !existing.isEmpty {
                 effectiveKey = existing
             } else {
-                setMessage("请输入 API Key（本地 Ollama 可填入任意占位符如 ollama）。", tone: .warning)
+                effectiveKey = ""
+            }
+
+            if let error = EndpointPolicy.validateCredentialsRequirement(
+                preset: preset,
+                url: validated.url,
+                effectiveAPIKey: effectiveKey,
+                allowUnauthenticatedRemote: allowUnauthenticatedRemote
+            ) {
+                reportCredentialValidationError(error, preset: preset)
                 return
             }
 
             baseURL = validated.baseURLString
             modelName = validated.model
             preferences.save(baseURL: validated.baseURLString, model: validated.model, provider: targetProvider)
+            preferences.saveAllowUnauthenticatedRemote(allowUnauthenticatedRemote, for: targetProvider)
             preferences.saveConnectivity(.notChecked, at: Timestamp.string(), provider: targetProvider)
             refreshProviderStates()
             draftKey = ""
-            hasStoredKey = true
-            maskedKey = KeyMask.display(effectiveKey)
+            hasStoredKey = !effectiveKey.isEmpty
+            maskedKey = effectiveKey.isEmpty ? "" : KeyMask.display(effectiveKey)
             status = .notChecked
             lastCheckedAt = preferences.connectivityCheckedAt(for: targetProvider)
-            setMessage("配置已保存，正在检查连通性…", tone: .neutral)
+            setMessage("配置已保存，正在测试连通性与模型列表…", tone: .neutral)
             onCredentialsChanged()
 
             await runProbe(
                 provider: targetProvider,
+                preset: preset,
                 apiKey: effectiveKey,
                 baseURL: validated.url,
                 model: validated.model
@@ -224,30 +403,44 @@ final class KeySetupModel {
     func recheck() async {
         guard !isChecking else { return }
         let targetProvider = provider
-        guard let validated = validateEndpoint() else { return }
+        let preset = ProviderCatalog.preset(for: targetProvider) ?? currentPreset
+        guard let validated = validateEndpoint(preset: preset, allowBlankLocalModel: preset.category == .local) else {
+            return
+        }
 
         do {
-            guard let key = try store.load(provider: targetProvider)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !key.isEmpty
-            else {
-                clearLocalKey(clearStoredConnectivity: true)
-                refreshProviderStates()
-                setMessage("尚未配置 API Key。", tone: .warning)
-                onCredentialsChanged()
+            let effectiveKey = try store.load(provider: targetProvider)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let error = EndpointPolicy.validateCredentialsRequirement(
+                preset: preset,
+                url: validated.url,
+                effectiveAPIKey: effectiveKey,
+                allowUnauthenticatedRemote: allowUnauthenticatedRemote
+            ) {
+                if error == .missingAPIKey {
+                    clearLocalKey(clearStoredConnectivity: true)
+                    refreshProviderStates()
+                    onCredentialsChanged()
+                }
+                reportCredentialValidationError(error, preset: preset)
                 return
             }
+
             baseURL = validated.baseURLString
             modelName = validated.model
             preferences.save(baseURL: validated.baseURLString, model: validated.model, provider: targetProvider)
+            preferences.saveAllowUnauthenticatedRemote(allowUnauthenticatedRemote, for: targetProvider)
             preferences.saveConnectivity(.notChecked, at: Timestamp.string(), provider: targetProvider)
             refreshProviderStates()
             status = .notChecked
             lastCheckedAt = preferences.connectivityCheckedAt(for: targetProvider)
-            setMessage("正在检查连通性…", tone: .neutral)
+            setMessage("正在测试连通性与发现模型…", tone: .neutral)
             onCredentialsChanged()
+
             await runProbe(
                 provider: targetProvider,
-                apiKey: key,
+                preset: preset,
+                apiKey: effectiveKey,
                 baseURL: validated.url,
                 model: validated.model
             )
@@ -263,40 +456,55 @@ final class KeySetupModel {
             try store.delete(provider: targetProvider)
             clearLocalKey(clearStoredConnectivity: true)
             refreshProviderStates()
-            if preferredProvider == targetProvider {
-                preferences.savePreferredProvider(nil)
-                preferredProvider = nil
+            if fastProviderID == targetProvider && !state(for: targetProvider).allowsEmptyKey {
+                fastProviderID = nil
             }
+            if slowProviderID == targetProvider && !state(for: targetProvider).allowsEmptyKey {
+                slowProviderID = nil
+            }
+            persistRoutingChanges()
             setMessage("已从登录钥匙串删除 \(targetProvider.displayName) 的密钥。", tone: .neutral)
-            onCredentialsChanged()
         } catch {
             setMessage(userMessage(for: error), tone: .negative)
         }
     }
 
-    private func validateEndpoint() -> (baseURLString: String, url: URL, model: String)? {
+    private func validateEndpoint(
+        preset: ProviderPreset,
+        allowBlankLocalModel: Bool
+    ) -> (baseURLString: String, url: URL, model: String)? {
         let trimmedBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let components = URLComponents(string: trimmedBase),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host,
-              !host.isEmpty,
-              let url = components.url
-        else {
-            setMessage("Base URL 格式无效，请填写以 http:// 或 https:// 开头的地址。", tone: .warning)
+        guard let url = EndpointPolicy.validateURL(trimmedBase) else {
+            setMessage("端点地址格式无效，请填写以 http:// 或 https:// 开头的有效地址。", tone: .warning)
             return nil
         }
 
         let trimmedModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedModel.isEmpty else {
-            setMessage("请填写模型 ID（例如 \(provider.defaultModel)）。", tone: .warning)
+        if trimmedModel.isEmpty && !allowBlankLocalModel {
+            let example = preset.defaultModel.isEmpty ? "model-id" : preset.defaultModel
+            setMessage("请填写或选择模型 ID（例如 \(example)）。", tone: .warning)
             return nil
         }
         return (trimmedBase, url, trimmedModel)
     }
 
+    private func reportCredentialValidationError(
+        _ error: EndpointValidationError,
+        preset: ProviderPreset
+    ) {
+        switch error {
+        case .invalidURL:
+            setMessage("端点地址格式无效，请填写以 http:// 或 https:// 开头的有效地址。", tone: .warning)
+        case .missingAPIKey:
+            setMessage("请输入 \(preset.displayName) 的 API Key。", tone: .warning)
+        case .unauthenticatedRemoteRequiresConfirmation:
+            setMessage("当前地址不是本机环回地址，请填写 API Key，或先勾选下方的无密钥访问风险确认。", tone: .warning)
+        }
+    }
+
     private func runProbe(
-        provider targetProvider: ModelProvider,
+        provider targetProvider: ProviderPresetID,
+        preset: ProviderPreset,
         apiKey: String,
         baseURL: URL,
         model: String
@@ -307,13 +515,17 @@ final class KeySetupModel {
 
         let credentials = LLMCredentials(
             provider: targetProvider,
+            wireProtocol: preset.wireProtocol,
             apiKey: apiKey,
             baseURL: baseURL,
-            model: model
+            model: model,
+            structuredOutputMode: preset.structuredOutputMode,
+            supportsStreamObfuscationOption: preset.supportsStreamObfuscationOption
         )
         let probe = self.probe
+        let category = preset.category
         let task = Task {
-            await probe.check(credentials)
+            await probe.probe(credentials, category: category)
         }
         probeTask = task
         defer {
@@ -327,17 +539,70 @@ final class KeySetupModel {
         let result = await task.value
         guard !Task.isCancelled, probeToken == token else { return }
 
+        if result.modelDiscoverySupported {
+            preferences.saveDiscoveredModels(result.discoveredModels, for: targetProvider)
+        }
+
+        var effectiveModel = model
+        var effectiveStatus = result.status
+        if effectiveModel.isEmpty, let firstDiscovered = result.discoveredModels.first {
+            effectiveModel = firstDiscovered
+            preferences.save(baseURL: baseURL.absoluteString, model: effectiveModel, provider: targetProvider)
+            if provider == targetProvider {
+                modelName = effectiveModel
+            }
+        }
+
+        if effectiveStatus == .accepted && effectiveModel.isEmpty {
+            effectiveStatus = .notChecked
+        }
+
         let checkedAt = Timestamp.string()
-        preferences.saveConnectivity(result, at: checkedAt, provider: targetProvider)
+        preferences.saveConnectivity(effectiveStatus, at: checkedAt, provider: targetProvider)
         refreshProviderStates()
+
         if provider == targetProvider {
-            status = result
+            status = effectiveStatus
             lastCheckedAt = checkedAt
+            if result.modelDiscoverySupported {
+                discoveredModels = result.discoveredModels
+            }
             setMessage(
-                Self.probeFeedback(for: result, provider: targetProvider, model: model),
-                tone: Self.probeTone(for: result)
+                Self.probeFeedback(
+                    result: result,
+                    effectiveStatus: effectiveStatus,
+                    preset: preset,
+                    model: effectiveModel
+                ),
+                tone: Self.probeTone(for: effectiveStatus)
             )
         }
+        onCredentialsChanged()
+    }
+
+    private func loadRoutingFields() {
+        let policy = preferences.routingPolicy()
+        isHybridEnabled = policy.isHybridEnabled
+        fastProviderID = policy.fastProviderID
+        fastModelOverride = policy.fastModelOverride ?? ""
+        switch policy.slowLoopRoute {
+        case .followFastLoop:
+            slowLoopMode = .followFastLoop
+            slowProviderID = nil
+            slowModelOverride = ""
+        case .disabled:
+            slowLoopMode = .disabled
+            slowProviderID = nil
+            slowModelOverride = ""
+        case .custom(let id, let model):
+            slowLoopMode = .custom
+            slowProviderID = id
+            slowModelOverride = model ?? ""
+        }
+    }
+
+    private func persistRoutingChanges() {
+        preferences.saveRoutingPolicy(routingPolicy)
         onCredentialsChanged()
     }
 
@@ -346,41 +611,9 @@ final class KeySetupModel {
         messageTone = tone
     }
 
-    private static func probeTone(for status: ConnectivityStatus) -> GlassStatusTone {
-        switch status {
-        case .accepted: .positive
-        case .rejected: .negative
-        case .unreachable: .warning
-        case .notChecked: .neutral
-        }
-    }
-
     private func refreshProviderStates() {
-        var keyed: Set<ModelProvider> = []
-        var states: [ProviderState] = []
-        for item in ModelProvider.allCases {
-            let stored = try? store.load(provider: item)
-            let hasKey = stored.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
-            let hasModelName = !preferences.model(for: item)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .isEmpty
-            if hasKey {
-                keyed.insert(item)
-            }
-            states.append(ProviderState(
-                provider: item,
-                hasKey: hasKey,
-                hasModelName: hasModelName,
-                status: preferences.connectivityStatus(for: item),
-                checkedAt: preferences.connectivityCheckedAt(for: item)
-            ))
-        }
-        keyedProviders = keyed
-        providerStates = states
-        if let preferred = preferredProvider, !keyed.contains(preferred) {
-            preferences.savePreferredProvider(nil)
-            preferredProvider = nil
-        }
+        let snapshot = LiveProviderSnapshot(keys: store, preferences: preferences)
+        providerStates = snapshot.providerStates()
     }
 
     private func clearLocalKey(clearStoredConnectivity: Bool) {
@@ -389,34 +622,75 @@ final class KeySetupModel {
         }
         hasStoredKey = false
         maskedKey = ""
-        status = .notChecked
-        lastCheckedAt = nil
+        if clearStoredConnectivity {
+            status = .notChecked
+            lastCheckedAt = nil
+        }
         draftKey = ""
     }
 
-    private static func statusText(hasKey: Bool, status: ConnectivityStatus) -> String {
-        if !hasKey { return "尚未配置" }
+    private static func probeTone(for status: ConnectivityStatus) -> GlassStatusTone {
         switch status {
+        case .accepted: .positive
+        case .rejected: .negative
+        case .unreachable, .noModelsInstalled: .warning
+        case .notChecked: .neutral
+        }
+    }
+
+    private static func statusText(for state: ProviderState) -> String {
+        if !state.hasKey && !state.allowsEmptyKey {
+            return "尚未配置"
+        }
+        switch state.status {
         case .notChecked: return "尚未检查"
-        case .accepted: return "已连通"
+        case .accepted: return state.hasModelName ? "已连通" : "待选模型"
+        case .noModelsInstalled: return "无可用模型"
         case .rejected: return "被拒绝"
         case .unreachable: return "联系不上"
         }
     }
 
+    private static func statusTone(for state: ProviderState) -> GlassStatusTone {
+        guard state.hasKey || state.allowsEmptyKey else { return .neutral }
+        switch state.status {
+        case .accepted: return state.hasModelName ? .positive : .warning
+        case .rejected: return .negative
+        case .unreachable, .noModelsInstalled: return .warning
+        case .notChecked: return .neutral
+        }
+    }
+
     private static func probeFeedback(
-        for status: ConnectivityStatus,
-        provider: ModelProvider,
+        result: ConnectivityProbeResult,
+        effectiveStatus: ConnectivityStatus,
+        preset: ProviderPreset,
         model: String
     ) -> String {
-        switch status {
-        case .accepted:
-            return "\(provider.displayName)（\(model)）连通成功，已可用于润色。"
-        case .rejected:
+        if effectiveStatus == .accepted {
+            if result.modelDiscoverySupported && !result.discoveredModels.isEmpty {
+                return "\(preset.displayName)（\(model)）连通成功，已发现 \(result.discoveredModels.count) 个可用模型。"
+            }
+            if !result.modelDiscoverySupported {
+                return "\(preset.displayName)（\(model)）连通成功。该服务未提供模型列表接口，可直接使用推荐或手填模型。"
+            }
+            return "\(preset.displayName)（\(model)）连通成功，已可用于润色。"
+        }
+        switch result.failureKind {
+        case .noModelsInstalled:
+            return "\(preset.displayName) 本地服务已启动，但尚未检测到已安装模型，请先在本机拉取或加载模型（如 qwen2.5:1.5b）。"
+        case .localServiceOffline:
+            return "无法连接到本机服务，请确认 \(preset.displayName) 已启动并监听当前端口与地址。"
+        case .authRejected:
             return "认证被拒绝（HTTP 401/403），请检查 API Key 权限或账户状态。"
+        case .invalidURL:
+            return "端点地址格式无效，请检查后重试。"
         case .unreachable:
-            return "无法连接到该 Base URL，请检查网络、代理或端点地址。"
-        case .notChecked:
+            return "无法连接到该端点地址，请检查网络、代理或服务状态。"
+        case nil:
+            if effectiveStatus == .notChecked && model.isEmpty {
+                return "服务已连通，但尚未填写模型 ID，请从推荐列表或手动输入模型名。"
+            }
             return "尚未检查连通性。"
         }
     }

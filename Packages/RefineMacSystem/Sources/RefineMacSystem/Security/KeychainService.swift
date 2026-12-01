@@ -22,7 +22,7 @@ public enum KeychainError: Error, Sendable, Equatable {
 public struct KeychainService: APIKeyStore, Sendable {
     public init() {}
 
-    public func load(provider: ModelProvider) throws -> String? {
+    public func load(provider: ProviderPresetID) throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: AppIdentity.keychainService,
@@ -45,7 +45,7 @@ public struct KeychainService: APIKeyStore, Sendable {
         }
     }
 
-    public func save(key: String, provider: ModelProvider) throws {
+    public func save(key: String, provider: ProviderPresetID) throws {
         let data = Data(key.utf8)
         let lookup: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -73,7 +73,7 @@ public struct KeychainService: APIKeyStore, Sendable {
         }
     }
 
-    public func delete(provider: ModelProvider) throws {
+    public func delete(provider: ProviderPresetID) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: AppIdentity.keychainService,

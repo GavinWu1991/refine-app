@@ -15,6 +15,7 @@ enum RefineStorageChecks {
             try await archiveReadSetAndPerformance()
             try await hideRestoreAndReplacedCause()
             try await v4CustomRedactionRulesAndHistoryNonLeakage()
+            try await slowLoopDisabledPersistsNotStarted()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -778,4 +779,39 @@ private func v4CustomRedactionRulesAndHistoryNonLeakage() async throws {
     _ = try await AdoptPolish(records: records).execute(draft)
     expect(try await records.search("ftsnonleak9876543210", limit: 10).isEmpty, "plaintext secret never appears in FTS5 search")
     expect(try await records.search("rotate", limit: 10).count == 1, "non-secret words remain searchable in FTS5")
+}
+
+private func slowLoopDisabledPersistsNotStarted() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-tests-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    let draft = PolishRecord.pendingDraft(
+        sourceText: "raw draft",
+        polishedText: "polished draft",
+        tone: .casual,
+        targetLocale: nil,
+        provider: .ollama,
+        model: "qwen2.5:1.5b",
+        sourceAppBundleID: nil,
+        sourceAppName: nil
+    )
+    let adopted = try await AdoptPolish(records: records).execute(
+        draft,
+        at: "2026-12-01T10:00:00Z",
+        startExtraction: false
+    )
+    expect(adopted.adoptionState == AdoptionState.adopted, "adopted state persisted")
+    expect(adopted.extractionState == ExtractionState.notStarted, "disabled slow loop persists not_started")
+    expect(adopted.provider == ProviderPresetID.ollama.rawValue, "local preset rawValue persisted")
+
+    try await records.failStaleExtractions(
+        olderThan: "2099-01-01T00:00:00Z",
+        at: "2026-12-01T11:00:00Z"
+    )
+    let reloaded = try await records.record(id: adopted.id)
+    expect(reloaded?.extractionState == ExtractionState.notStarted, "stale sweep leaves not_started untouched")
 }

@@ -37,19 +37,26 @@ final class AppBootstrap {
             let keys = KeychainService()
             let preferences = UserDefaultsProviderPreferences()
             let credentials = LiveCredentials(keys: keys, preferences: preferences)
-            let loadCurrentCredentials: @Sendable () -> LLMCredentials? = {
+            let loadSlowLoopCredentials: @Sendable () -> LLMCredentials? = {
                 let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences)
-                guard let provider = ProviderSelection.choose(
-                    preferred: snapshot.preferredProvider(),
-                    states: snapshot.providerStates()
+                let states = snapshot.providerStates()
+                let policy = preferences.routingPolicy()
+                if ProviderSelection.isSlowLoopDisabled(policy: policy) {
+                    return nil
+                }
+                let fast = ProviderSelection.resolveFast(policy: policy, states: states)
+                guard let slow = ProviderSelection.resolveSlow(
+                    policy: policy,
+                    fastTarget: fast,
+                    states: states
                 ) else {
                     return nil
                 }
-                return try? credentials.credentials(for: provider)
+                return try? credentials.credentials(for: slow.providerID, modelOverride: slow.modelOverride)
             }
             let extractor = ExtractKnowledge(
                 records: records,
-                loadCredentials: loadCurrentCredentials
+                loadCredentials: loadSlowLoopCredentials
             )
             let learning = LearningCoordinator(
                 extract: extractor,
@@ -87,6 +94,10 @@ final class AppBootstrap {
                     replacer: TextReplacementService(),
                     preferenceStore: candidatePreferences,
                     privacyPreferenceStore: privacyPreferences,
+                    routingPolicyProvider: {
+                        preferences.routingPolicy()
+                    },
+                    slowCredentialsProvider: loadSlowLoopCredentials,
                     compiledCustomRules: { [weak redactionLibrary] in
                         redactionLibrary?.compiledRules ?? .empty
                     },
@@ -95,7 +106,9 @@ final class AppBootstrap {
                     },
                     onAdopted: { [weak self] record, _ in
                         self?.history?.reload()
-                        learning.start(record: record)
+                        if record.extractionState == ExtractionState.running {
+                            learning.start(record: record)
+                        }
                     }
                 ),
                 onOpenSettings: { [weak self] in self?.openSettings() },
@@ -144,19 +157,36 @@ final class AppBootstrap {
         let preferences = UserDefaultsProviderPreferences()
         let store = KeychainService()
         let snapshot = LiveProviderSnapshot(keys: store, preferences: preferences)
-        let active = ProviderSelection.choose(
-            preferred: snapshot.preferredProvider(),
-            states: snapshot.providerStates()
-        )
-        if let active {
-            activeModelSummary = GuideStatus.summary(
-                providerName: active.displayName,
-                modelName: preferences.model(for: active)
-            )
-        } else {
+        let states = snapshot.providerStates()
+        let policy = preferences.routingPolicy()
+        guard let fast = ProviderSelection.resolveFast(policy: policy, states: states) else {
             activeModelSummary = nil
+            setupComplete = false
+            return
         }
-        setupComplete = activeModelSummary != nil
+        let fastModel = fast.modelOverride ?? preferences.model(for: fast.providerID)
+        guard let baseSummary = GuideStatus.summary(
+            providerName: fast.providerID.displayName,
+            modelName: fastModel
+        ) else {
+            activeModelSummary = nil
+            setupComplete = false
+            return
+        }
+        if !policy.isHybridEnabled {
+            activeModelSummary = baseSummary
+        } else if ProviderSelection.isSlowLoopDisabled(policy: policy) {
+            activeModelSummary = "\(baseSummary)（提炼已关闭）"
+        } else if case .custom = policy.slowLoopRoute {
+            if let slow = ProviderSelection.resolveSlow(policy: policy, fastTarget: fast, states: states) {
+                activeModelSummary = "\(baseSummary) / 提炼：\(slow.providerID.displayName)"
+            } else {
+                activeModelSummary = "\(baseSummary)（提炼未就绪）"
+            }
+        } else {
+            activeModelSummary = baseSummary
+        }
+        setupComplete = true
     }
 }
 

@@ -3,8 +3,10 @@ import Foundation
 public protocol PolishRecordRepository: Sendable {
     func insert(_ record: PolishRecord) async throws
     /// Inserts one already-adopted polish record in a single write.
-    /// The stored row is `adopted`, with extraction `running`, and `adoptedAt` set to `timestamp`.
+    /// The stored row is `adopted`, with extraction `running` (or `not_started` when `startExtraction == false`),
+    /// and `adoptedAt` set to `timestamp`.
     func insertAdopted(_ record: PolishRecord, at timestamp: String) async throws -> PolishRecord
+    func insertAdopted(_ record: PolishRecord, at timestamp: String, startExtraction: Bool) async throws -> PolishRecord
     func record(id: String) async throws -> PolishRecord?
     func recent(limit: Int) async throws -> [PolishRecord]
     func search(_ query: String, limit: Int) async throws -> [PolishRecord]
@@ -27,4 +29,25 @@ public protocol KnowledgePointRepository: Sendable {
     func hidePoint(id: String, at timestamp: String) async throws -> Bool
     func restorePoint(id: String, at timestamp: String) async throws -> Bool
     func userHiddenPoints() async throws -> [KnowledgePoint]
+}
+
+public extension PolishRecordRepository {
+    func insertAdopted(
+        _ record: PolishRecord,
+        at timestamp: String,
+        startExtraction: Bool
+    ) async throws -> PolishRecord {
+        if startExtraction {
+            return try await insertAdopted(record, at: timestamp)
+        }
+        var stored = record
+        stored.adoptionState = AdoptionState.adopted
+        stored.adoptedAt = timestamp
+        stored.extractionState = ExtractionState.notStarted
+        stored.createdAt = timestamp
+        stored.updatedAt = timestamp
+        stored.deletedAt = nil
+        try await insert(stored)
+        return stored
+    }
 }

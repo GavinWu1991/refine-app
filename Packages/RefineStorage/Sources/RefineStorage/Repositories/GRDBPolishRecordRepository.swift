@@ -17,10 +17,18 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
     }
 
     public func insertAdopted(_ record: PolishRecord, at timestamp: String) async throws -> PolishRecord {
+        try await insertAdopted(record, at: timestamp, startExtraction: true)
+    }
+
+    public func insertAdopted(
+        _ record: PolishRecord,
+        at timestamp: String,
+        startExtraction: Bool
+    ) async throws -> PolishRecord {
         var stored = record
         stored.adoptionState = AdoptionState.adopted
         stored.adoptedAt = timestamp
-        stored.extractionState = ExtractionState.running
+        stored.extractionState = startExtraction ? ExtractionState.running : ExtractionState.notStarted
         stored.createdAt = timestamp
         stored.updatedAt = timestamp
         stored.deletedAt = nil
