@@ -26,6 +26,8 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
     public var sourceAppBundleID: String?
     public var sourceAppName: String?
     public var tone: String?
+    public var styleID: String?
+    public var styleNameSnapshot: String?
     public var targetLocale: String?
     public var provider: String?
     public var model: String?
@@ -46,6 +48,8 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
         sourceAppBundleID: String?,
         sourceAppName: String?,
         tone: String?,
+        styleID: String? = nil,
+        styleNameSnapshot: String? = nil,
         targetLocale: String?,
         provider: String?,
         model: String?,
@@ -65,6 +69,8 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
         self.sourceAppBundleID = sourceAppBundleID
         self.sourceAppName = sourceAppName
         self.tone = tone
+        self.styleID = styleID
+        self.styleNameSnapshot = styleNameSnapshot
         self.targetLocale = targetLocale
         self.provider = provider
         self.model = model
@@ -90,14 +96,40 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
         sourceAppName: String?,
         now: String = Timestamp.string()
     ) -> PolishRecord {
+        pendingDraft(
+            sourceText: sourceText,
+            polishedText: polishedText,
+            style: PolishStyle.builtIn(for: tone),
+            targetLocale: targetLocale,
+            provider: provider,
+            model: model,
+            sourceAppBundleID: sourceAppBundleID,
+            sourceAppName: sourceAppName,
+            now: now
+        )
+    }
+
+    public static func pendingDraft(
+        sourceText: String,
+        polishedText: String?,
+        style: PolishStyle,
+        targetLocale: String?,
+        provider: ProviderPresetID,
+        model: String,
+        sourceAppBundleID: String?,
+        sourceAppName: String?,
+        now: String = Timestamp.string()
+    ) -> PolishRecord {
         PolishRecord(
             id: UUID().uuidString.lowercased(),
             sourceText: sourceText,
             polishedText: polishedText,
             sourceAppBundleID: sourceAppBundleID,
             sourceAppName: sourceAppName,
-            tone: tone.rawValue,
-            targetLocale: targetLocale,
+            tone: PolishStyleID.builtinTone(for: style.id)?.rawValue,
+            styleID: style.id,
+            styleNameSnapshot: style.name,
+            targetLocale: targetLocale ?? style.targetLocale,
             provider: provider.rawValue,
             model: model,
             promptVersion: FastLoopPrompts.version,

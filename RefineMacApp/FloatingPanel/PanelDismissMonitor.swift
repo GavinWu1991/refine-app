@@ -10,6 +10,7 @@ import CoreGraphics
 @MainActor
 final class PanelDismissMonitor: NSObject {
     var isDraftSession: () -> Bool = { false }
+    var maxStyleShortcutCount: () -> Int = { 3 }
     var onDismiss: () -> Void = {}
     /// Called with the tone index (0 for Casual, 1 for Technical, 2 for Formal).
     var onSelectTone: (Int) -> Void = { _ in }
@@ -139,8 +140,10 @@ final class PanelDismissMonitor: NSObject {
             }
         }
 
-        // Cmd+1/2/3 selects Casual, Technical, Formal (never adopts).
-        if hasCommand, !hasShift, !hasOptionOrControl, let index = Self.toneKeyCodes.firstIndex(of: keyCode) {
+        // Cmd+1..8 selects style tab within active slot limit (never adopts).
+        if hasCommand, !hasShift, !hasOptionOrControl,
+           let index = Self.styleKeyCodes.firstIndex(of: keyCode),
+           index < maxStyleShortcutCount() {
             let isRepeat = swallowedKeyUps.contains(keyCode)
             swallowedKeyUps.insert(keyCode)
             if !isRepeat {
@@ -234,8 +237,8 @@ final class PanelDismissMonitor: NSObject {
     private static let tabKeyCode: UInt16 = 48
     private static let diffKeyCode: UInt16 = 2
     private static let expandKeyCode: UInt16 = 14
-    /// ANSI key codes for 1, 2, 3, in card order.
-    private static let toneKeyCodes: [Int64] = [18, 19, 20]
+    /// ANSI key codes for 1 through 8 in slot order.
+    private static let styleKeyCodes: [Int64] = [18, 19, 20, 21, 23, 22, 26, 28]
 }
 
 private func panelDismissKeyTap(

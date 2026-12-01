@@ -11,6 +11,8 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
     var sourceAppBundleID: String?
     var sourceAppName: String?
     var tone: String?
+    var styleID: String?
+    var styleNameSnapshot: String?
     var targetLocale: String?
     var provider: String?
     var model: String?
@@ -31,6 +33,8 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
         case sourceAppBundleID = "source_app_bundle_id"
         case sourceAppName = "source_app_name"
         case tone
+        case styleID = "style_id"
+        case styleNameSnapshot = "style_name_snapshot"
         case targetLocale = "target_locale"
         case provider
         case model
@@ -53,6 +57,8 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
             sourceAppBundleID: sourceAppBundleID,
             sourceAppName: sourceAppName,
             tone: tone,
+            styleID: styleID,
+            styleNameSnapshot: styleNameSnapshot,
             targetLocale: targetLocale,
             provider: provider,
             model: model,
@@ -76,6 +82,8 @@ struct PolishRecordRow: Codable, FetchableRecord, PersistableRecord, Sendable {
             sourceAppBundleID: record.sourceAppBundleID,
             sourceAppName: record.sourceAppName,
             tone: record.tone,
+            styleID: record.styleID,
+            styleNameSnapshot: record.styleNameSnapshot,
             targetLocale: record.targetLocale,
             provider: record.provider,
             model: record.model,

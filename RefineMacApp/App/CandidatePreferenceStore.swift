@@ -31,6 +31,13 @@ final class CandidatePreferenceStore {
         save(updated)
     }
 
+    func remember(styleID: String, in bundleID: String?) {
+        let updated = preferences.rememberingStyle(styleID, in: bundleID)
+        guard updated != preferences else { return }
+        preferences = updated
+        save(updated)
+    }
+
     private func save(_ value: CandidatePreferences) {
         guard let data = try? JSONEncoder().encode(value) else { return }
         defaults.set(data, forKey: Self.storageKey)

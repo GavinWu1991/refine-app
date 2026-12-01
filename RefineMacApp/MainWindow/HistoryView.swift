@@ -335,7 +335,7 @@ private struct HistoryRowTile: View {
 
                 HStack(spacing: 6) {
                     RefinePillTag(
-                        text: HistoryPresentation.toneTitle(record.tone),
+                        text: HistoryPresentation.styleTitle(record),
                         style: isSelected ? .accent : .neutral
                     )
                     Spacer(minLength: 4)
@@ -580,7 +580,7 @@ private struct HistoryDetail: View {
                 RefineHairline()
 
                 HStack(spacing: 18) {
-                    MetadataItem(title: "语气", value: HistoryPresentation.toneTitle(record.tone))
+                    MetadataItem(title: "风格", value: HistoryPresentation.styleTitle(record))
                     MetadataItem(title: "模型", value: HistoryPresentation.modelSummary(provider: record.provider, model: record.model))
                     MetadataItem(title: "来源应用", value: record.sourceAppName ?? "草稿输入")
                     Spacer(minLength: 0)
@@ -670,8 +670,19 @@ private struct MetadataItem: View {
 }
 
 enum HistoryPresentation {
+    static func styleTitle(_ record: PolishRecord) -> String {
+        if let snapshot = record.styleNameSnapshot?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !snapshot.isEmpty {
+            return snapshot
+        }
+        if let styleID = record.styleID, let builtin = PolishStyleID.builtinTone(for: styleID) {
+            return builtin.title
+        }
+        return toneTitle(record.tone)
+    }
+
     static func toneTitle(_ raw: String?) -> String {
-        guard let raw, !raw.isEmpty else { return "未指定语气" }
+        guard let raw, !raw.isEmpty else { return "未指定风格" }
         if let preset = TonePreset(rawValue: raw) {
             return preset.title
         }

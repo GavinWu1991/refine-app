@@ -16,6 +16,7 @@ enum RefineStorageChecks {
             try await hideRestoreAndReplacedCause()
             try await v4CustomRedactionRulesAndHistoryNonLeakage()
             try await slowLoopDisabledPersistsNotStarted()
+            try await v5CustomPolishStylesAndSnapshots()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -814,4 +815,120 @@ private func slowLoopDisabledPersistsNotStarted() async throws {
     )
     let reloaded = try await records.record(id: adopted.id)
     expect(reloaded?.extractionState == ExtractionState.notStarted, "stale sweep leaves not_started untouched")
+}
+
+private func v5CustomPolishStylesAndSnapshots() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-tests-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    // 1. Open at v4 and insert a legacy record via SQL, then reopen at latest (v5) and verify zero data loss.
+    do {
+        let v4Manager = try DatabaseManager(databaseURL: databaseURL, targetMigration: "v4")
+        let legacyID = UUID().uuidString.lowercased()
+        try await v4Manager.pool.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO polish_records
+                (id, source_text, polished_text, tone, provider, model, prompt_version, adoption_state, adopted_at, extraction_state, created_at, updated_at, deleted_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                """,
+                arguments: [
+                    legacyID,
+                    "legacy raw",
+                    "legacy polished",
+                    "casual",
+                    "openai",
+                    "gpt-4o-mini",
+                    "fast-loop-v4",
+                    AdoptionState.adopted,
+                    "2026-12-01T08:00:00Z",
+                    ExtractionState.succeeded,
+                    "2026-12-01T08:00:00Z",
+                    "2026-12-01T08:00:00Z",
+                ]
+            )
+        }
+    }
+
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    let styleRepo = GRDBPolishStyleRepository(pool: manager.pool)
+
+    // Verify Sync-Ready schema invariants on v5 tables
+    let tableCheck = try await manager.pool.read { db -> (Bool, Bool) in
+        let ddlStyles = try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'polish_styles'") ?? ""
+        let ddlOrder = try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'polish_style_order'") ?? ""
+        let combined = (ddlStyles + "\n" + ddlOrder).uppercased()
+        let hasForbidden = combined.contains("WITHOUT ROWID") || combined.contains("FOREIGN KEY") || combined.contains("CHECK") || combined.contains("UNIQUE")
+        let styleCols = try String.fetchAll(db, sql: "PRAGMA table_info(polish_styles)").map { $0 }
+        let hasReserved = ddlStyles.contains("ck_system_fields") && ddlStyles.contains("deleted_at")
+            && ddlOrder.contains("ck_system_fields") && ddlOrder.contains("deleted_at")
+        _ = styleCols
+        return (!hasForbidden, hasReserved)
+    }
+    expect(tableCheck.0 && tableCheck.1, "v5 tables satisfy Sync-Ready schema invariants")
+
+    // Legacy v4 record remains readable with nil style_id/style_name_snapshot
+    let legacyLoaded = try await records.recent(limit: 10)
+    expect(legacyLoaded.count == 1 && legacyLoaded.first?.tone == "casual" && legacyLoaded.first?.styleID == nil, "v4 legacy record readable after v5 upgrade")
+
+    // 2. Create custom styles under quota policy (maxCustomStyles = 2), test cap enforcement & downgrade safety
+    let policy2 = StyleQuotaPolicy(maxCustomStyles: 2, quickCandidateLimit: 3)
+    let style1 = PolishStyle.newCustom(name: "客户婉拒", summary: "礼貌拒绝", instruction: "Decline politely", targetLocale: "en-US")
+    let style2 = PolishStyle.newCustom(name: "极简总结", instruction: "Summarize briefly")
+    let style3 = PolishStyle.newCustom(name: "第三条超额", instruction: "Extra")
+    _ = try await styleRepo.upsertCustomStyle(style1, quotaPolicy: policy2)
+    _ = try await styleRepo.upsertCustomStyle(style2, quotaPolicy: policy2)
+    do {
+        _ = try await styleRepo.upsertCustomStyle(style3, quotaPolicy: policy2)
+        expect(false, "3rd custom style must fail under cap=2")
+    } catch let error as StyleValidationError {
+        expect(error == .quotaExceeded(current: 2, limit: 2), "quotaExceeded(2, 2)")
+    }
+
+    // Downgrade safety: existing 2 styles still editable & usable even if policy cap lowers to 1
+    let policy1 = StyleQuotaPolicy(maxCustomStyles: 1, quickCandidateLimit: 3)
+    var updatedStyle1 = style1
+    updatedStyle1.name = "温和拒绝"
+    _ = try await styleRepo.upsertCustomStyle(updatedStyle1, quotaPolicy: policy1)
+
+    // 3. Reorder style1 into Top 3, persist across reopen
+    let newOrder = [PolishStyleID.casual, style1.id, PolishStyleID.technical, PolishStyleID.formal, style2.id]
+    try await styleRepo.saveOrder(newOrder, at: Timestamp.string())
+
+    let reopened = try DatabaseManager(databaseURL: databaseURL)
+    let reopenedRepo = GRDBPolishStyleRepository(pool: reopened.pool)
+    let catalog = StyleOrderResolver.resolve(
+        customStyles: try await reopenedRepo.fetchActiveCustomStyles(),
+        orderEntries: try await reopenedRepo.fetchOrderEntries(),
+        policy: .localDefault
+    )
+    expect(catalog.quickStyleIDs == [PolishStyleID.casual, style1.id, PolishStyleID.technical], "order persisted across reopen")
+
+    // 4. Adopt style1 ("温和拒绝") then soft-delete style1 -> snapshot survives & slot 3 backfills
+    let adoptedDraft = PolishRecord.pendingDraft(
+        sourceText: "Can we push the release?",
+        polishedText: "Let us defer the release to Friday.",
+        style: updatedStyle1,
+        targetLocale: nil,
+        provider: .openai,
+        model: "gpt-4o-mini",
+        sourceAppBundleID: "com.apple.Mail",
+        sourceAppName: "Mail"
+    )
+    let adopted = try await AdoptPolish(records: records).execute(adoptedDraft, startExtraction: false)
+    try await reopenedRepo.softDeleteCustomStyle(id: style1.id, at: Timestamp.string())
+
+    let fetchedAdopted = try await records.record(id: adopted.id)
+    expect(fetchedAdopted?.styleID == style1.id, "style_id persisted")
+    expect(fetchedAdopted?.styleNameSnapshot == "温和拒绝", "style_name_snapshot retained after soft delete")
+
+    let afterDeleteCatalog = StyleOrderResolver.resolve(
+        customStyles: try await reopenedRepo.fetchActiveCustomStyles(),
+        orderEntries: try await reopenedRepo.fetchOrderEntries(),
+        policy: .localDefault
+    )
+    expect(afterDeleteCatalog.quickStyleIDs == [PolishStyleID.casual, PolishStyleID.technical, PolishStyleID.formal], "delete backfilled slot 3 from rank 4")
 }

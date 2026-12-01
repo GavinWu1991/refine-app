@@ -15,6 +15,7 @@ struct KeySetupView: View {
                 candidatePreferences: bootstrap.candidatePreferences,
                 privacyPreferences: bootstrap.privacyPreferences,
                 customRedactionLibrary: bootstrap.customRedactionLibrary,
+                styleLibrary: bootstrap.styleLibrary,
                 navigation: navigation
             )
         } else if let error = bootstrap.launchError {
@@ -39,6 +40,7 @@ private struct KeySetupContent: View {
     var candidatePreferences: CandidatePreferenceStore
     var privacyPreferences: PrivacyPreferenceStore
     var customRedactionLibrary: CustomRedactionLibraryModel?
+    var styleLibrary: StyleLibraryModel?
     @Bindable var navigation: SettingsNavigationState
 
     var body: some View {
@@ -75,6 +77,13 @@ private struct KeySetupContent: View {
                         modelConnectionCard
                         providerRoutingCard
                         systemIntegrationCard
+                    case .styles:
+                        if let styleLibrary {
+                            CustomStylesSettingsView(
+                                model: styleLibrary,
+                                onOpenModelSettings: { navigation.selectedTab = .general }
+                            )
+                        }
                     case .privacy:
                         PrivacySettingsView(
                             privacyPreferences: privacyPreferences,
@@ -105,15 +114,39 @@ private struct KeySetupContent: View {
 
     private var candidateInteractionCard: some View {
         RefineSettingsGroup(icon: "text.bubble", title: "候选框与交互") {
+            let quickStyles = styleLibrary?.catalog.quickStyles ?? PolishStyle.builtIns
+            let validDefaultID = candidatePreferences.preferences.resolvedQuickStyleID(
+                for: nil,
+                quickCandidateIDs: quickStyles.map(\.id)
+            )
             RefineSettingsRow(
                 title: "默认档",
-                description: "按下热键时先流式生成该档，按 Tab 懒加载其余档"
+                description: "按下热键时先流式生成该档，可在「润色风格」自定义并排序前 3 位"
             ) {
-                RefineSegmentedControl(
-                    selection: candidatePreferences.preferences.defaultTone,
-                    options: TonePreset.allCases.map { .init(value: $0, label: $0.title) },
-                    onSelect: { next in candidatePreferences.update { $0.defaultTone = next } }
-                )
+                HStack(spacing: GlassMetrics.controlSpacing) {
+                    RefineSegmentedControl(
+                        selection: validDefaultID,
+                        options: quickStyles.map { style in
+                            .init(value: style.id, label: String(style.name.prefix(8)))
+                        },
+                        onSelect: { nextID in
+                            candidatePreferences.update { prefs in
+                                prefs.defaultStyleID = nextID
+                                if let builtin = PolishStyleID.builtinTone(for: nextID) {
+                                    prefs.defaultTone = builtin
+                                }
+                            }
+                        }
+                    )
+
+                    if styleLibrary != nil {
+                        Button("管理风格…") {
+                            navigation.selectedTab = .styles
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    }
+                }
             }
 
             RefineHairline()

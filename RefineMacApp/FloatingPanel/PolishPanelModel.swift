@@ -2,11 +2,11 @@ import Foundation
 import RefineCore
 import RefineMacSystem
 
-/// What the panel is showing right now, apart from the per-tone cards.
+/// What the panel is showing right now, apart from the per-style tab sessions.
 enum PanelPhase: Equatable {
     /// Nothing started yet (draft mode, or a draft waiting for the user to press 润色).
     case idle
-    /// A polish session is streaming (or has finished) for the three tones.
+    /// A polish session is active (streaming or holding cached results).
     case running
     /// No provider has a usable key, so no session can start.
     case noProvider
@@ -21,8 +21,7 @@ final class PolishPanelModel {
     var sourceText = ""
     var isRedactionPopoverPresented = false
     private(set) var phase: PanelPhase = .idle
-    private(set) var cards: [ToneCard] = TonePreset.allCases.map { ToneCard(tone: $0) }
-    private(set) var selectedTone: TonePreset = CandidatePreferences.default.defaultTone
+    private(set) var coordinator = StyleSessionCoordinatorState()
     private(set) var diffMode: DiffDisplayMode = CandidatePreferences.default.diffMode
     private(set) var anchor: CandidateAnchorKind = .pointer(x: 0, y: 0)
     private(set) var isExpanded = false
@@ -40,13 +39,42 @@ final class PolishPanelModel {
     private let preferenceStore: CandidatePreferenceStore
     private let privacyPreferenceStore: PrivacyPreferenceStore
     private let compiledCustomRules: @MainActor () -> CompiledCustomRules
+    private let styleCatalogProvider: @MainActor () -> ResolvedStyleCatalog
     private let redactionEngine = RedactionEngine()
 
     /// Active in-memory redaction state for the current session; destroyed immediately on cancel/dismiss/adopt.
     private(set) var sessionRedaction: RedactionResult?
-    private var streamingDisplayBuffers: [TonePreset: RedactionStreamDisplayBuffer] = [:]
-    private(set) var maskedStreamingText: [TonePreset: String] = [:]
-    private(set) var missingPlaceholdersByTone: [TonePreset: [String]] = [:]
+    private var streamingDisplayBuffers: [String: RedactionStreamDisplayBuffer] = [:]
+    private(set) var maskedStreamingText: [String: String] = [:]
+    private(set) var missingPlaceholdersByStyleID: [String: [String]] = [:]
+
+    var orderedStyles: [PolishStyle] {
+        coordinator.catalog.orderedStyles
+    }
+
+    var quickStyles: [PolishStyle] {
+        coordinator.catalog.quickStyles
+    }
+
+    var quickLimit: Int {
+        coordinator.catalog.policy.quickCandidateLimit
+    }
+
+    var visibleStyles: [PolishStyle] {
+        coordinator.visibleStyles
+    }
+
+    var selectedStyleID: String {
+        coordinator.selectedStyleID
+    }
+
+    var selectedTab: StyleTabSession {
+        coordinator.selectedTab
+    }
+
+    var tabStatuses: [String: StyleTabStatus] {
+        coordinator.tabsByStyleID.mapValues(\.status)
+    }
 
     var hasRedactions: Bool {
         sessionRedaction?.hasRedactions ?? false
@@ -67,30 +95,26 @@ final class PolishPanelModel {
         return redactionEngine.maskedDisplayText(from: redaction.redactedText, using: redaction.map)
     }
 
-    func displayText(for card: ToneCard) -> String {
+    func displayText(for tab: StyleTabSession) -> String {
         guard let redaction = sessionRedaction, redaction.hasRedactions else {
-            return card.text
+            return tab.text
         }
-        if card.status == .streaming {
-            return maskedStreamingText[card.tone] ?? ""
+        if tab.status == .streaming {
+            return maskedStreamingText[tab.id] ?? ""
         }
-        return redactionEngine.maskedDisplayText(from: card.text, using: redaction.map)
+        return redactionEngine.maskedDisplayText(from: tab.text, using: redaction.map)
     }
 
-    func missingPlaceholders(for tone: TonePreset) -> [String] {
-        missingPlaceholdersByTone[tone] ?? []
+    func missingPlaceholders(for styleID: String) -> [String] {
+        missingPlaceholdersByStyleID[styleID] ?? []
     }
 
-    var hasMissingPlaceholdersForSelectedTone: Bool {
-        !missingPlaceholders(for: selectedTone).isEmpty
+    var hasMissingPlaceholdersForSelectedStyle: Bool {
+        !missingPlaceholders(for: selectedStyleID).isEmpty
     }
 
     var preferences: CandidatePreferences {
         preferenceStore.preferences
-    }
-
-    var selectedCard: ToneCard {
-        cards.first { $0.tone == selectedTone } ?? ToneCard(tone: selectedTone)
     }
 
     var hasNonEmptyDraft: Bool {
@@ -129,12 +153,12 @@ final class PolishPanelModel {
     private let copyText: @MainActor (String) -> Void
     private let onAdopted: @MainActor (PolishRecord, LLMCredentials) -> Void
 
-    /// Credentials used by the current session, reused by single-card retries and adoption records.
+    /// Credentials used by the current session, reused by single-tab retries, lazy tabs, and adoption records.
     private var activeCredentials: LLMCredentials?
     /// Frozen source text for the active session, so edits to `sourceText` mid-stream do not skew diffs or retries.
     private var sessionSourceText = ""
-    private var toneStreamTasks: [TonePreset: Task<Void, Never>] = [:]
-    private var pendingEvents: [PolishSessionEvent] = []
+    private var styleStreamTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+    private var pendingEvents: [StyleSessionEvent] = []
     private var flushTask: Task<Void, Never>?
     private var adoptTask: Task<Void, Never>?
     private var activeAdoptToken: UUID?
@@ -151,6 +175,7 @@ final class PolishPanelModel {
         replacer: any TextReplacing,
         preferenceStore: CandidatePreferenceStore = CandidatePreferenceStore(),
         privacyPreferenceStore: PrivacyPreferenceStore = PrivacyPreferenceStore(),
+        styleCatalogProvider: @escaping @MainActor () -> ResolvedStyleCatalog = { .defaultCatalog },
         routingPolicyProvider: @escaping @Sendable () -> ModelRoutingPolicy = { ModelRoutingPolicy() },
         slowCredentialsProvider: @escaping @Sendable () -> LLMCredentials? = { nil },
         compiledCustomRules: @escaping @MainActor () -> CompiledCustomRules = { .empty },
@@ -163,6 +188,7 @@ final class PolishPanelModel {
         self.replacer = replacer
         self.preferenceStore = preferenceStore
         self.privacyPreferenceStore = privacyPreferenceStore
+        self.styleCatalogProvider = styleCatalogProvider
         self.routingPolicyProvider = routingPolicyProvider
         self.slowCredentialsProvider = slowCredentialsProvider
         self.compiledCustomRules = compiledCustomRules
@@ -170,34 +196,47 @@ final class PolishPanelModel {
         self.onAdopted = onAdopted
     }
 
-    /// Loads a fresh capture. A selection starts its session immediately for `selectedTone` only;
-    /// a draft waits for the user and opens expanded.
+    /// Loads a fresh capture. A selection starts its session immediately for the resolved quick style only;
+    /// a draft opens expanded and waits for explicit trigger without sending requests on Tab switches.
     func apply(_ selection: CapturedSelection, pointerLocation: (Double, Double) = (0, 0)) {
         cancelSession()
         adoptTask?.cancel()
         adoptTask = nil
         activeAdoptToken = nil
 
+        let catalog = styleCatalogProvider()
+        let nextOrigin: PolishSessionOrigin = selection.isDraft ? .draft : .selection
+        let nextExpanded = selection.isDraft
+        let preferredStyleID = preferences.resolvedQuickStyleID(
+            for: selection.bundleIdentifier,
+            quickCandidateIDs: catalog.quickStyleIDs
+        )
+
         sourceText = selection.text
         sessionSourceText = selection.text
         capturedText = selection.text
         anchorID = selection.anchorID
         captureRoute = selection.route
-        origin = selection.isDraft ? .draft : .selection
+        origin = nextOrigin
         appName = selection.appName
         bundleID = selection.bundleIdentifier
         isDraft = selection.isDraft
         isPartialPreview = selection.isPartialPreview
-        selectedTone = preferences.tone(for: selection.bundleIdentifier)
         diffMode = preferences.diffMode
-        isExpanded = selection.isDraft
+        isExpanded = nextExpanded
         anchor = CandidateAnchorKind.resolve(
             selectionFrame: selection.frame,
             fieldFrame: selection.fieldFrame,
             pointerX: pointerLocation.0,
             pointerY: pointerLocation.1
         )
-        cards = TonePreset.allCases.map { ToneCard(tone: $0) }
+        coordinator.configure(
+            origin: nextOrigin,
+            isExpanded: nextExpanded,
+            catalog: catalog,
+            preferredStyleID: preferredStyleID,
+            sourceText: selection.text
+        )
         provider = nil
         message = nil
         phase = .idle
@@ -217,9 +256,7 @@ final class PolishPanelModel {
         accessibilityTrusted = AccessibilityPermission.isTrusted()
     }
 
-    /// Starts one session for `selectedTone` only with the chosen provider.
-    /// The other two tone slots remain unstarted (`.queued`).
-    /// A draft that is empty or only whitespace starts nothing and shows nothing.
+    /// Starts one session for `selectedStyleID` only. All other tabs remain `.idle`.
     func startSession() {
         cancelSession()
         if isPartialPreview {
@@ -268,189 +305,204 @@ final class PolishPanelModel {
         }
         streamingDisplayBuffers = [:]
         maskedStreamingText = [:]
-        missingPlaceholdersByTone = [:]
+        missingPlaceholdersByStyleID = [:]
         provider = fastTarget.providerID
         activeCredentials = ready
         phase = .running
         message = nil
-        cards = TonePreset.allCases.map { ToneCard(tone: $0) }
+
+        let targetStyleID: String
+        if origin == .draft {
+            targetStyleID = coordinator.triggerDraftPolish(sessionID: id, sourceText: source)
+        } else {
+            targetStyleID = coordinator.startSelectionSession(sessionID: id, sourceText: source)
+        }
 
         startStream(
-            for: selectedTone,
+            for: targetStyleID,
             sessionID: id,
             source: outboundSource,
-            provider: fastTarget.providerID,
             credentials: ready
         )
     }
 
     private func startStream(
-        for tone: TonePreset,
+        for styleID: String,
         sessionID id: UUID,
         source: String,
-        provider chosen: ModelProvider,
         credentials ready: LLMCredentials
     ) {
-        guard let index = cards.firstIndex(where: { $0.tone == tone }) else { return }
-        let attempt = cards[index].attempt
-        toneStreamTasks[tone]?.cancel()
+        guard let tab = coordinator.tabsByStyleID[styleID] else { return }
+        let attempt = tab.attempt
+        styleStreamTasks[styleID]?.task.cancel()
         if let map = sessionRedaction?.map, !map.isEmpty {
-            streamingDisplayBuffers[tone] = RedactionStreamDisplayBuffer(map: map)
+            streamingDisplayBuffers[styleID] = RedactionStreamDisplayBuffer(map: map)
         } else {
-            streamingDisplayBuffers.removeValue(forKey: tone)
+            streamingDisplayBuffers.removeValue(forKey: styleID)
         }
-        maskedStreamingText[tone] = ""
-        missingPlaceholdersByTone.removeValue(forKey: tone)
+        maskedStreamingText[styleID] = ""
+        missingPlaceholdersByStyleID.removeValue(forKey: styleID)
         let outboundSource = sessionRedaction?.redactedText ?? source
-        let stream = runner.run(
+        let stream = runner.runStyle(
             sessionID: id,
             client: Self.client(for: ready.wireProtocol),
             sourceText: outboundSource,
             credentials: ready,
-            tones: [tone],
-            attempts: [tone: attempt]
+            style: tab.style,
+            attempt: attempt
         )
-        toneStreamTasks[tone] = consume(stream, tone: tone)
+        let token = UUID()
+        styleStreamTasks[styleID] = (token: token, task: consume(stream, styleID: styleID, token: token))
     }
 
-    /// Re-runs one failed or empty card with a new attempt number. Other cards are untouched.
-    func retry(_ tone: TonePreset) {
+    /// Re-runs one failed or empty tab with a new attempt number. Other tabs remain untouched.
+    func retry(_ styleID: String) {
         guard let id = sessionID,
-              let chosen = provider,
               let ready = activeCredentials,
-              let index = cards.firstIndex(where: { $0.tone == tone }),
-              isRetryable(cards[index].status)
+              let targetID = coordinator.retry(styleID)
         else { return }
-
-        let next = cards[index].attempt + 1
-        cards[index].restart(attempt: next)
-        startStream(for: tone, sessionID: id, source: sessionSourceText, provider: chosen, credentials: ready)
+        startStream(for: targetID, sessionID: id, source: sessionSourceText, credentials: ready)
     }
 
-    func isStreamActive(for tone: TonePreset) -> Bool {
-        toneStreamTasks[tone] != nil
+    func isStreamActive(for styleID: String) -> Bool {
+        styleStreamTasks[styleID] != nil
     }
 
-    /// Switches `selectedTone`. If the target tone is already completed in this session, shows it
-    /// immediately with no network request. Otherwise cancels other in-flight streaming tones
-    /// (discarding their partial output), bumps attempt, and starts only the target tone.
-    func selectTone(_ tone: TonePreset) {
-        selectedTone = tone
+    func selectStyle(atVisibleIndex index: Int) {
+        guard let styleID = coordinator.shortcutStyleID(at: index) else { return }
+        selectStyle(styleID)
+    }
+
+    /// Switches `selectedStyleID`. Cancels any active streaming on other tabs (discarding half-finished output),
+    /// reuses cached `.completed` tabs with 0 requests, and lazily starts `.idle`/`.cancelled` tabs when allowed.
+    func selectStyle(_ targetID: String) {
+        let decision = coordinator.selectStyle(targetID)
         message = nil
+
+        for cancelledID in decision.cancelStyleIDs {
+            cancelTaskAndClearBuffers(for: cancelledID)
+        }
 
         guard phase == .running,
               let id = sessionID,
-              let chosen = provider,
-              let ready = activeCredentials,
-              let targetIndex = cards.firstIndex(where: { $0.tone == tone })
-        else { return }
-
-        if cards[targetIndex].status == .completed {
+              let ready = activeCredentials
+        else {
             notifyCompactSizeIfNeeded()
             return
         }
 
-        // Cancel other non-completed streaming tones when switching in compact mode (or anytime switching).
-        if !isExpanded {
-            for otherTone in TonePreset.allCases where otherTone != tone {
-                if let task = toneStreamTasks.removeValue(forKey: otherTone) {
-                    task.cancel()
-                    if let otherIndex = cards.firstIndex(where: { $0.tone == otherTone }),
-                       cards[otherIndex].status != .completed {
-                        let nextAttempt = cards[otherIndex].attempt + 1
-                        cards[otherIndex].restart(attempt: nextAttempt)
-                    }
-                }
-            }
+        if let startID = decision.startStyleID {
+            startStream(for: startID, sessionID: id, source: sessionSourceText, credentials: ready)
         }
-
-        // If target is already streaming, keep it running.
-        if toneStreamTasks[tone] != nil {
-            return
-        }
-
-        let nextAttempt = cards[targetIndex].attempt + 1
-        cards[targetIndex].restart(attempt: nextAttempt)
-        startStream(for: tone, sessionID: id, source: sessionSourceText, provider: chosen, credentials: ready)
         notifyCompactSizeIfNeeded()
     }
 
+    func cycleStyle(backward: Bool = false) {
+        guard let nextID = coordinator.nextStyleID(backward: backward) else { return }
+        selectStyle(nextID)
+    }
+
     func cycleDiffMode() {
-        if origin == .draft && !selectedCard.isAdoptable {
+        if origin == .draft && !selectedTab.isAdoptable {
             return
         }
         diffMode = diffMode.next
         notifyCompactSizeIfNeeded()
     }
 
+    /// Expanding to full Tab layout inherits the active tab state and fires ZERO requests for other tabs.
     func toggleExpanded() {
-        isExpanded.toggle()
-        onLayoutChanged(isExpanded)
-
-        guard isExpanded,
-              phase == .running,
-              let id = sessionID,
-              let chosen = provider,
-              let ready = activeCredentials
-        else { return }
-
-        // Start any unstarted tone slots without re-running completed or already-streaming tones.
-        for index in cards.indices {
-            let tone = cards[index].tone
-            if cards[index].status == .queued && toneStreamTasks[tone] == nil {
-                let nextAttempt = cards[index].attempt + 1
-                cards[index].restart(attempt: nextAttempt)
-                startStream(for: tone, sessionID: id, source: sessionSourceText, provider: chosen, credentials: ready)
+        if !isExpanded {
+            coordinator.expand()
+            isExpanded = true
+            onLayoutChanged(true)
+        } else {
+            let preferredQuick = preferences.resolvedQuickStyleID(
+                for: bundleID,
+                quickCandidateIDs: quickStyles.map(\.id)
+            )
+            let decision = coordinator.collapse(preferredQuickID: preferredQuick)
+            for cancelledID in decision.cancelStyleIDs {
+                cancelTaskAndClearBuffers(for: cancelledID)
             }
+            isExpanded = false
+            onLayoutChanged(false)
+            if phase == .running,
+               let id = sessionID,
+               let ready = activeCredentials,
+               let startID = decision.startStyleID {
+                startStream(for: startID, sessionID: id, source: sessionSourceText, credentials: ready)
+            }
+            notifyCompactSizeIfNeeded()
         }
     }
 
-    func cycleTone(backward: Bool = false) {
-        let all = TonePreset.allCases
-        guard let currentIndex = all.firstIndex(of: selectedTone) else { return }
-        let nextIndex = (currentIndex + (backward ? all.count - 1 : 1)) % all.count
-        selectTone(all[nextIndex])
-    }
+    /// Called whenever `sourceText` changes in draft mode. Invalidates all cached tabs immediately.
+    func handleDraftSourceTextChanged() {
+        guard origin == .draft else { return }
+        let cancelledIDs = coordinator.draftSourceTextDidChange(sourceText)
+        guard !cancelledIDs.isEmpty || phase == .running || sessionID != nil else { return }
 
-    func performPrimaryAction() {
-        adopt(selectedTone, copyOnly: primaryActionCopies)
-    }
-
-    func performSecondaryAction() {
-        guard origin == .selection else { return }
-        adopt(selectedTone, copyOnly: !preferences.returnCopies)
+        for id in styleStreamTasks.keys {
+            styleStreamTasks[id]?.task.cancel()
+        }
+        styleStreamTasks.removeAll()
+        flushTask?.cancel()
+        flushTask = nil
+        pendingEvents = []
+        sessionID = nil
+        activeCredentials = nil
+        clearRedactionSession()
+        sessionSourceText = sourceText
+        if phase == .running {
+            phase = .idle
+        }
+        message = nil
     }
 
     func handleDraftCommandReturn() {
         guard origin == .draft else { return }
         guard !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if phase == .running && sessionSourceText == sourceText {
-            if selectedCard.isAdoptable {
-                adopt(selectedTone, copyOnly: true)
+        if phase == .running && coordinator.hasTriggeredDraftPolish && sessionSourceText == sourceText {
+            if selectedTab.isAdoptable {
+                adopt(selectedStyleID, copyOnly: true)
+            } else if selectedTab.status == .idle || selectedTab.status == .cancelled {
+                if let id = sessionID, let ready = activeCredentials {
+                    let triggeredID = coordinator.triggerDraftPolish(sessionID: id, sourceText: sessionSourceText)
+                    startStream(for: triggeredID, sessionID: id, source: sessionSourceText, credentials: ready)
+                } else {
+                    startSession()
+                }
             } else {
-                message = Self.blockedMessage(for: selectedCard.status)
+                message = Self.blockedMessage(for: selectedTab.status)
             }
         } else {
             startSession()
         }
     }
 
-    func copySelectedRedacted() {
-        adopt(selectedTone, copyOnly: true, copyRedacted: true)
+    func performPrimaryAction() {
+        adopt(selectedStyleID, copyOnly: primaryActionCopies)
     }
 
-    /// Adopts one card.
-    ///
-    /// Copy writes trimmed plain text to the clipboard. Replace uses `ReplacementPlan.framed`.
-    /// A failed replacement falls back to copying and records the adoption; `unconfirmed` keeps the panel open.
-    func adopt(_ tone: TonePreset, copyOnly: Bool = false, copyRedacted: Bool = false) {
+    func performSecondaryAction() {
+        guard origin == .selection else { return }
+        adopt(selectedStyleID, copyOnly: !preferences.returnCopies)
+    }
+
+    func copySelectedRedacted() {
+        adopt(selectedStyleID, copyOnly: true, copyRedacted: true)
+    }
+
+    /// Adopts the specified style tab.
+    func adopt(_ styleID: String, copyOnly: Bool = false, copyRedacted: Bool = false) {
         guard adoptTask == nil else { return }
-        guard let card = cards.first(where: { $0.tone == tone }) else { return }
-        guard card.isAdoptable else {
-            message = Self.blockedMessage(for: card.status)
+        guard let tab = coordinator.tabsByStyleID[styleID] else { return }
+        guard tab.isAdoptable else {
+            message = Self.blockedMessage(for: tab.status)
             return
         }
-        let rawBody = card.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawBody = tab.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawBody.isEmpty else {
             message = "这一版没有可采纳的文字。"
             return
@@ -470,7 +522,7 @@ final class PolishPanelModel {
                 case .restored(let restored):
                     finalUserText = restored
                 case .incompletePlaceholders(let missing, _):
-                    missingPlaceholdersByTone[tone] = missing
+                    missingPlaceholdersByStyleID[styleID] = missing
                     message = "部分脱敏标记未完整保留，已阻止自动还原。可选择「以脱敏形式复制」或重试。"
                     return
                 }
@@ -479,8 +531,6 @@ final class PolishPanelModel {
             finalUserText = rawBody
         }
 
-        // Compute history-safe text (always masks high-risk secrets & redactInHistory custom rules when enabled)
-        // and Slow Loop text (enforces cloud outbound redaction whenever Slow Loop targets a non-loopback endpoint).
         let routingPolicy = routingPolicyProvider()
         let isSlowDisabled = ProviderSelection.isSlowLoopDisabled(policy: routingPolicy)
         let slowCredentials = isSlowDisabled ? nil : slowCredentialsProvider()
@@ -540,6 +590,7 @@ final class PolishPanelModel {
         let bundle = bundleID
         let appName = appName
         let currentAnchor = self.anchor
+        let adoptedStyle = tab.style
         let framedText = ReplacementPlan.framed(original: original, polished: finalUserText)
         let token = UUID()
         activeAdoptToken = token
@@ -592,7 +643,7 @@ final class PolishPanelModel {
             let draft = PolishRecord.pendingDraft(
                 sourceText: historySourceText,
                 polishedText: recordedText,
-                tone: tone,
+                style: adoptedStyle,
                 targetLocale: nil,
                 provider: chosen,
                 model: ready.model,
@@ -605,7 +656,7 @@ final class PolishPanelModel {
                     startExtraction: !isSlowDisabled
                 )
                 guard !Task.isCancelled, self.activeAdoptToken == token else { return }
-                self.preferenceStore.remember(tone, in: bundle)
+                self.preferenceStore.remember(styleID: adoptedStyle.id, in: bundle)
                 self.clearRedactionSession()
                 CaptureAnchorStore.shared.clear()
                 self.onAdoptedDismiss(toast, currentAnchor)
@@ -632,24 +683,29 @@ final class PolishPanelModel {
     }
 
     private func cancelSession() {
-        toneStreamTasks.values.forEach { $0.cancel() }
-        toneStreamTasks.removeAll()
+        styleStreamTasks.values.forEach { $0.task.cancel() }
+        styleStreamTasks.removeAll()
         flushTask?.cancel()
         flushTask = nil
         pendingEvents = []
         sessionID = nil
         activeCredentials = nil
         clearRedactionSession()
-        for index in cards.indices {
-            cards[index].cancel()
-        }
+        coordinator.cancelAll()
+    }
+
+    private func cancelTaskAndClearBuffers(for styleID: String) {
+        styleStreamTasks.removeValue(forKey: styleID)?.task.cancel()
+        streamingDisplayBuffers.removeValue(forKey: styleID)
+        maskedStreamingText.removeValue(forKey: styleID)
+        missingPlaceholdersByStyleID.removeValue(forKey: styleID)
     }
 
     private func clearRedactionSession() {
         sessionRedaction = nil
         streamingDisplayBuffers = [:]
         maskedStreamingText = [:]
-        missingPlaceholdersByTone = [:]
+        missingPlaceholdersByStyleID = [:]
     }
 
     private func report(_ result: AdoptionResult) {
@@ -661,16 +717,10 @@ final class PolishPanelModel {
         }
     }
 
-    private func isRetryable(_ status: ToneCardStatus) -> Bool {
+    private static func blockedMessage(for status: StyleTabStatus) -> String {
         switch status {
-        case .failed, .empty: true
-        default: false
-        }
-    }
-
-    private static func blockedMessage(for status: ToneCardStatus) -> String {
-        switch status {
-        case .queued, .streaming: "这一版还在生成。"
+        case .idle: "这一版尚未生成，点击「润色」开始。"
+        case .streaming: "这一版还在生成。"
         case .failed: "这一版没有生成成功，可以先重试。"
         case .empty: "这一版没有结果。"
         case .cancelled: "这一版已取消。"
@@ -678,17 +728,19 @@ final class PolishPanelModel {
         }
     }
 
-    private func consume(_ stream: AsyncStream<PolishSessionEvent>, tone: TonePreset) -> Task<Void, Never> {
+    private func consume(_ stream: AsyncStream<StyleSessionEvent>, styleID: String, token: UUID) -> Task<Void, Never> {
         Task { [weak self] in
             for await event in stream {
                 self?.receive(event)
             }
-            self?.toneStreamTasks.removeValue(forKey: tone)
+            if let self, self.styleStreamTasks[styleID]?.token == token {
+                self.styleStreamTasks.removeValue(forKey: styleID)
+            }
         }
     }
 
     /// Queues an event and flushes at most every 33 ms, so token bursts do not re-render per token.
-    private func receive(_ event: PolishSessionEvent) {
+    private func receive(_ event: StyleSessionEvent) {
         guard event.sessionID == sessionID else { return }
         pendingEvents.append(event)
         guard flushTask == nil else { return }
@@ -707,27 +759,26 @@ final class PolishPanelModel {
         let batch = pendingEvents
         pendingEvents = []
         for event in batch {
-            guard let index = cards.firstIndex(where: { $0.tone == event.tone }) else { continue }
-            let wasCompleted = cards[index].status == .completed
-            cards[index].apply(event)
+            let wasCompleted = coordinator.tabsByStyleID[event.styleID]?.status == .completed
+            guard coordinator.apply(event) else { continue }
             switch event.kind {
             case .delta(let piece):
-                if var buffer = streamingDisplayBuffers[event.tone] {
+                if var buffer = streamingDisplayBuffers[event.styleID] {
                     let emitted = buffer.append(piece)
-                    streamingDisplayBuffers[event.tone] = buffer
-                    maskedStreamingText[event.tone, default: ""].append(emitted)
+                    streamingDisplayBuffers[event.styleID] = buffer
+                    maskedStreamingText[event.styleID, default: ""].append(emitted)
                 }
             case .finished:
-                if var buffer = streamingDisplayBuffers[event.tone] {
+                if var buffer = streamingDisplayBuffers[event.styleID] {
                     let tail = buffer.finish()
-                    streamingDisplayBuffers[event.tone] = buffer
-                    maskedStreamingText[event.tone, default: ""].append(tail)
+                    streamingDisplayBuffers[event.styleID] = buffer
+                    maskedStreamingText[event.styleID, default: ""].append(tail)
                 }
             case .started, .failed:
                 break
             }
-            if !wasCompleted, cards[index].status == .completed {
-                analyze(index)
+            if !wasCompleted, coordinator.tabsByStyleID[event.styleID]?.status == .completed {
+                analyze(styleID: event.styleID)
             }
         }
         notifyCompactSizeIfNeeded()
@@ -735,32 +786,30 @@ final class PolishPanelModel {
 
     private func notifyCompactSizeIfNeeded() {
         guard !isExpanded else { return }
-        let card = selectedCard
+        let tab = selectedTab
         let displayText: String
-        if card.status == .completed, let diff = card.diff {
+        if tab.status == .completed, let diff = tab.diff {
             let rendered = diffMode.apply(to: diff).changes.map(\.text).joined()
-            displayText = rendered.isEmpty ? card.text : rendered
-        } else if !card.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            displayText = card.text
+            displayText = rendered.isEmpty ? tab.text : rendered
+        } else if !tab.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            displayText = tab.text
         } else if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             displayText = sourceText
         } else {
             displayText = message ?? ""
         }
-        let hasExtra = (message != nil && !(message?.isEmpty ?? true)) || !card.missingSpans.isEmpty
+        let hasExtra = (message != nil && !(message?.isEmpty ?? true)) || !tab.missingSpans.isEmpty
         onCompactContentChanged(displayText, hasExtra)
     }
 
-    /// Computes the word diff and missing protected spans for a completed card, off the main actor.
-    /// The result is applied only if the same session, attempt, and text are still current.
-    private func analyze(_ index: Int) {
-        let card = cards[index]
+    /// Computes the word diff and missing protected spans for a completed tab, off the main actor.
+    private func analyze(styleID: String) {
+        guard let tab = coordinator.tabsByStyleID[styleID] else { return }
         let sid = sessionID
         let redaction = sessionRedaction
         let rawSource = redaction?.redactedText ?? sessionSourceText
-        let polished = card.text
-        let attempt = card.attempt
-        let tone = card.tone
+        let polished = tab.text
+        let attempt = tab.attempt
         let engine = redactionEngine
         Task.detached(priority: .utility) { [weak self] in
             let diffSource: String
@@ -785,7 +834,7 @@ final class PolishPanelModel {
             await MainActor.run {
                 self?.applyAnalysis(
                     sessionID: sid,
-                    tone: tone,
+                    styleID: styleID,
                     attempt: attempt,
                     polished: polished,
                     diff: diff,
@@ -798,24 +847,27 @@ final class PolishPanelModel {
 
     private func applyAnalysis(
         sessionID sid: UUID?,
-        tone: TonePreset,
+        styleID: String,
         attempt: Int,
         polished: String,
         diff: WordDiff,
         missing: [ProtectedSpan],
         missingPlaceholders: [String]
     ) {
-        guard sid != nil, sid == sessionID,
-              let index = cards.firstIndex(where: { $0.tone == tone }),
-              cards[index].status == .completed,
-              cards[index].attempt == attempt,
-              cards[index].text == polished
-        else { return }
-        cards[index].diff = diff
-        cards[index].missingSpans = missing
-        missingPlaceholdersByTone[tone] = missingPlaceholders
-        if tone == selectedTone {
-            notifyCompactSizeIfNeeded()
+        guard sid != nil, sid == sessionID else { return }
+        coordinator.updateAnalysis(
+            sessionID: sid,
+            styleID: styleID,
+            attempt: attempt,
+            polished: polished,
+            diff: diff,
+            missing: missing
+        )
+        if coordinator.tabsByStyleID[styleID]?.status == .completed {
+            missingPlaceholdersByStyleID[styleID] = missingPlaceholders
+            if styleID == selectedStyleID {
+                notifyCompactSizeIfNeeded()
+            }
         }
     }
 
@@ -824,7 +876,7 @@ final class PolishPanelModel {
     }
 }
 
-/// Outcome of adopting one card, before the record is written.
+/// Outcome of adopting one tab, before the record is written.
 private enum AdoptionResult {
     case done(toast: MicroToastMessage, recordedText: String, accessibilityDenied: Bool)
     case unconfirmed
