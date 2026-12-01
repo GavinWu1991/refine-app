@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import RefineCore
 import RefineMacSystem
@@ -70,8 +71,9 @@ private struct KeySetupContent: View {
                     switch navigation.selectedTab {
                     case .general:
                         candidateInteractionCard
-                        providerRoutingCard
+                        providerSelectorCard
                         modelConnectionCard
+                        providerRoutingCard
                         systemIntegrationCard
                     case .privacy:
                         PrivacySettingsView(
@@ -159,51 +161,45 @@ private struct KeySetupContent: View {
         }
     }
 
-    private var providerRoutingCard: some View {
-        RefineSettingsGroup(icon: "arrow.triangle.branch", title: "模型路由") {
-            HStack(spacing: GlassMetrics.itemSpacing) {
-                ForEach(ModelProvider.allCases) { item in
-                    ProviderTileButton(
-                        provider: item,
-                        state: model.state(for: item),
-                        statusLabel: model.statusLabel(for: item),
-                        isSelected: model.provider == item,
-                        isActive: model.activeProvider == item,
-                        onSelect: { model.selectProvider(item) }
-                    )
+    private var providerSelectorCard: some View {
+        RefineSettingsGroup(icon: "square.grid.2x2", title: "模型平台预设") {
+            VStack(alignment: .leading, spacing: 12) {
+                RefineSegmentedControl(
+                    selection: model.selectedCategory,
+                    options: ProviderCategory.allCases.map { .init(value: $0, label: $0.title) },
+                    onSelect: { next in model.selectCategory(next) }
+                )
+
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 156, maximum: 260), spacing: GlassMetrics.controlSpacing)],
+                    spacing: GlassMetrics.controlSpacing
+                ) {
+                    ForEach(model.categoryPresets) { preset in
+                        ProviderTileButton(
+                            preset: preset,
+                            statusLabel: model.statusLabel(for: preset.id),
+                            statusTone: model.statusTone(for: preset.id),
+                            roleBadge: model.roleBadge(for: preset.id),
+                            isSelected: model.provider == preset.id,
+                            onSelect: { model.selectProvider(preset.id) }
+                        )
+                    }
                 }
             }
             .padding(14)
-
-            RefineHairline()
-
-            RefineSettingsRow(title: "默认提供商") {
-                Picker("默认提供商", selection: Binding(
-                    get: { model.preferredProvider },
-                    set: { model.setPreferredProvider($0) }
-                )) {
-                    Text("自动").tag(ModelProvider?.none)
-                    ForEach(ModelProvider.allCases.filter { model.keyedProviders.contains($0) }) { provider in
-                        Text(provider.displayName).tag(ModelProvider?.some(provider))
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 150)
-            }
         }
     }
 
     private var modelConnectionCard: some View {
-        RefineSettingsGroup(icon: "network", title: "\(model.provider.displayName) 连接") {
+        RefineSettingsGroup(icon: "network", title: "\(model.currentPreset.displayName) 连接配置") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: GlassMetrics.controlSpacing) {
-                    ForEach(model.presets) { preset in
-                        Button(preset.name) {
-                            model.applyPreset(preset)
+                    GlassStatusBadge(text: model.currentPreset.category.title, tone: .neutral)
+                    if let helpURL = model.currentPreset.apiKeyHelpURL {
+                        Link(destination: helpURL) {
+                            Label("获取 API Key", systemImage: "arrow.up.right.square")
+                                .font(.caption)
                         }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
-                        .disabled(model.isChecking)
                     }
                     Spacer(minLength: 8)
                     Button("恢复默认") {
@@ -214,23 +210,97 @@ private struct KeySetupContent: View {
                     .disabled(model.isChecking)
                 }
 
+                if model.currentPreset.category == .local {
+                    GlassNoticeBanner(
+                        "1.5B–3B 本地小模型适合低延迟离线快速润色（Fast Loop）；结构化后台提炼（Slow Loop）稳定性弱于大模型，建议在下方开启「高级混合路由」搭配云端模型或关闭后台提炼。",
+                        tone: .neutral,
+                        icon: "cpu"
+                    )
+                }
+
                 LabeledFieldRow(title: "Base URL") {
-                    TextField(model.provider.defaultBaseURL.absoluteString, text: $model.baseURL)
+                    TextField(model.currentPreset.defaultBaseURL.absoluteString, text: $model.baseURL)
                         .textFieldStyle(.roundedBorder)
                         .disabled(model.isChecking)
                 }
 
+                if model.needsNonLoopbackConfirmation {
+                    VStack(alignment: .leading, spacing: 6) {
+                        GlassNoticeBanner(
+                            "检测到非本机环回地址。无 API Key 调用局域网或远程端点可能存在未鉴权与明文传输风险。",
+                            tone: .warning,
+                            icon: "exclamationmark.triangle"
+                        )
+                        Toggle(
+                            "允许无 API Key 访问此非环回地址（我了解风险）",
+                            isOn: $model.allowUnauthenticatedRemote
+                        )
+                        .font(.caption)
+                        .disabled(model.isChecking)
+                    }
+                }
+
                 LabeledFieldRow(title: "模型 ID") {
-                    TextField(model.provider.defaultModel, text: $model.modelName)
+                    HStack(spacing: 6) {
+                        TextField(
+                            model.currentPreset.defaultModel.isEmpty
+                                ? "输入模型 ID（如 qwen2.5:1.5b）"
+                                : model.currentPreset.defaultModel,
+                            text: $model.modelName
+                        )
                         .textFieldStyle(.roundedBorder)
                         .disabled(model.isChecking)
+
+                        if !model.currentPreset.recommendedModels.isEmpty || !model.discoveredModels.isEmpty {
+                            Menu {
+                                if !model.currentPreset.recommendedModels.isEmpty {
+                                    Section("推荐模型") {
+                                        ForEach(model.currentPreset.recommendedModels) { rec in
+                                            Button {
+                                                model.selectModel(rec.id)
+                                            } label: {
+                                                Text("\(rec.label)（\(rec.role.label)）")
+                                            }
+                                        }
+                                    }
+                                }
+                                if !model.discoveredModels.isEmpty {
+                                    Section("自动发现的可用模型") {
+                                        ForEach(model.discoveredModels, id: \.self) { id in
+                                            Button(id) {
+                                                model.selectModel(id)
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text("选择模型")
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .disabled(model.isChecking)
+                        }
+                    }
+                }
+
+                if !model.currentPreset.recommendedModels.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(model.currentPreset.recommendedModels) { rec in
+                                Button("\(rec.label) · \(rec.role.label)") {
+                                    model.selectModel(rec.id)
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                                .disabled(model.isChecking)
+                            }
+                        }
+                    }
                 }
 
                 LabeledFieldRow(title: "API Key") {
                     SecureField(
-                        model.hasStoredKey
-                            ? "已保存（\(model.maskedKey)）"
-                            : "粘贴 API Key（存入登录钥匙串）",
+                        apiKeyPlaceholder,
                         text: $model.draftKey
                     )
                     .textFieldStyle(.roundedBorder)
@@ -240,29 +310,27 @@ private struct KeySetupContent: View {
                 RefineHairline()
 
                 HStack(spacing: 12) {
-                    Text(model.hasStoredKey ? model.maskedKey : "尚未配置")
+                    Text(keyStatusDisplay)
                         .font(.callout.monospaced())
                         .foregroundStyle(.secondary)
                     Spacer()
                     GlassStatusBadge(
-                        text: model.isCheckingCurrentProvider ? "检查中…" : model.statusText,
-                        tone: model.isCheckingCurrentProvider
-                            ? .neutral
-                            : badgeTone(hasKey: model.hasStoredKey, status: model.status),
+                        text: model.isCheckingCurrentProvider ? "测试中…" : model.statusText,
+                        tone: model.isCheckingCurrentProvider ? .neutral : model.currentStatusTone,
                         isBusy: model.isCheckingCurrentProvider
                     )
                 }
 
                 HStack(spacing: GlassMetrics.controlSpacing) {
-                    Button(model.isChecking ? "检查中…" : "保存并检查") {
+                    Button(model.isChecking ? "测试中…" : "保存并测试") {
                         Task { await model.save() }
                     }
                     .disabled(model.isChecking)
 
-                    Button("再次检查") {
+                    Button("再次探测") {
                         Task { await model.recheck() }
                     }
-                    .disabled(!model.hasStoredKey || model.isChecking)
+                    .disabled(!model.canRecheck)
 
                     Spacer()
 
@@ -278,6 +346,110 @@ private struct KeySetupContent: View {
                 }
             }
             .padding(14)
+        }
+    }
+
+    private var providerRoutingCard: some View {
+        RefineSettingsGroup(icon: "arrow.triangle.branch", title: "模型路由") {
+            RefineSettingsRow(
+                title: model.isHybridEnabled ? "快速润色（Fast Loop）" : "当前主用平台",
+                description: model.isHybridEnabled
+                    ? "控制实时候选框流式润色使用的模型通道"
+                    : "自动选择最近连通可用的平台，或手动指定主用平台"
+            ) {
+                Picker("主用平台", selection: Binding(
+                    get: { model.fastProviderID },
+                    set: { model.setPreferredProvider($0) }
+                )) {
+                    Text("自动").tag(ProviderPresetID?.none)
+                    ForEach(model.routeOptions(including: model.fastProviderID)) { preset in
+                        Text(preset.displayName).tag(ProviderPresetID?.some(preset.id))
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 170)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "高级混合路由",
+                description: "分别指定快速润色（Fast Loop）与后台复盘提炼（Slow Loop）"
+            ) {
+                Toggle("高级混合路由", isOn: Binding(
+                    get: { model.isHybridEnabled },
+                    set: { model.setHybridEnabled($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            if model.isHybridEnabled {
+                RefineHairline()
+
+                RefineSettingsRow(
+                    title: "Fast 模型覆写",
+                    description: "留空则跟随上方主用平台当前配置的模型"
+                ) {
+                    TextField(
+                        "跟随平台配置",
+                        text: Binding(
+                            get: { model.fastModelOverride },
+                            set: { model.setFastModelOverride($0) }
+                        )
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
+                }
+
+                RefineHairline()
+
+                RefineSettingsRow(
+                    title: "后台提炼（Slow Loop）",
+                    description: "采纳润色后用于提炼英语知识点，失败不阻塞写回"
+                ) {
+                    RefineSegmentedControl(
+                        selection: model.slowLoopMode,
+                        options: SlowLoopMode.allCases.map { .init(value: $0, label: $0.title) },
+                        onSelect: { next in model.setSlowLoopMode(next) }
+                    )
+                }
+
+                if model.slowLoopMode == .custom {
+                    RefineHairline()
+
+                    RefineSettingsRow(title: "Slow 目标平台") {
+                        Picker("Slow 目标平台", selection: Binding(
+                            get: { model.slowProviderID },
+                            set: { model.setSlowProvider($0) }
+                        )) {
+                            Text("请选择已配置平台").tag(ProviderPresetID?.none)
+                            ForEach(model.routeOptions(including: model.slowProviderID)) { preset in
+                                Text(preset.displayName).tag(ProviderPresetID?.some(preset.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 180)
+                    }
+
+                    RefineHairline()
+
+                    RefineSettingsRow(
+                        title: "Slow 模型覆写",
+                        description: "留空则跟随 Slow 目标平台配置的模型"
+                    ) {
+                        TextField(
+                            "跟随平台配置",
+                            text: Binding(
+                                get: { model.slowModelOverride },
+                                set: { model.setSlowModelOverride($0) }
+                            )
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 180)
+                    }
+                }
+            }
         }
     }
 
@@ -321,23 +493,36 @@ private struct KeySetupContent: View {
         }
     }
 
-    private func badgeTone(hasKey: Bool, status: ConnectivityStatus) -> GlassStatusTone {
-        guard hasKey else { return .neutral }
-        switch status {
-        case .accepted: return .positive
-        case .rejected: return .negative
-        case .unreachable: return .warning
-        case .notChecked: return .neutral
+    private var apiKeyPlaceholder: String {
+        if model.hasStoredKey {
+            return "已保存（\(model.maskedKey)）"
         }
+        if model.currentPreset.category != .cloud && model.isCurrentLoopback {
+            return "本机环回地址无需 API Key（可选）"
+        }
+        return "粘贴 API Key（存入登录钥匙串）"
+    }
+
+    private var keyStatusDisplay: String {
+        if model.hasStoredKey {
+            return model.maskedKey
+        }
+        if model.currentPreset.category != .cloud && model.isCurrentLoopback {
+            return "本机环回免密钥"
+        }
+        if model.allowUnauthenticatedRemote && model.needsNonLoopbackConfirmation {
+            return "已确认无密钥访问"
+        }
+        return "尚未配置"
     }
 }
 
 private struct ProviderTileButton: View {
-    var provider: ModelProvider
-    var state: ProviderState
+    var preset: ProviderPreset
     var statusLabel: String
+    var statusTone: GlassStatusTone
+    var roleBadge: String?
     var isSelected: Bool
-    var isActive: Bool
     var onSelect: () -> Void
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -346,17 +531,18 @@ private struct ProviderTileButton: View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(provider.displayName)
+                    Text(preset.displayName)
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Spacer()
-                    if isActive {
-                        Text("生效中")
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let roleBadge {
+                        Text(roleBadge)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
-                GlassStatusBadge(text: statusLabel, tone: tone)
+                GlassStatusBadge(text: statusLabel, tone: statusTone)
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -382,16 +568,6 @@ private struct ProviderTileButton: View {
             AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
         } else {
             AnyShapeStyle(Material.ultraThinMaterial)
-        }
-    }
-
-    private var tone: GlassStatusTone {
-        guard state.hasKey else { return .neutral }
-        switch state.status {
-        case .accepted: return .positive
-        case .rejected: return .negative
-        case .unreachable: return .warning
-        case .notChecked: return .neutral
         }
     }
 }

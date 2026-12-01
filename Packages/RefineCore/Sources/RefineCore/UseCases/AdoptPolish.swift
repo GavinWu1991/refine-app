@@ -7,7 +7,11 @@ public struct AdoptPolish: Sendable {
         self.records = records
     }
 
-    public func execute(_ record: PolishRecord, at timestamp: String = Timestamp.string()) async throws -> PolishRecord {
-        try await records.insertAdopted(record, at: timestamp)
+    public func execute(
+        _ record: PolishRecord,
+        at timestamp: String = Timestamp.string(),
+        startExtraction: Bool = true
+    ) async throws -> PolishRecord {
+        try await records.insertAdopted(record, at: timestamp, startExtraction: startExtraction)
     }
 }

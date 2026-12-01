@@ -41,12 +41,14 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
         urlRequest.timeoutInterval = 60
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        urlRequest.setValue("Bearer \(request.credentials.apiKey)", forHTTPHeaderField: "Authorization")
-        let body: [String: Any] = [
+        let trimmedKey = request.credentials.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            urlRequest.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        }
+        var body: [String: Any] = [
             "model": request.credentials.model,
             "temperature": 0,
             "stream": true,
-            "stream_options": ["include_obfuscation": false],
             "messages": [
                 ["role": "system", "content": FastLoopPrompts.system],
                 ["role": "user", "content": FastLoopPrompts.userMessage(
@@ -56,6 +58,9 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
                 )],
             ],
         ]
+        if request.credentials.supportsStreamObfuscationOption {
+            body["stream_options"] = ["include_obfuscation": false]
+        }
         guard let data = try? LLMHTTP.jsonBody(body) else {
             return failing(.provider(message: "请求无法编码。"))
         }
@@ -103,11 +108,16 @@ public struct AnthropicClient: PolishStreaming, Sendable {
         return parse(CancellableLineStream.make(request: urlRequest, session: session), anthropic: true)
     }
 
-    public static func make(provider: ModelProvider, session: URLSession = .shared) -> any PolishStreaming {
-        switch provider {
-        case .openai: OpenAICompatibleClient(session: session)
+    public static func make(wireProtocol: ProviderProtocol, session: URLSession = .shared) -> any PolishStreaming {
+        switch wireProtocol {
+        case .openaiCompatible: OpenAICompatibleClient(session: session)
         case .anthropic: AnthropicClient(session: session)
         }
+    }
+
+    public static func make(provider: ProviderPresetID, session: URLSession = .shared) -> any PolishStreaming {
+        let wireProtocol = ProviderCatalog.preset(for: provider)?.wireProtocol ?? .openaiCompatible
+        return make(wireProtocol: wireProtocol, session: session)
     }
 }
 

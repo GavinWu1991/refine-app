@@ -122,6 +122,8 @@ final class PolishPanelModel {
     private let records: any PolishRecordRepository
     private let credentials: any ModelCredentialProviding
     private let providers: any ProviderSnapshotProviding
+    private let routingPolicyProvider: @Sendable () -> ModelRoutingPolicy
+    private let slowCredentialsProvider: @Sendable () -> LLMCredentials?
     private let runner = PolishSessionRunner()
     private let replacer: any TextReplacing
     private let copyText: @MainActor (String) -> Void
@@ -149,6 +151,8 @@ final class PolishPanelModel {
         replacer: any TextReplacing,
         preferenceStore: CandidatePreferenceStore = CandidatePreferenceStore(),
         privacyPreferenceStore: PrivacyPreferenceStore = PrivacyPreferenceStore(),
+        routingPolicyProvider: @escaping @Sendable () -> ModelRoutingPolicy = { ModelRoutingPolicy() },
+        slowCredentialsProvider: @escaping @Sendable () -> LLMCredentials? = { nil },
         compiledCustomRules: @escaping @MainActor () -> CompiledCustomRules = { .empty },
         copyText: @escaping @MainActor (String) -> Void,
         onAdopted: @escaping @MainActor (PolishRecord, LLMCredentials) -> Void
@@ -159,6 +163,8 @@ final class PolishPanelModel {
         self.replacer = replacer
         self.preferenceStore = preferenceStore
         self.privacyPreferenceStore = privacyPreferenceStore
+        self.routingPolicyProvider = routingPolicyProvider
+        self.slowCredentialsProvider = slowCredentialsProvider
         self.compiledCustomRules = compiledCustomRules
         self.copyText = copyText
         self.onAdopted = onAdopted
@@ -228,10 +234,16 @@ final class PolishPanelModel {
             }
             return
         }
-        guard let chosen = ProviderSelection.choose(
-            preferred: providers.preferredProvider(),
+        let policy = routingPolicyProvider()
+        guard let fastTarget = ProviderSelection.resolveFast(
+            policy: policy,
             states: providers.providerStates()
-        ), let ready = try? credentials.credentials(for: chosen) else {
+        ),
+              let ready = try? credentials.credentials(
+                  for: fastTarget.providerID,
+                  modelOverride: fastTarget.modelOverride
+              )
+        else {
             phase = .noProvider
             message = nil
             return
@@ -240,22 +252,36 @@ final class PolishPanelModel {
         let id = UUID()
         sessionID = id
         sessionSourceText = source
-        let redaction = redactionEngine.redact(
-            source,
-            preferences: privacyPreferenceStore.preferences,
-            customRules: compiledCustomRules()
-        )
-        sessionRedaction = redaction
+        let isFastLoopLocalLoopback = EndpointPolicy.isLoopbackHost(ready.baseURL)
+        let outboundSource: String
+        if isFastLoopLocalLoopback {
+            sessionRedaction = nil
+            outboundSource = source
+        } else {
+            let redaction = redactionEngine.redact(
+                source,
+                preferences: privacyPreferenceStore.preferences,
+                customRules: compiledCustomRules()
+            )
+            sessionRedaction = redaction
+            outboundSource = redaction.redactedText
+        }
         streamingDisplayBuffers = [:]
         maskedStreamingText = [:]
         missingPlaceholdersByTone = [:]
-        provider = chosen
+        provider = fastTarget.providerID
         activeCredentials = ready
         phase = .running
         message = nil
         cards = TonePreset.allCases.map { ToneCard(tone: $0) }
 
-        startStream(for: selectedTone, sessionID: id, source: redaction.redactedText, provider: chosen, credentials: ready)
+        startStream(
+            for: selectedTone,
+            sessionID: id,
+            source: outboundSource,
+            provider: fastTarget.providerID,
+            credentials: ready
+        )
     }
 
     private func startStream(
@@ -278,7 +304,7 @@ final class PolishPanelModel {
         let outboundSource = sessionRedaction?.redactedText ?? source
         let stream = runner.run(
             sessionID: id,
-            client: Self.client(for: chosen),
+            client: Self.client(for: ready.wireProtocol),
             sourceText: outboundSource,
             credentials: ready,
             tones: [tone],
@@ -453,8 +479,15 @@ final class PolishPanelModel {
             finalUserText = rawBody
         }
 
-        // Compute history-safe text (masks high-risk secrets & redactInHistory custom rules)
-        // and Slow Loop text (always full redacted version with placeholders).
+        // Compute history-safe text (always masks high-risk secrets & redactInHistory custom rules when enabled)
+        // and Slow Loop text (enforces cloud outbound redaction whenever Slow Loop targets a non-loopback endpoint).
+        let routingPolicy = routingPolicyProvider()
+        let isSlowDisabled = ProviderSelection.isSlowLoopDisabled(policy: routingPolicy)
+        let slowCredentials = isSlowDisabled ? nil : slowCredentialsProvider()
+        let slowIsLocalLoopback = slowCredentials.map { EndpointPolicy.isLoopbackHost($0.baseURL) } ?? false
+        let privacyPrefs = privacyPreferenceStore.preferences
+        let compiled = compiledCustomRules()
+
         let historySourceText: String
         let historyPolishedText: String
         let slowLoopSourceText: String
@@ -465,13 +498,34 @@ final class PolishPanelModel {
             historyPolishedText = redactionEngine.historySafeText(from: rawBody, using: redaction.map)
             slowLoopSourceText = redaction.redactedText
             slowLoopPolishedText = rawBody
-        } else if !privacyPreferenceStore.preferences.isEnabled
-                    && privacyPreferenceStore.preferences.protectSecretsInHistoryWhenDisabled {
-            let compiled = compiledCustomRules()
+        } else if privacyPrefs.isEnabled {
             historySourceText = redactionEngine.maskHighRiskForHistory(sessionSourceText, customRules: compiled)
             historyPolishedText = redactionEngine.maskHighRiskForHistory(finalUserText, customRules: compiled)
-            slowLoopSourceText = historySourceText
-            slowLoopPolishedText = historyPolishedText
+            if !isSlowDisabled && !slowIsLocalLoopback {
+                slowLoopSourceText = redactionEngine.redact(
+                    sessionSourceText,
+                    preferences: privacyPrefs,
+                    customRules: compiled
+                ).redactedText
+                slowLoopPolishedText = redactionEngine.redact(
+                    finalUserText,
+                    preferences: privacyPrefs,
+                    customRules: compiled
+                ).redactedText
+            } else {
+                slowLoopSourceText = sessionSourceText
+                slowLoopPolishedText = finalUserText
+            }
+        } else if privacyPrefs.protectSecretsInHistoryWhenDisabled {
+            historySourceText = redactionEngine.maskHighRiskForHistory(sessionSourceText, customRules: compiled)
+            historyPolishedText = redactionEngine.maskHighRiskForHistory(finalUserText, customRules: compiled)
+            if !isSlowDisabled && !slowIsLocalLoopback {
+                slowLoopSourceText = historySourceText
+                slowLoopPolishedText = historyPolishedText
+            } else {
+                slowLoopSourceText = sessionSourceText
+                slowLoopPolishedText = finalUserText
+            }
         } else {
             historySourceText = sessionSourceText
             historyPolishedText = finalUserText
@@ -546,7 +600,10 @@ final class PolishPanelModel {
                 sourceAppName: appName
             )
             do {
-                let adopted = try await AdoptPolish(records: records).execute(draft)
+                let adopted = try await AdoptPolish(records: records).execute(
+                    draft,
+                    startExtraction: !isSlowDisabled
+                )
                 guard !Task.isCancelled, self.activeAdoptToken == token else { return }
                 self.preferenceStore.remember(tone, in: bundle)
                 self.clearRedactionSession()
@@ -762,11 +819,8 @@ final class PolishPanelModel {
         }
     }
 
-    private static func client(for provider: ModelProvider) -> any PolishStreaming {
-        switch provider {
-        case .openai: OpenAICompatibleClient()
-        case .anthropic: AnthropicClient()
-        }
+    private static func client(for wireProtocol: ProviderProtocol) -> any PolishStreaming {
+        AnthropicClient.make(wireProtocol: wireProtocol)
     }
 }
 

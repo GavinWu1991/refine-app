@@ -84,7 +84,7 @@ public struct PolishRecord: Sendable, Equatable, Identifiable {
         polishedText: String?,
         tone: TonePreset,
         targetLocale: String?,
-        provider: ModelProvider,
+        provider: ProviderPresetID,
         model: String,
         sourceAppBundleID: String?,
         sourceAppName: String?,

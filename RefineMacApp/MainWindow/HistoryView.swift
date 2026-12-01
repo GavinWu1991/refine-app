@@ -679,7 +679,7 @@ enum HistoryPresentation {
     }
 
     static func modelSummary(provider: String?, model: String?) -> String {
-        let providerLabel = provider.flatMap(ModelProvider.init(rawValue:))?.displayName ?? provider
+        let providerLabel = ProviderCatalog.displayName(forRawID: provider) ?? provider
         switch (providerLabel, model) {
         case let (p?, m?) where !p.isEmpty && !m.isEmpty:
             return "\(p) · \(m)"

@@ -2,40 +2,58 @@ import Foundation
 import RefineCore
 
 struct UserDefaultsProviderPreferences: Sendable {
-    func baseURL(for provider: ModelProvider) -> String {
+    func baseURL(for provider: ProviderPresetID) -> String {
         UserDefaults.standard.string(forKey: key("baseURL", provider))
             ?? provider.defaultBaseURL.absoluteString
     }
 
-    func model(for provider: ModelProvider) -> String {
+    func model(for provider: ProviderPresetID) -> String {
         UserDefaults.standard.string(forKey: key("model", provider)) ?? provider.defaultModel
     }
 
-    func save(baseURL: String, model: String, provider: ModelProvider) {
+    func save(baseURL: String, model: String, provider: ProviderPresetID) {
         UserDefaults.standard.set(baseURL, forKey: key("baseURL", provider))
         UserDefaults.standard.set(model, forKey: key("model", provider))
     }
 
-    func connectivityStatus(for provider: ModelProvider) -> ConnectivityStatus {
+    func connectivityStatus(for provider: ProviderPresetID) -> ConnectivityStatus {
         let raw = UserDefaults.standard.string(forKey: key("connectivity", provider))
         return raw.flatMap(ConnectivityStatus.init(rawValue:)) ?? .notChecked
     }
 
-    func saveConnectivity(_ status: ConnectivityStatus, at timestamp: String, provider: ModelProvider) {
+    func saveConnectivity(_ status: ConnectivityStatus, at timestamp: String, provider: ProviderPresetID) {
         UserDefaults.standard.set(status.rawValue, forKey: key("connectivity", provider))
         UserDefaults.standard.set(timestamp, forKey: key("connectivityAt", provider))
     }
 
-    func connectivityCheckedAt(for provider: ModelProvider) -> String? {
+    func connectivityCheckedAt(for provider: ProviderPresetID) -> String? {
         UserDefaults.standard.string(forKey: key("connectivityAt", provider))
     }
 
-    /// The provider the user picked as default in settings. Not a secret; never written to the Keychain.
-    func preferredProvider() -> ModelProvider? {
-        UserDefaults.standard.string(forKey: "refine.preferredProvider").flatMap(ModelProvider.init(rawValue:))
+    func allowUnauthenticatedRemote(for provider: ProviderPresetID) -> Bool {
+        UserDefaults.standard.bool(forKey: key("allowUnauthenticatedRemote", provider))
     }
 
-    func savePreferredProvider(_ provider: ModelProvider?) {
+    func saveAllowUnauthenticatedRemote(_ allowed: Bool, for provider: ProviderPresetID) {
+        UserDefaults.standard.set(allowed, forKey: key("allowUnauthenticatedRemote", provider))
+    }
+
+    func discoveredModels(for provider: ProviderPresetID) -> [String] {
+        UserDefaults.standard.stringArray(forKey: key("discoveredModels", provider)) ?? []
+    }
+
+    func saveDiscoveredModels(_ models: [String], for provider: ProviderPresetID) {
+        UserDefaults.standard.set(models, forKey: key("discoveredModels", provider))
+    }
+
+    /// The provider the user picked as default in settings. Not a secret; never written to the Keychain.
+    func preferredProvider() -> ProviderPresetID? {
+        UserDefaults.standard.string(forKey: "refine.preferredProvider")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : ProviderPresetID(rawValue: $0) }
+    }
+
+    func savePreferredProvider(_ provider: ProviderPresetID?) {
         if let provider {
             UserDefaults.standard.set(provider.rawValue, forKey: "refine.preferredProvider")
         } else {
@@ -43,12 +61,76 @@ struct UserDefaultsProviderPreferences: Sendable {
         }
     }
 
-    func clearConnectivity(for provider: ModelProvider) {
+    func clearConnectivity(for provider: ProviderPresetID) {
         UserDefaults.standard.removeObject(forKey: key("connectivity", provider))
         UserDefaults.standard.removeObject(forKey: key("connectivityAt", provider))
     }
 
-    private func key(_ name: String, _ provider: ModelProvider) -> String {
+    func routingPolicy() -> ModelRoutingPolicy {
+        let isHybrid = UserDefaults.standard.bool(forKey: "refine.routing.isHybridEnabled")
+        let fastProvider = preferredProvider()
+        let fastOverride = UserDefaults.standard.string(forKey: "refine.routing.fastModelOverride")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let slowMode = UserDefaults.standard.string(forKey: "refine.routing.slowMode") ?? "followFastLoop"
+        let slowRoute: SlowLoopRoute
+        switch slowMode {
+        case "disabled":
+            slowRoute = .disabled
+        case "custom":
+            if let raw = UserDefaults.standard.string(forKey: "refine.routing.slowProviderID")?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                let slowOverride = UserDefaults.standard.string(forKey: "refine.routing.slowModelOverride")?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                slowRoute = .custom(
+                    providerID: ProviderPresetID(rawValue: raw),
+                    model: (slowOverride?.isEmpty ?? true) ? nil : slowOverride
+                )
+            } else {
+                slowRoute = .followFastLoop
+            }
+        default:
+            slowRoute = .followFastLoop
+        }
+        return ModelRoutingPolicy(
+            isHybridEnabled: isHybrid,
+            fastProviderID: fastProvider,
+            fastModelOverride: (fastOverride?.isEmpty ?? true) ? nil : fastOverride,
+            slowLoopRoute: slowRoute
+        )
+    }
+
+    func saveRoutingPolicy(_ policy: ModelRoutingPolicy) {
+        UserDefaults.standard.set(policy.isHybridEnabled, forKey: "refine.routing.isHybridEnabled")
+        savePreferredProvider(policy.fastProviderID)
+        let fastOverride = policy.fastModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if fastOverride.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "refine.routing.fastModelOverride")
+        } else {
+            UserDefaults.standard.set(fastOverride, forKey: "refine.routing.fastModelOverride")
+        }
+        switch policy.slowLoopRoute {
+        case .followFastLoop:
+            UserDefaults.standard.set("followFastLoop", forKey: "refine.routing.slowMode")
+            UserDefaults.standard.removeObject(forKey: "refine.routing.slowProviderID")
+            UserDefaults.standard.removeObject(forKey: "refine.routing.slowModelOverride")
+        case .disabled:
+            UserDefaults.standard.set("disabled", forKey: "refine.routing.slowMode")
+            UserDefaults.standard.removeObject(forKey: "refine.routing.slowProviderID")
+            UserDefaults.standard.removeObject(forKey: "refine.routing.slowModelOverride")
+        case .custom(let providerID, let model):
+            UserDefaults.standard.set("custom", forKey: "refine.routing.slowMode")
+            UserDefaults.standard.set(providerID.rawValue, forKey: "refine.routing.slowProviderID")
+            let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: "refine.routing.slowModelOverride")
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: "refine.routing.slowModelOverride")
+            }
+        }
+    }
+
+    private func key(_ name: String, _ provider: ProviderPresetID) -> String {
         "refine.\(name).\(provider.rawValue)"
     }
 }
@@ -57,14 +139,32 @@ struct LiveCredentials: ModelCredentialProviding {
     var keys: any APIKeyStore
     var preferences: UserDefaultsProviderPreferences
 
-    func credentials(for provider: ModelProvider) throws -> LLMCredentials? {
-        guard let apiKey = try keys.load(provider: provider)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !apiKey.isEmpty
-        else { return nil }
+    func credentials(for provider: ProviderPresetID) throws -> LLMCredentials? {
         let base = preferences.baseURL(for: provider)
+        guard let baseURL = EndpointPolicy.validateURL(base) else { return nil }
         let model = preferences.model(for: provider).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let baseURL = URL(string: base), !model.isEmpty else { return nil }
-        return LLMCredentials(provider: provider, apiKey: apiKey, baseURL: baseURL, model: model)
+        guard !model.isEmpty else { return nil }
+
+        let storedKey = try keys.load(provider: provider)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let category = ProviderCatalog.preset(for: provider)?.category ?? .custom
+        let allowRemoteEmpty = preferences.allowUnauthenticatedRemote(for: provider)
+
+        if storedKey.isEmpty,
+           !EndpointPolicy.allowsEmptyAPIKey(
+               category: category,
+               url: baseURL,
+               allowUnauthenticatedRemote: allowRemoteEmpty
+           ) {
+            return nil
+        }
+
+        return LLMCredentials(
+            provider: provider,
+            apiKey: storedKey,
+            baseURL: baseURL,
+            model: model
+        )
     }
 }
 
@@ -74,15 +174,26 @@ struct LiveProviderSnapshot: ProviderSnapshotProviding {
     var preferences: UserDefaultsProviderPreferences
 
     func providerStates() -> [ProviderState] {
-        ModelProvider.allCases.map { provider in
+        ProviderCatalog.allPresets.map { preset in
+            let provider = preset.id
             let stored = try? keys.load(provider: provider)
             let hasKey = stored.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+            let baseURL = EndpointPolicy.validateURL(preferences.baseURL(for: provider))
+            let allowsEmptyKey = baseURL.map {
+                EndpointPolicy.allowsEmptyAPIKey(
+                    category: preset.category,
+                    url: $0,
+                    allowUnauthenticatedRemote: preferences.allowUnauthenticatedRemote(for: provider)
+                )
+            } ?? false
             let hasModelName = !preferences.model(for: provider)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty
             return ProviderState(
                 provider: provider,
+                category: preset.category,
                 hasKey: hasKey,
+                allowsEmptyKey: allowsEmptyKey,
                 hasModelName: hasModelName,
                 status: preferences.connectivityStatus(for: provider),
                 checkedAt: preferences.connectivityCheckedAt(for: provider)
@@ -90,7 +201,7 @@ struct LiveProviderSnapshot: ProviderSnapshotProviding {
         }
     }
 
-    func preferredProvider() -> ModelProvider? {
+    func preferredProvider() -> ProviderPresetID? {
         preferences.preferredProvider()
     }
 }
