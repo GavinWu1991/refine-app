@@ -10,7 +10,9 @@ final class AppBootstrap {
     private(set) var history: HistoryModel?
     private(set) var keys: KeySetupModel?
     private(set) var panel: PanelController?
+    private(set) var customRedactionLibrary: CustomRedactionLibraryModel?
     let candidatePreferences = CandidatePreferenceStore()
+    let privacyPreferences = PrivacyPreferenceStore()
     private(set) var launchError: String?
     private(set) var setupComplete = false
     private(set) var activeModelSummary: String?
@@ -24,6 +26,13 @@ final class AppBootstrap {
             let database = try DatabaseManager.live()
             let records = GRDBPolishRecordRepository(pool: database.pool)
             let knowledge = GRDBKnowledgePointRepository(pool: database.pool)
+            let customRulesRepo = GRDBCustomRedactionRuleRepository(pool: database.pool)
+            let redactionLibrary = CustomRedactionLibraryModel(
+                repository: customRulesRepo,
+                privacyPreferences: privacyPreferences
+            )
+            self.customRedactionLibrary = redactionLibrary
+            redactionLibrary.reload()
             let keys = KeychainService()
             let preferences = UserDefaultsProviderPreferences()
             let credentials = LiveCredentials(keys: keys, preferences: preferences)
@@ -76,6 +85,10 @@ final class AppBootstrap {
                     providers: LiveProviderSnapshot(keys: keys, preferences: preferences),
                     replacer: TextReplacementService(),
                     preferenceStore: candidatePreferences,
+                    privacyPreferenceStore: privacyPreferences,
+                    compiledCustomRules: { [weak redactionLibrary] in
+                        redactionLibrary?.compiledRules ?? .empty
+                    },
                     copyText: { text in
                         PasteboardClipboard().copy(text)
                     },
@@ -84,7 +97,10 @@ final class AppBootstrap {
                         learning.start(record: record)
                     }
                 ),
-                onOpenSettings: { [weak self] in self?.openSettings() }
+                onOpenSettings: { [weak self] in self?.openSettings() },
+                onOpenRedactionLibrary: { [weak self] prefill in
+                    self?.openPrivacySettings(openLibrary: true, prefillPattern: prefill)
+                }
             )
             let panel = panel
             HotkeyManager.onPolish {
@@ -103,6 +119,16 @@ final class AppBootstrap {
             settingsWindow = SettingsWindowController(bootstrap: self)
         }
         settingsWindow?.show()
+    }
+
+    func openPrivacySettings(openLibrary: Bool = false, prefillPattern: String? = nil) {
+        if settingsWindow == nil {
+            settingsWindow = SettingsWindowController(bootstrap: self)
+        }
+        settingsWindow?.show(tab: .privacy)
+        if openLibrary {
+            customRedactionLibrary?.openLibrary(prefillPattern: prefillPattern)
+        }
     }
 
     func refreshSetupState() {

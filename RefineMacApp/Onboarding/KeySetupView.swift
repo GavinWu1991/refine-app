@@ -4,13 +4,17 @@ import RefineMacSystem
 
 struct KeySetupView: View {
     let bootstrap: AppBootstrap
+    var navigation: SettingsNavigationState = SettingsNavigationState()
 
     var body: some View {
         if let model = bootstrap.keys {
             KeySetupContent(
                 model: model,
                 shortcuts: model.shortcuts,
-                candidatePreferences: bootstrap.candidatePreferences
+                candidatePreferences: bootstrap.candidatePreferences,
+                privacyPreferences: bootstrap.privacyPreferences,
+                customRedactionLibrary: bootstrap.customRedactionLibrary,
+                navigation: navigation
             )
         } else if let error = bootstrap.launchError {
             VStack(spacing: GlassMetrics.itemSpacing) {
@@ -34,25 +38,56 @@ private struct KeySetupContent: View {
     @Bindable var model: KeySetupModel
     @Bindable var shortcuts: ShortcutRecorderModel
     var candidatePreferences: CandidatePreferenceStore
+    var privacyPreferences: PrivacyPreferenceStore
+    var customRedactionLibrary: CustomRedactionLibraryModel?
+    @Bindable var navigation: SettingsNavigationState
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
-                GlassSectionHeader(
-                    "设置",
-                    subtitle: GuideStatus.settingsStatus(activeSummary: model.activeModelSummary),
-                    prominent: true
-                )
-                candidateInteractionCard
-                providerRoutingCard
-                modelConnectionCard
-                systemIntegrationCard
+                HStack(alignment: .top, spacing: 12) {
+                    GlassSectionHeader(
+                        "设置",
+                        subtitle: GuideStatus.settingsStatus(activeSummary: model.activeModelSummary),
+                        prominent: true
+                    )
+                    Spacer(minLength: 8)
+                    RefineSegmentedControl(
+                        selection: navigation.selectedTab,
+                        options: SettingsTab.allCases.map { .init(value: $0, label: $0.title) },
+                        onSelect: { next in navigation.selectedTab = next }
+                    )
+                }
+
+                switch navigation.selectedTab {
+                case .general:
+                    candidateInteractionCard
+                    providerRoutingCard
+                    modelConnectionCard
+                    systemIntegrationCard
+                case .privacy:
+                    PrivacySettingsView(
+                        privacyPreferences: privacyPreferences,
+                        customLibrary: customRedactionLibrary
+                    )
+                }
             }
             .padding(GlassMetrics.pagePadding)
         }
         .scrollContentBackground(.hidden)
-        .frame(minWidth: 500, idealWidth: 560, minHeight: 520, idealHeight: 640)
+        .frame(minWidth: 500, idealWidth: 580, minHeight: 520, idealHeight: 660)
         .background(GlassBackground(material: .thinMaterial))
+        .sheet(isPresented: Binding(
+            get: { customRedactionLibrary?.isLibrarySheetPresented ?? false },
+            set: { value in customRedactionLibrary?.isLibrarySheetPresented = value }
+        )) {
+            if let library = customRedactionLibrary {
+                CustomRedactionLibraryView(
+                    model: library,
+                    privacyPreferences: privacyPreferences
+                )
+            }
+        }
         .onAppear {
             model.refreshSystemState()
         }

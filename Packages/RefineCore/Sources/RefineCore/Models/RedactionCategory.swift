@@ -1,0 +1,283 @@
+import Foundation
+
+public enum RedactionTier: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
+    case tier1Secrets
+    case tier2PII
+    case tier3Custom
+}
+
+public enum EmailRedactionMode: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
+    case preserveOnly
+    case redact
+
+    public var title: String {
+        switch self {
+        case .preserveOnly: return "仅防改写"
+        case .redact: return "脱敏隐藏"
+        }
+    }
+}
+
+public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
+    case apiKey
+    case privateKey
+    case jwt
+    case connectionURI
+    case password
+    case idCard
+    case passport
+    case ssn
+    case bankCard
+    case phone
+    case email
+    case ipAddress
+    case macAddress
+    case custom(CustomRedactionTag)
+
+    public var tier: RedactionTier {
+        switch self {
+        case .apiKey, .privateKey, .jwt, .connectionURI, .password:
+            return .tier1Secrets
+        case .idCard, .passport, .ssn, .bankCard, .phone, .email, .ipAddress, .macAddress:
+            return .tier2PII
+        case .custom:
+            return .tier3Custom
+        }
+    }
+
+    public var placeholderPrefix: String {
+        switch self {
+        case .apiKey: return "SECRET_API_KEY"
+        case .privateKey: return "SECRET_PRIVATE_KEY"
+        case .jwt: return "SECRET_JWT"
+        case .connectionURI: return "SECRET_CONN_URI"
+        case .password: return "SECRET_PASSWORD"
+        case .idCard: return "PII_ID_CARD"
+        case .passport: return "PII_PASSPORT"
+        case .ssn: return "PII_SSN"
+        case .bankCard: return "PII_BANK_CARD"
+        case .phone: return "PII_PHONE"
+        case .email: return "PII_EMAIL"
+        case .ipAddress: return "PII_IP"
+        case .macAddress: return "PII_MAC"
+        case .custom(let tag): return "CUSTOM_\(tag.placeholderSegment)"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .apiKey: return "API 密钥"
+        case .privateKey: return "私钥"
+        case .jwt: return "访问令牌"
+        case .connectionURI: return "数据库连接串"
+        case .password: return "明文密码"
+        case .idCard: return "身份证号"
+        case .passport: return "护照号"
+        case .ssn: return "社保号"
+        case .bankCard: return "银行卡号"
+        case .phone: return "手机号"
+        case .email: return "邮箱"
+        case .ipAddress: return "内网 IP"
+        case .macAddress: return "MAC 地址"
+        case .custom(let tag): return "自定义·\(tag.displayName)"
+        }
+    }
+
+    public var isBuiltInHighRisk: Bool {
+        switch self {
+        case .apiKey, .privateKey, .jwt, .connectionURI, .password, .bankCard:
+            return true
+        case .custom(let tag):
+            return tag == .secret
+        case .idCard, .passport, .ssn, .phone, .email, .ipAddress, .macAddress:
+            return false
+        }
+    }
+}
+
+public enum RedactionSource: Sendable, Equatable, Hashable {
+    case builtIn
+    case custom(ruleID: String)
+
+    public var isCustom: Bool {
+        if case .custom = self { return true }
+        return false
+    }
+}
+
+public struct RedactionPreferences: Codable, Sendable, Equatable {
+    public var isEnabled: Bool
+    public var protectSecretsInHistoryWhenDisabled: Bool
+    public var enableTier1Secrets: Bool
+    public var enableIDAndBankCard: Bool
+    public var enablePhone: Bool
+    public var emailMode: EmailRedactionMode
+    public var enableNetworkIdentifiers: Bool
+    public var enableCustomLibrary: Bool
+    public var maskCustomLibraryByDefault: Bool
+
+    public static let `default` = RedactionPreferences(
+        isEnabled: true,
+        protectSecretsInHistoryWhenDisabled: true,
+        enableTier1Secrets: true,
+        enableIDAndBankCard: true,
+        enablePhone: true,
+        emailMode: .preserveOnly,
+        enableNetworkIdentifiers: false,
+        enableCustomLibrary: true,
+        maskCustomLibraryByDefault: false
+    )
+
+    public init(
+        isEnabled: Bool = true,
+        protectSecretsInHistoryWhenDisabled: Bool = true,
+        enableTier1Secrets: Bool = true,
+        enableIDAndBankCard: Bool = true,
+        enablePhone: Bool = true,
+        emailMode: EmailRedactionMode = .preserveOnly,
+        enableNetworkIdentifiers: Bool = false,
+        enableCustomLibrary: Bool = true,
+        maskCustomLibraryByDefault: Bool = false
+    ) {
+        self.isEnabled = isEnabled
+        self.protectSecretsInHistoryWhenDisabled = protectSecretsInHistoryWhenDisabled
+        self.enableTier1Secrets = enableTier1Secrets
+        self.enableIDAndBankCard = enableIDAndBankCard
+        self.enablePhone = enablePhone
+        self.emailMode = emailMode
+        self.enableNetworkIdentifiers = enableNetworkIdentifiers
+        self.enableCustomLibrary = enableCustomLibrary
+        self.maskCustomLibraryByDefault = maskCustomLibraryByDefault
+    }
+}
+
+public struct RedactionMatch: Sendable, Equatable {
+    public var sourceRange: Range<String.Index>
+    public var redactedRange: Range<String.Index>
+    public var placeholder: String
+    public var maskedDisplay: String
+    public var category: RedactionCategory
+    public var source: RedactionSource
+    public var isHighRisk: Bool
+
+    public init(
+        sourceRange: Range<String.Index>,
+        redactedRange: Range<String.Index>,
+        placeholder: String,
+        maskedDisplay: String,
+        category: RedactionCategory,
+        source: RedactionSource,
+        isHighRisk: Bool
+    ) {
+        self.sourceRange = sourceRange
+        self.redactedRange = redactedRange
+        self.placeholder = placeholder
+        self.maskedDisplay = maskedDisplay
+        self.category = category
+        self.source = source
+        self.isHighRisk = isHighRisk
+    }
+}
+
+public struct RedactionCategorySummary: Sendable, Equatable, Identifiable {
+    public var id: String { "\(category.placeholderPrefix)-\(isCustom)" }
+    public var category: RedactionCategory
+    public var isCustom: Bool
+    public var count: Int
+
+    public init(category: RedactionCategory, isCustom: Bool, count: Int) {
+        self.category = category
+        self.isCustom = isCustom
+        self.count = count
+    }
+}
+
+/// In-memory-only bidirectional mapping for a single polish session.
+/// Intentionally NOT `Codable` and redacts all original values from string descriptions.
+public struct SessionRedactionMap: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+    public struct Entry: Sendable, Equatable {
+        public let placeholder: String
+        public let originalText: String
+        public let maskedDisplay: String
+        public let category: RedactionCategory
+        public let source: RedactionSource
+        public let isHighRisk: Bool
+        public let occurrenceCount: Int
+
+        public init(
+            placeholder: String,
+            originalText: String,
+            maskedDisplay: String,
+            category: RedactionCategory,
+            source: RedactionSource,
+            isHighRisk: Bool,
+            occurrenceCount: Int
+        ) {
+            self.placeholder = placeholder
+            self.originalText = originalText
+            self.maskedDisplay = maskedDisplay
+            self.category = category
+            self.source = source
+            self.isHighRisk = isHighRisk
+            self.occurrenceCount = occurrenceCount
+        }
+    }
+
+    public let entries: [String: Entry]
+
+    public static let empty = SessionRedactionMap(entries: [:])
+
+    public init(entries: [String: Entry]) {
+        self.entries = entries
+    }
+
+    public var isEmpty: Bool { entries.isEmpty }
+    public var count: Int { entries.count }
+
+    public var hasHighRiskEntries: Bool {
+        entries.values.contains { $0.isHighRisk }
+    }
+
+    public var description: String {
+        "SessionRedactionMap(count: \(entries.count))"
+    }
+
+    public var debugDescription: String {
+        "SessionRedactionMap(count: \(entries.count), placeholders: \(entries.keys.sorted()))"
+    }
+}
+
+public struct RedactionResult: Sendable, Equatable {
+    public let originalText: String
+    public let redactedText: String
+    public let matches: [RedactionMatch]
+    public let map: SessionRedactionMap
+    public let categoryCounts: [RedactionCategorySummary]
+
+    public var hasRedactions: Bool { !matches.isEmpty }
+    public var totalRedactedCount: Int { matches.count }
+
+    public init(
+        originalText: String,
+        redactedText: String,
+        matches: [RedactionMatch],
+        map: SessionRedactionMap,
+        categoryCounts: [RedactionCategorySummary]
+    ) {
+        self.originalText = originalText
+        self.redactedText = redactedText
+        self.matches = matches
+        self.map = map
+        self.categoryCounts = categoryCounts
+    }
+
+    public static func unchanged(_ text: String) -> RedactionResult {
+        RedactionResult(
+            originalText: text,
+            redactedText: text,
+            matches: [],
+            map: .empty,
+            categoryCounts: []
+        )
+    }
+}

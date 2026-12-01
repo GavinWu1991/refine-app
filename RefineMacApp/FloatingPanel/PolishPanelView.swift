@@ -8,6 +8,7 @@ struct PolishPanelView: View {
     var onClose: () -> Void
     var onNeedsKeyWindow: () -> Void
     var onOpenSettings: () -> Void
+    var onOpenRedactionLibrary: (String?) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -66,6 +67,10 @@ struct PolishPanelView: View {
 
             Spacer(minLength: 4)
 
+            if model.hasRedactions {
+                redactionBadgeButton
+            }
+
             HStack(spacing: 3) {
                 if !model.accessibilityTrusted {
                     RefineIconChip(
@@ -122,6 +127,10 @@ struct PolishPanelView: View {
             }
 
             Spacer(minLength: 4)
+
+            if model.hasRedactions {
+                redactionBadgeButton
+            }
 
             HStack(spacing: 3) {
                 RefineIconChip(
@@ -197,7 +206,24 @@ struct PolishPanelView: View {
         case .running:
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
+                    if model.hasMissingPlaceholdersForSelectedTone {
+                        GlassNoticeBanner(
+                            "部分脱敏标记未完整保留，已阻止自动还原。可选择「以脱敏形式复制」或重试。",
+                            tone: .warning,
+                            icon: "exclamationmark.triangle"
+                        )
+                    }
                     candidateBodyText(for: model.selectedCard)
+                    if model.hasRedactions && model.selectedCard.isAdoptable {
+                        HStack(spacing: 6) {
+                            Button("以脱敏形式复制") {
+                                model.copySelectedRedacted()
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.mini)
+                            Spacer(minLength: 0)
+                        }
+                    }
                     if let message = model.message, !message.isEmpty {
                         Text(message)
                             .font(RefineTheme.Font.hint)
@@ -367,7 +393,7 @@ struct PolishPanelView: View {
                         }
                     }
             } else {
-                Text(model.sourceText)
+                Text(model.maskedSourcePreview)
                     .font(RefineTheme.Font.expandedToneText)
                     .foregroundStyle(.secondary)
                     .lineSpacing(3)
@@ -399,6 +425,14 @@ struct PolishPanelView: View {
 
             candidateBodyText(for: card, font: RefineTheme.Font.expandedToneText)
 
+            if !model.missingPlaceholders(for: card.tone).isEmpty {
+                GlassNoticeBanner(
+                    "部分脱敏标记未完整保留，已阻止自动还原。",
+                    tone: .warning,
+                    icon: "exclamationmark.triangle"
+                )
+            }
+
             if !card.missingSpans.isEmpty {
                 Text("未原样保留：" + card.missingSpans.map(\.text).joined(separator: "、"))
                     .font(.caption2)
@@ -429,18 +463,80 @@ struct PolishPanelView: View {
         }
     }
 
+    // MARK: - Redaction Badge & Popover
+
+    private var redactionBadgeButton: some View {
+        Button {
+            model.isRedactionPopoverPresented.toggle()
+        } label: {
+            GlassStatusBadge(
+                text: "已离线脱敏 \(model.totalRedactedCount) 项",
+                tone: .positive,
+                monospaced: true
+            )
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $model.isRedactionPopoverPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("本次离线脱敏明细（已隐藏明文）")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(model.redactionCategoryCounts) { item in
+                        HStack {
+                            Text(item.category.displayName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 12)
+                            Text("×\(item.count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                }
+
+                RefineHairline()
+
+                HStack(spacing: 6) {
+                    Button("管理自定义脱敏库…") {
+                        model.isRedactionPopoverPresented = false
+                        onNeedsKeyWindow()
+                        onOpenRedactionLibrary(nil)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+
+                    Button("加入自定义脱敏库…") {
+                        model.isRedactionPopoverPresented = false
+                        onNeedsKeyWindow()
+                        let snippet = model.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let shortPrefill = snippet.count <= 64 ? snippet : nil
+                        onOpenRedactionLibrary(shortPrefill)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                }
+            }
+            .padding(12)
+            .frame(minWidth: 250)
+            .background(GlassBackground(material: .thinMaterial))
+        }
+    }
+
     // MARK: - Shared Candidate Text
 
     @ViewBuilder
     private func candidateBodyText(for card: ToneCard, font: SwiftUI.Font = RefineTheme.Font.candidateBody) -> some View {
+        let visibleText = model.displayText(for: card)
         switch card.status {
         case .completed:
             if let diff = card.diff {
-                DiffReadout(diff: diff, fallback: card.text, mode: model.diffMode)
+                DiffReadout(diff: diff, fallback: visibleText, mode: model.diffMode)
                     .font(font)
                     .lineSpacing(4)
             } else {
-                Text(card.text)
+                Text(visibleText)
                     .font(font)
                     .foregroundStyle(.primary)
                     .lineSpacing(4)
@@ -448,7 +544,7 @@ struct PolishPanelView: View {
             }
         case .streaming:
             HStack(alignment: .bottom, spacing: 2) {
-                Text(card.text.isEmpty ? " " : card.text)
+                Text(visibleText.isEmpty ? " " : visibleText)
                     .font(font)
                     .foregroundStyle(.primary)
                     .lineSpacing(4)

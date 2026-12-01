@@ -14,6 +14,7 @@ enum RefineStorageChecks {
             try await v3DeletionCauseMigrationBackfill()
             try await archiveReadSetAndPerformance()
             try await hideRestoreAndReplacedCause()
+            try await v4CustomRedactionRulesAndHistoryNonLeakage()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -719,4 +720,62 @@ private func hideRestoreAndReplacedCause() async throws {
     expect(oldCause == DeletionCause.replaced, "replaced point has deletion_cause = replaced")
     expect(!((try await knowledge.userHiddenPoints()).contains(where: { $0.id == pR3ID })), "replaced point not in userHiddenPoints")
     expect(try await knowledge.restorePoint(id: pR3ID, at: "2026-11-28T12:09:00Z") == false, "restorePoint ignores replaced row")
+}
+
+private func v4CustomRedactionRulesAndHistoryNonLeakage() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v4-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    // 1. Verify no non-primary UNIQUE constraints exist even after v4.
+    let uniqueSQL = try await manager.pool.read { db in
+        try String.fetchAll(db, sql: """
+            SELECT sql FROM sqlite_master
+            WHERE sql IS NOT NULL AND upper(sql) LIKE '%UNIQUE%'
+            """)
+    }
+    expect(uniqueSQL.isEmpty, "v4 has no non-primary unique constraint")
+
+    // 2. Custom rule CRUD, soft delete, and session-undo restore.
+    let repo = GRDBCustomRedactionRuleRepository(pool: manager.pool)
+    let rule = CustomRedactionRule(
+        pattern: "Project Apollo",
+        matchMode: .literal,
+        semanticTag: .project,
+        note: "Q4 codename"
+    )
+    try await repo.upsert(rule)
+    let active1 = try await repo.listActive()
+    expect(active1.map(\.id) == [rule.id], "custom rule inserted and listed")
+
+    try await repo.softDelete(id: rule.id, at: "2026-12-01T00:00:00Z")
+    expect(try await repo.listActive().isEmpty, "soft-deleted rule excluded from listActive")
+
+    try await repo.restoreDeleted(id: rule.id, at: "2026-12-01T00:00:05Z")
+    expect(try await repo.listActive().map(\.id) == [rule.id], "undo restores soft-deleted custom rule")
+
+    // 3. FTS5 non-leakage check when history-safe masked text is stored.
+    let engine = RedactionEngine()
+    let secret = "sk-proj-ftsnonleak9876543210"
+    let rawSource = "Please rotate \(secret) today."
+    let redacted = engine.redact(rawSource, preferences: .default)
+    let safeSource = engine.historySafeText(from: redacted.redactedText, using: redacted.map)
+    let safePolished = engine.historySafeText(from: "Please rotate {{SECRET_API_KEY_1}} today.", using: redacted.map)
+
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    let draft = PolishRecord.pendingDraft(
+        sourceText: safeSource,
+        polishedText: safePolished,
+        tone: .technical,
+        targetLocale: nil,
+        provider: .openai,
+        model: "m",
+        sourceAppBundleID: nil,
+        sourceAppName: nil
+    )
+    _ = try await AdoptPolish(records: records).execute(draft)
+    expect(try await records.search("ftsnonleak9876543210", limit: 10).isEmpty, "plaintext secret never appears in FTS5 search")
+    expect(try await records.search("rotate", limit: 10).count == 1, "non-secret words remain searchable in FTS5")
 }

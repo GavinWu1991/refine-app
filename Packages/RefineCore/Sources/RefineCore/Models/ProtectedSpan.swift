@@ -4,6 +4,7 @@ import Foundation
 /// Produced by `ProtectedSpanLexer`; never persisted.
 public struct ProtectedSpan: Sendable, Equatable {
     public enum Kind: String, Sendable, Equatable, CaseIterable {
+        case redactionPlaceholder
         case backtickCode
         case url
         case email

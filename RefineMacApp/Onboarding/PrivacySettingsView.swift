@@ -1,0 +1,359 @@
+import SwiftUI
+import RefineCore
+
+struct PrivacySettingsView: View {
+    var privacyPreferences: PrivacyPreferenceStore
+    var customLibrary: CustomRedactionLibraryModel?
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
+            masterSwitchCard
+            builtInCategoriesCard
+            customLibrarySummaryCard
+            if let customLibrary {
+                OfflineRedactionSandboxCard(
+                    preferences: privacyPreferences.preferences,
+                    compiledCustomRules: customLibrary.compiledRules,
+                    sandbox: customLibrary.sandboxModel
+                )
+            }
+            complianceBoundaryCard
+        }
+    }
+
+    // MARK: - 1. Master Switch Card
+
+    private var masterSwitchCard: some View {
+        RefineSettingsGroup(icon: "lock.shield", title: "本地离线脱敏总开关") {
+            RefineSettingsRow(
+                title: "发往云端前自动离线脱敏",
+                description: "100% 在本机内存中完成检测与替换，云端仅收到安全占位符"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.isEnabled },
+                    set: { value in privacyPreferences.update { $0.isEnabled = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            if !privacyPreferences.preferences.isEnabled {
+                GlassNoticeBanner(
+                    "已关闭脱敏保护：草稿中的密钥、密码与个人身份信息将明文发往云端模型。",
+                    tone: .warning,
+                    icon: "exclamationmark.triangle"
+                )
+
+                RefineHairline()
+
+                RefineSettingsRow(
+                    title: "仍阻止高危凭据写入本地历史",
+                    description: "即使关闭云端脱敏，采纳记录落入本地历史与全文检索时仍自动掩码高危凭据"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { privacyPreferences.preferences.protectSecretsInHistoryWhenDisabled },
+                        set: { value in privacyPreferences.update { $0.protectSecretsInHistoryWhenDisabled = value } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. Built-in Categories Card
+
+    private var builtInCategoriesCard: some View {
+        RefineSettingsGroup(icon: "checkmark.shield", title: "内置防护分类") {
+            RefineSettingsRow(
+                title: "第一梯队：研发凭据与密码",
+                description: "API Key、PEM 私钥、JWT、含密码连接串与显式密码键值对（高危默认不落本地历史）"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.enableTier1Secrets },
+                    set: { value in privacyPreferences.update { $0.enableTier1Secrets = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "第二梯队：证件号与银行卡",
+                description: "身份证号（MOD 11-2 校验）、护照、SSN 与银行卡号（Luhn 校验，银行卡不落本地历史）"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.enableIDAndBankCard },
+                    set: { value in privacyPreferences.update { $0.enableIDAndBankCard = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "第二梯队：手机号",
+                description: "中国大陆及常见国际格式手机号"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.enablePhone },
+                    set: { value in privacyPreferences.update { $0.enablePhone = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "第二梯队：邮箱地址",
+                description: "可保留原文语义仅防模型改写，或替换为占位符彻底隐藏"
+            ) {
+                RefineSegmentedControl(
+                    selection: privacyPreferences.preferences.emailMode,
+                    options: EmailRedactionMode.allCases.map { .init(value: $0, label: $0.title) },
+                    onSelect: { mode in privacyPreferences.update { $0.emailMode = mode } }
+                )
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "第二梯队：内网 IP 与 MAC 地址",
+                description: "私网 IPv4（10/172.16/192.168/127）、本地 IPv6 与 MAC 地址"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.enableNetworkIdentifiers },
+                    set: { value in privacyPreferences.update { $0.enableNetworkIdentifiers = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+        }
+        .opacity(privacyPreferences.preferences.isEnabled ? 1 : 0.6)
+    }
+
+    // MARK: - 3. Custom Redaction Library Summary Card
+
+    private var customLibrarySummaryCard: some View {
+        RefineSettingsGroup(icon: "text.badge.checkmark", title: "自定义脱敏词库（仅存本机）") {
+            RefineSettingsRow(
+                title: "启用自定义脱敏词库",
+                description: "保护内部项目代号、未公开客户名、内部域名与自定义正则"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.enableCustomLibrary },
+                    set: { value in privacyPreferences.update { $0.enableCustomLibrary = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            if let library = customLibrary {
+                RefineHairline()
+
+                HStack(spacing: 8) {
+                    GlassStatusBadge(
+                        text: "已启用 \(library.enabledCount) 条 · 共 \(library.totalCount) 条规则",
+                        tone: library.enabledCount > 0 ? .positive : .neutral,
+                        monospaced: true
+                    )
+
+                    Spacer(minLength: 4)
+
+                    Button("+ 快速新增") {
+                        library.isLibrarySheetPresented = true
+                        library.startAddNew()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+
+                    Button("管理自定义脱敏库…") {
+                        library.openLibrary()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                }
+
+                if !library.tagCounts.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(library.tagCounts, id: \.tag) { item in
+                            GlassStatusBadge(
+                                text: "\(item.tag.displayName) ×\(item.count)",
+                                tone: item.tag == .secret ? .warning : .neutral
+                            )
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 5. Compliance & Boundary Notice Card
+
+    private var complianceBoundaryCard: some View {
+        RefineSettingsGroup(icon: "doc.text.magnifyingglass", title: "隐私承诺与脱敏边界") {
+            VStack(alignment: .leading, spacing: 6) {
+                boundaryBullet("100% 本地离线执行：所有检测、占位符替换与采纳还原均在你的 Mac 本机内存中完成，不经由任何 Refine 中转服务器。")
+                boundaryBullet("直连所选模型提供商：你的润色请求由本机直连你配置的模型接口，API Key 仅存于系统登录钥匙串（Login Keychain）。")
+                boundaryBullet("凭据不留痕：单次润色映射仅存于内存，会话结束即销毁；高危密钥、密码、私钥与银行卡号不会明文写入本地历史、全文检索或后台复盘提炼。")
+                boundaryBullet("真实边界说明：内置规则属于高置信度自动化防护，无法 100% 识别所有非结构化自然语言机密（如口语描述的商业报价或未收录人名），建议配合自定义敏感词库使用。")
+            }
+            .font(RefineTheme.Font.rowDesc)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func boundaryBullet(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text("•")
+                .foregroundStyle(.secondary)
+            Text(text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class OfflineRedactionSandboxModel {
+    var sampleText = ""
+    private(set) var result: RedactionResult?
+    private var debounceTask: Task<Void, Never>?
+
+    func scheduleRun(preferences: RedactionPreferences, compiledCustomRules: CompiledCustomRules) {
+        debounceTask?.cancel()
+        let text = sampleText
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            result = nil
+            return
+        }
+        debounceTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return
+            }
+            let computed = await Task.detached(priority: .userInitiated) {
+                RedactionEngine().redact(text, preferences: preferences, customRules: compiledCustomRules)
+            }.value
+            guard !Task.isCancelled else { return }
+            self?.result = computed
+        }
+    }
+}
+
+/// Reusable 100% offline live redaction test sandbox (used in both PrivacySettingsView and CustomRedactionLibraryView).
+struct OfflineRedactionSandboxCard: View {
+    let preferences: RedactionPreferences
+    let compiledCustomRules: CompiledCustomRules
+    @Bindable var sandbox: OfflineRedactionSandboxModel
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        RefineSettingsGroup(icon: "testtube.2", title: "本地脱敏测试（100% 离线实时验证）") {
+            VStack(alignment: .leading, spacing: 8) {
+                TextEditor(text: $sandbox.sampleText)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 68, maxHeight: 110)
+                    .padding(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                            .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                            .strokeBorder(RefineTheme.stroke(reduceTransparency: reduceTransparency), lineWidth: 0.75)
+                    )
+                    .overlay(alignment: .topLeading) {
+                        if sandbox.sampleText.isEmpty {
+                            Text("粘贴任意包含测试密钥、身份证号、手机号或自定义词条的样例文本…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 12)
+                                .padding(.leading, 13)
+                                .allowsHitTesting(false)
+                        }
+                    }
+
+                if let result = sandbox.result, result.hasRedactions {
+                    HStack(spacing: 6) {
+                        GlassStatusBadge(
+                            text: "命中 \(result.totalRedactedCount) 处",
+                            tone: .positive,
+                            monospaced: true
+                        )
+                        ForEach(result.categoryCounts) { summary in
+                            GlassStatusBadge(
+                                text: "\(summary.isCustom ? "自定义" : "内置")·\(summary.category.displayName) ×\(summary.count)",
+                                tone: summary.isCustom ? .warning : .neutral
+                            )
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("实际发往云端的脱敏文本：")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Text(result.redactedText)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(
+                                RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                                    .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+                            )
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("占位符映射预览（仅存内存，不落盘）：")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        ForEach(result.map.entries.values.sorted(by: { $0.placeholder < $1.placeholder }), id: \.placeholder) { entry in
+                            HStack(spacing: 6) {
+                                Text(entry.placeholder)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.primary)
+                                Text("→")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(entry.maskedDisplay)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 0)
+                                Text(entry.source.isCustom ? "自定义词库" : "内置规则")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } else if !sandbox.sampleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(preferences.isEnabled ? "未命中任何敏感信息，原文将直接发送。" : "脱敏总开关已关闭，原文将直接发送。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onChange(of: sandbox.sampleText) { _, _ in
+            sandbox.scheduleRun(preferences: preferences, compiledCustomRules: compiledCustomRules)
+        }
+        .onChange(of: preferences) { _, _ in
+            sandbox.scheduleRun(preferences: preferences, compiledCustomRules: compiledCustomRules)
+        }
+        .onChange(of: compiledCustomRules.activeCount) { _, _ in
+            sandbox.scheduleRun(preferences: preferences, compiledCustomRules: compiledCustomRules)
+        }
+    }
+}

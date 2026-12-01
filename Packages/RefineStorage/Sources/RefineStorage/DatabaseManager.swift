@@ -24,6 +24,7 @@ public final class DatabaseManager: Sendable {
         V1InitialSchema.register(on: &migrator)
         V2ExtractionError.register(on: &migrator)
         V3DeletionCause.register(on: &migrator)
+        V4CustomRedactionRules.register(on: &migrator)
         if let targetMigration {
             try migrator.migrate(pool, upTo: targetMigration)
         } else {
