@@ -752,6 +752,8 @@ enum HistoryPresentation {
             return "\(prefix)。当前没有可用的模型提供商或密钥。"
         case .interrupted:
             return "\(prefix)。上次提炼未能完成，已自动中止。"
+        case .unsupportedStructuredOutput:
+            return "\(prefix)。当前端点或模型不支持结构化输出，可在设置中切换后台提炼模型或关闭后台提炼。"
         }
     }
 }

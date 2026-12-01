@@ -21,10 +21,22 @@ public enum ProviderCategory: String, Sendable, Codable, Equatable, CaseIterable
     }
 }
 
-public enum StructuredOutputMode: String, Sendable, Codable, Equatable {
+public enum StructuredOutputMode: String, Sendable, Codable, Equatable, CaseIterable, Identifiable {
+    case auto
     case strictJsonSchema
     case jsonObject
-    case auto
+
+    public static let allCases: [StructuredOutputMode] = [.auto, .strictJsonSchema, .jsonObject]
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .auto: "自动适配"
+        case .strictJsonSchema: "严格结构化"
+        case .jsonObject: "兼容 JSON"
+        }
+    }
 }
 
 public struct ProviderPresetID: RawRepresentable, Hashable, Sendable, Codable, Identifiable {

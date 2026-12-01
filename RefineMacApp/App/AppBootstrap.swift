@@ -36,6 +36,7 @@ final class AppBootstrap {
             redactionLibrary.reload()
             let keys = KeychainService()
             let preferences = UserDefaultsProviderPreferences()
+            let capabilityCache = UserDefaultsStructuredOutputCapabilityCache()
             let credentials = LiveCredentials(keys: keys, preferences: preferences)
             let loadSlowLoopCredentials: @Sendable () -> LLMCredentials? = {
                 let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences)
@@ -56,6 +57,7 @@ final class AppBootstrap {
             }
             let extractor = ExtractKnowledge(
                 records: records,
+                client: SlowLoopClient(capabilityCache: capabilityCache),
                 loadCredentials: loadSlowLoopCredentials
             )
             let learning = LearningCoordinator(
@@ -63,6 +65,7 @@ final class AppBootstrap {
                 records: records,
                 onStateChanged: { [weak self] in
                     self?.history?.reload()
+                    self?.keys?.refreshCapabilityStatus()
                 }
             )
             let staleCutoff = Timestamp.string(for: Date().addingTimeInterval(-600))
@@ -80,7 +83,11 @@ final class AppBootstrap {
                     learning.retry(record: record, onFinished: onFinished)
                 }
             )
-            let keyModel = KeySetupModel(store: keys, preferences: preferences)
+            let keyModel = KeySetupModel(
+                store: keys,
+                preferences: preferences,
+                capabilityCache: capabilityCache
+            )
             keyModel.onCredentialsChanged = { [weak self] in
                 self?.refreshSetupState()
             }

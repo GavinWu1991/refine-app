@@ -2,55 +2,40 @@ import Foundation
 
 public struct SlowLoopClient: Sendable {
     private let session: URLSession
+    private let capabilityCache: (any StructuredOutputCapabilityCaching)?
+    private let now: @Sendable () -> Date
 
-    public init(session: URLSession = .shared) {
+    public init(
+        session: URLSession = .shared,
+        capabilityCache: (any StructuredOutputCapabilityCaching)? = nil,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
         self.session = session
+        self.capabilityCache = capabilityCache
+        self.now = now
     }
 
     public func extract(source: String, polished: String, credentials: LLMCredentials) async throws -> [AcceptedKnowledge] {
+        try Task.checkCancellation()
         let initialUser = SlowLoopSchema.userMessage(source: source, polished: polished)
-        var useJSONObject = credentials.wireProtocol == .openaiCompatible
-            && credentials.structuredOutputMode == .jsonObject
-        let allowAutoFallback = credentials.wireProtocol == .openaiCompatible
-            && credentials.structuredOutputMode == .auto
-        let first: Outcome
-        do {
-            first = try await complete(
-                credentials: credentials,
-                user: initialUser,
-                allowRepair: true,
-                useJSONObject: useJSONObject,
-                detectUnsupportedJSONSchema: allowAutoFallback && !useJSONObject
-            )
-        } catch let error as CompatibilityFallbackError {
-            guard error == .jsonSchemaUnsupported, allowAutoFallback, !useJSONObject else {
-                throw LLMError.schemaRejected
-            }
-            useJSONObject = true
-            let fallback = try await complete(
-                credentials: credentials,
-                user: initialUser,
-                allowRepair: false,
-                useJSONObject: true,
-                detectUnsupportedJSONSchema: false
-            )
-            switch fallback {
-            case .accepted(let points):
-                return points
-            case .repair:
-                throw LLMError.emptyContent
-            }
+        switch credentials.wireProtocol {
+        case .anthropic:
+            return try await extractAnthropic(initialUser: initialUser, credentials: credentials)
+        case .openaiCompatible:
+            return try await extractOpenAI(initialUser: initialUser, credentials: credentials)
         }
+    }
+
+    private func extractAnthropic(initialUser: String, credentials: LLMCredentials) async throws -> [AcceptedKnowledge] {
+        let first = try await completeAnthropic(credentials: credentials, user: initialUser, allowRepair: true)
         switch first {
         case .accepted(let points):
             return points
         case .repair(let notes, let previous):
-            let second = try await complete(
+            let second = try await completeAnthropic(
                 credentials: credentials,
                 user: SlowLoopSchema.repairMessage(previous: previous, notes: notes),
-                allowRepair: false,
-                useJSONObject: useJSONObject,
-                detectUnsupportedJSONSchema: false
+                allowRepair: false
             )
             switch second {
             case .accepted(let points):
@@ -61,8 +46,186 @@ public struct SlowLoopClient: Sendable {
         }
     }
 
-    private enum CompatibilityFallbackError: Error {
-        case jsonSchemaUnsupported
+    private func extractOpenAI(initialUser: String, credentials: LLMCredentials) async throws -> [AcceptedKnowledge] {
+        let cacheKey = StructuredOutputCapabilityKey(baseURL: credentials.baseURL, model: credentials.model)
+
+        switch credentials.structuredOutputMode {
+        case .strictJsonSchema:
+            return try await runOpenAIRoundWithOptionalRepair(
+                initialUser: initialUser,
+                credentials: credentials,
+                useJSONObject: false,
+                onRound1HTTP4xx: { statusCode, bodyText in
+                    let kind = StructuredOutputErrorClassifier.classifyOpenAIError(
+                        statusCode: statusCode,
+                        bodyText: bodyText,
+                        usedJSONSchema: true
+                    )
+                    throw kind == .unsupportedJSONSchema ? LLMError.structuredOutputUnsupported : LLMError.schemaRejected
+                }
+            )
+
+        case .jsonObject:
+            return try await runOpenAIRoundWithOptionalRepair(
+                initialUser: initialUser,
+                credentials: credentials,
+                useJSONObject: true,
+                onRound1HTTP4xx: { statusCode, bodyText in
+                    throw Self.classifyJSONObjectRejection(statusCode: statusCode, bodyText: bodyText)
+                }
+            )
+
+        case .auto:
+            let cached = capabilityCache?.entry(for: cacheKey, now: now())
+            if cached?.capability == .jsonObjectOnly {
+                return try await runOpenAIRoundWithOptionalRepair(
+                    initialUser: initialUser,
+                    credentials: credentials,
+                    useJSONObject: true,
+                    onRound1HTTP4xx: { _, _ in
+                        capabilityCache?.remove(for: cacheKey)
+                        throw LLMError.structuredOutputUnsupported
+                    },
+                    onRound2HTTP4xx: { _, _ in
+                        capabilityCache?.remove(for: cacheKey)
+                        throw LLMError.structuredOutputUnsupported
+                    }
+                )
+            }
+
+            let first: Outcome
+            do {
+                first = try await completeOpenAI(
+                    credentials: credentials,
+                    user: initialUser,
+                    allowRepair: true,
+                    useJSONObject: false,
+                    onAcceptedTransport: { [capabilityCache, now] in
+                        capabilityCache?.record(.strictJsonSchema, for: cacheKey, now: now())
+                    }
+                )
+            } catch let error as OpenAIHTTP4xxError {
+                let kind = StructuredOutputErrorClassifier.classifyOpenAIError(
+                    statusCode: error.statusCode,
+                    bodyText: error.bodyText,
+                    usedJSONSchema: true
+                )
+                guard kind == .unsupportedJSONSchema else {
+                    throw LLMError.schemaRejected
+                }
+                let fallback: Outcome
+                do {
+                    fallback = try await completeOpenAI(
+                        credentials: credentials,
+                        user: initialUser,
+                        allowRepair: false,
+                        useJSONObject: true,
+                        onAcceptedTransport: { [capabilityCache, now] in
+                            capabilityCache?.record(.jsonObjectOnly, for: cacheKey, now: now())
+                        }
+                    )
+                } catch is OpenAIHTTP4xxError {
+                    throw LLMError.structuredOutputUnsupported
+                }
+                switch fallback {
+                case .accepted(let points):
+                    return points
+                case .repair:
+                    throw LLMError.emptyContent
+                }
+            }
+
+            switch first {
+            case .accepted(let points):
+                return points
+            case .repair(let notes, let previous):
+                let second: Outcome
+                do {
+                    second = try await completeOpenAI(
+                        credentials: credentials,
+                        user: SlowLoopSchema.repairMessage(previous: previous, notes: notes),
+                        allowRepair: false,
+                        useJSONObject: false
+                    )
+                } catch is OpenAIHTTP4xxError {
+                    throw LLMError.schemaRejected
+                }
+                switch second {
+                case .accepted(let points):
+                    return points
+                case .repair:
+                    throw LLMError.emptyContent
+                }
+            }
+        }
+    }
+
+    private func runOpenAIRoundWithOptionalRepair(
+        initialUser: String,
+        credentials: LLMCredentials,
+        useJSONObject: Bool,
+        onRound1HTTP4xx: (Int, String) throws -> Never,
+        onRound2HTTP4xx: ((Int, String) throws -> Never)? = nil
+    ) async throws -> [AcceptedKnowledge] {
+        let first: Outcome
+        do {
+            first = try await completeOpenAI(
+                credentials: credentials,
+                user: initialUser,
+                allowRepair: true,
+                useJSONObject: useJSONObject
+            )
+        } catch let error as OpenAIHTTP4xxError {
+            try onRound1HTTP4xx(error.statusCode, error.bodyText)
+        }
+
+        switch first {
+        case .accepted(let points):
+            return points
+        case .repair(let notes, let previous):
+            let second: Outcome
+            do {
+                second = try await completeOpenAI(
+                    credentials: credentials,
+                    user: SlowLoopSchema.repairMessage(previous: previous, notes: notes),
+                    allowRepair: false,
+                    useJSONObject: useJSONObject
+                )
+            } catch let error as OpenAIHTTP4xxError {
+                if let onRound2HTTP4xx {
+                    try onRound2HTTP4xx(error.statusCode, error.bodyText)
+                }
+                throw LLMError.schemaRejected
+            }
+            switch second {
+            case .accepted(let points):
+                return points
+            case .repair:
+                throw LLMError.emptyContent
+            }
+        }
+    }
+
+    private static func classifyJSONObjectRejection(statusCode: Int, bodyText: String) -> LLMError {
+        let lower = bodyText.lowercased()
+        let targetsFormat = lower.contains("json_object") || lower.contains("response_format")
+        let indicatesUnsupported = lower.contains("not supported")
+            || lower.contains("unsupported")
+            || lower.contains("unknown variant")
+            || lower.contains("invalid variant")
+            || lower.contains("does not support")
+            || lower.contains("doesn't support")
+            || lower.contains("unavailable")
+            || lower.contains("must be one of")
+        if (statusCode == 400 || statusCode == 422), targetsFormat, indicatesUnsupported {
+            return .structuredOutputUnsupported
+        }
+        return .schemaRejected
+    }
+
+    private struct OpenAIHTTP4xxError: Error {
+        let statusCode: Int
+        let bodyText: String
     }
 
     private enum Outcome {
@@ -70,22 +233,60 @@ public struct SlowLoopClient: Sendable {
         case repair(notes: String, previous: String)
     }
 
-    private func complete(
+    private enum Stop {
+        case finished
+        case truncated
+        case refused
+    }
+
+    private func completeOpenAI(
         credentials: LLMCredentials,
         user: String,
         allowRepair: Bool,
         useJSONObject: Bool,
-        detectUnsupportedJSONSchema: Bool
+        onAcceptedTransport: (() -> Void)? = nil
     ) async throws -> Outcome {
-        let (text, stop) = try await request(
+        let (text, stop) = try await openAI(
             credentials: credentials,
             user: user,
-            useJSONObject: useJSONObject,
-            detectUnsupportedJSONSchema: detectUnsupportedJSONSchema
+            useJSONObject: useJSONObject
         )
-        if stop == .refused { throw LLMError.refused }
+        return try validateResponse(
+            text: text,
+            stop: stop,
+            allowRepair: allowRepair,
+            onAcceptedTransport: onAcceptedTransport
+        )
+    }
+
+    private func completeAnthropic(
+        credentials: LLMCredentials,
+        user: String,
+        allowRepair: Bool
+    ) async throws -> Outcome {
+        let (text, stop) = try await anthropic(credentials: credentials, user: user)
+        return try validateResponse(
+            text: text,
+            stop: stop,
+            allowRepair: allowRepair,
+            onAcceptedTransport: nil
+        )
+    }
+
+    private func validateResponse(
+        text: String,
+        stop: Stop,
+        allowRepair: Bool,
+        onAcceptedTransport: (() -> Void)?
+    ) throws -> Outcome {
+        if stop == .refused {
+            throw LLMError.refused
+        }
+        onAcceptedTransport?()
         let cleaned = JSONRepair.stripFences(text)
-        guard let data = cleaned.data(using: .utf8) else { throw LLMError.emptyContent }
+        guard let data = cleaned.data(using: .utf8) else {
+            throw LLMError.emptyContent
+        }
         do {
             let points = try SlowLoopValidator.validate(jsonData: data)
             if stop == .truncated {
@@ -96,43 +297,17 @@ public struct SlowLoopClient: Sendable {
             }
             return .accepted(points)
         } catch {
-            if allowRepair, stop != .refused {
+            if allowRepair {
                 return .repair(notes: String(describing: error), previous: text)
             }
             throw error
         }
     }
 
-    private enum Stop {
-        case finished
-        case truncated
-        case refused
-    }
-
-    private func request(
-        credentials: LLMCredentials,
-        user: String,
-        useJSONObject: Bool,
-        detectUnsupportedJSONSchema: Bool
-    ) async throws -> (String, Stop) {
-        switch credentials.wireProtocol {
-        case .openaiCompatible:
-            try await openAI(
-                credentials: credentials,
-                user: user,
-                useJSONObject: useJSONObject,
-                detectUnsupportedJSONSchema: detectUnsupportedJSONSchema
-            )
-        case .anthropic:
-            try await anthropic(credentials: credentials, user: user)
-        }
-    }
-
     private func openAI(
         credentials: LLMCredentials,
         user: String,
-        useJSONObject: Bool,
-        detectUnsupportedJSONSchema: Bool
+        useJSONObject: Bool
     ) async throws -> (String, Stop) {
         guard let url = LLMHTTP.endpoint(base: credentials.baseURL, path: "chat/completions") else {
             throw LLMError.invalidURL
@@ -167,7 +342,7 @@ public struct SlowLoopClient: Sendable {
             url: url,
             body: body,
             headers: headers,
-            detectUnsupportedJSONSchema: detectUnsupportedJSONSchema
+            wireProtocol: .openaiCompatible
         )
         let choice = (object["choices"] as? [[String: Any]])?.first
         let message = choice?["message"] as? [String: Any]
@@ -200,10 +375,15 @@ public struct SlowLoopClient: Sendable {
                 ],
             ],
         ]
-        let object = try await post(url: url, body: body, headers: [
-            "x-api-key": credentials.apiKey,
-            "anthropic-version": LLMHTTP.anthropicVersion,
-        ])
+        let object = try await post(
+            url: url,
+            body: body,
+            headers: [
+                "x-api-key": credentials.apiKey,
+                "anthropic-version": LLMHTTP.anthropicVersion,
+            ],
+            wireProtocol: .anthropic
+        )
         let blocks = object["content"] as? [[String: Any]] ?? []
         let text = blocks.first { $0["type"] as? String == "text" }?["text"] as? String ?? ""
         switch object["stop_reason"] as? String {
@@ -220,8 +400,9 @@ public struct SlowLoopClient: Sendable {
         url: URL,
         body: [String: Any],
         headers: [String: String],
-        detectUnsupportedJSONSchema: Bool = false
+        wireProtocol: ProviderProtocol
     ) async throws -> [String: Any] {
+        try Task.checkCancellation()
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 60
@@ -234,13 +415,13 @@ public struct SlowLoopClient: Sendable {
         guard let http = response as? HTTPURLResponse else { throw LLMError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             let bodyText = String(data: data.prefix(4_000), encoding: .utf8) ?? ""
-            if http.statusCode == 400 {
-                if detectUnsupportedJSONSchema,
-                   bodyText.localizedCaseInsensitiveContains("json_schema")
-                    || bodyText.localizedCaseInsensitiveContains("response_format") {
-                    throw CompatibilityFallbackError.jsonSchemaUnsupported
+            if http.statusCode == 400 || http.statusCode == 422 {
+                switch wireProtocol {
+                case .openaiCompatible:
+                    throw OpenAIHTTP4xxError(statusCode: http.statusCode, bodyText: bodyText)
+                case .anthropic:
+                    throw LLMError.schemaRejected
                 }
-                throw LLMError.schemaRejected
             }
             throw LLMError.http(status: http.statusCode, body: bodyText)
         }

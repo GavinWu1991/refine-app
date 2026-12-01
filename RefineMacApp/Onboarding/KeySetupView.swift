@@ -307,6 +307,50 @@ private struct KeySetupContent: View {
                     .disabled(model.isChecking)
                 }
 
+                if model.showsStructuredOutputControls {
+                    RefineHairline()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 12) {
+                            Text("结构化输出")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 72, alignment: .leading)
+
+                            RefineSegmentedControl(
+                                selection: model.structuredOutputMode,
+                                options: StructuredOutputMode.allCases.map { .init(value: $0, label: $0.title) },
+                                onSelect: { next in model.setStructuredOutputMode(next) }
+                            )
+                            .disabled(model.isChecking)
+                        }
+
+                        HStack(spacing: 8) {
+                            GlassStatusBadge(
+                                text: model.capabilityBadgeText,
+                                tone: model.capabilityBadgeTone
+                            )
+                            Spacer()
+                            Button("重置缓存") {
+                                model.resetCapabilityCacheForCurrentEndpoint()
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .disabled(model.cachedCapability == nil || model.isChecking)
+                        }
+
+                        Text(model.capabilityDetailText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .onChange(of: model.baseURL) { _, _ in
+                        model.refreshCapabilityStatus()
+                    }
+                    .onChange(of: model.modelName) { _, _ in
+                        model.refreshCapabilityStatus()
+                    }
+                }
+
                 RefineHairline()
 
                 HStack(spacing: 12) {
