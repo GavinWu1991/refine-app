@@ -25,6 +25,8 @@ func userMessage(for error: Error) -> String {
             return "模型拒绝了这次请求。"
         case .schemaRejected:
             return "结构化输出被服务端拒绝。"
+        case .structuredOutputUnsupported:
+            return "当前端点或模型不支持所需的结构化输出模式。"
         case .invalidURL, .invalidResponse, .emptyContent:
             return "模型响应无法使用。"
         }

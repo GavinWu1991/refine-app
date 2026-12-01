@@ -6,6 +6,7 @@ public enum LLMError: Error, Sendable, Equatable {
     case http(status: Int, body: String)
     case refused
     case schemaRejected
+    case structuredOutputUnsupported
     case emptyContent
 }
 

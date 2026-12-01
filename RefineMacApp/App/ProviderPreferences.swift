@@ -46,6 +46,29 @@ struct UserDefaultsProviderPreferences: Sendable {
         UserDefaults.standard.set(models, forKey: key("discoveredModels", provider))
     }
 
+    func structuredOutputMode(for provider: ProviderPresetID) -> StructuredOutputMode {
+        if let raw = UserDefaults.standard.string(forKey: key("structuredOutputMode", provider)),
+           let mode = StructuredOutputMode(rawValue: raw) {
+            return mode
+        }
+        return ProviderCatalog.preset(for: provider)?.structuredOutputMode ?? .auto
+    }
+
+    func hasCustomStructuredOutputMode(for provider: ProviderPresetID) -> Bool {
+        guard let raw = UserDefaults.standard.string(forKey: key("structuredOutputMode", provider)) else {
+            return false
+        }
+        return StructuredOutputMode(rawValue: raw) != nil
+    }
+
+    func saveStructuredOutputMode(_ mode: StructuredOutputMode?, for provider: ProviderPresetID) {
+        if let mode {
+            UserDefaults.standard.set(mode.rawValue, forKey: key("structuredOutputMode", provider))
+        } else {
+            UserDefaults.standard.removeObject(forKey: key("structuredOutputMode", provider))
+        }
+    }
+
     /// The provider the user picked as default in settings. Not a secret; never written to the Keychain.
     func preferredProvider() -> ProviderPresetID? {
         UserDefaults.standard.string(forKey: "refine.preferredProvider")
@@ -163,7 +186,8 @@ struct LiveCredentials: ModelCredentialProviding {
             provider: provider,
             apiKey: storedKey,
             baseURL: baseURL,
-            model: model
+            model: model,
+            structuredOutputMode: preferences.structuredOutputMode(for: provider)
         )
     }
 }

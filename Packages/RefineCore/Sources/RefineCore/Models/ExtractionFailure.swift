@@ -7,12 +7,15 @@ public enum ExtractionFailure: String, Sendable, Equatable, CaseIterable {
     case refused
     case unconfigured
     case interrupted
+    case unsupportedStructuredOutput = "unsupported_structured_output"
 
     public static func classify(_ error: Error) -> ExtractionFailure {
         if let llmError = error as? LLMError {
             switch llmError {
             case .refused:
                 return .refused
+            case .structuredOutputUnsupported:
+                return .unsupportedStructuredOutput
             case .schemaRejected, .invalidResponse, .emptyContent, .invalidURL:
                 return .unreadable
             case .http(let status, _):

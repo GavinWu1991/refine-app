@@ -27,6 +27,7 @@ final class KeySetupModel {
     var modelName = ""
     var draftKey = ""
     var allowUnauthenticatedRemote = false
+    var structuredOutputMode: StructuredOutputMode = .auto
 
     var isHybridEnabled = false
     var fastProviderID: ProviderPresetID?
@@ -44,11 +45,13 @@ final class KeySetupModel {
     private(set) var message: String?
     private(set) var messageTone: GlassStatusTone = .neutral
     private(set) var providerStates: [ProviderState] = []
+    private(set) var cachedCapability: StructuredOutputCapabilityEntry?
     private(set) var accessibilityTrusted = AccessibilityPermission.isTrusted()
     var onCredentialsChanged: () -> Void = {}
 
     private let store: any APIKeyStore
     private let preferences: UserDefaultsProviderPreferences
+    private let capabilityCache: any StructuredOutputCapabilityCaching
     private let probe = ConnectivityProbe()
     private var probeTask: Task<ConnectivityProbeResult, Never>?
     private var probeToken: UUID?
@@ -62,9 +65,14 @@ final class KeySetupModel {
         checkingProvider == provider
     }
 
-    init(store: any APIKeyStore, preferences: UserDefaultsProviderPreferences) {
+    init(
+        store: any APIKeyStore,
+        preferences: UserDefaultsProviderPreferences,
+        capabilityCache: any StructuredOutputCapabilityCaching = InMemoryStructuredOutputCapabilityCache()
+    ) {
         self.store = store
         self.preferences = preferences
+        self.capabilityCache = capabilityCache
         loadRoutingFields()
         refreshProviderStates()
         if let activeID = activeFastTarget?.providerID {
@@ -252,8 +260,59 @@ final class KeySetupModel {
         loadFields()
     }
 
+    var showsStructuredOutputControls: Bool {
+        currentPreset.wireProtocol == .openaiCompatible
+    }
+
+    var capabilityBadgeText: String {
+        if structuredOutputMode != .auto {
+            return "显式指定：\(structuredOutputMode.title)"
+        }
+        switch cachedCapability?.capability {
+        case .strictJsonSchema:
+            return "已记住：严格结构化"
+        case .jsonObjectOnly:
+            return "已记住：兼容 JSON"
+        case nil:
+            return "尚未学习（将自动适配）"
+        }
+    }
+
+    var capabilityBadgeTone: GlassStatusTone {
+        if structuredOutputMode != .auto {
+            return .neutral
+        }
+        switch cachedCapability?.capability {
+        case .strictJsonSchema:
+            return .positive
+        case .jsonObjectOnly:
+            return .warning
+        case nil:
+            return .neutral
+        }
+    }
+
+    var capabilityDetailText: String {
+        switch structuredOutputMode {
+        case .auto:
+            switch cachedCapability?.capability {
+            case .strictJsonSchema:
+                return "当前端点与模型已验证支持严格结构化输出。"
+            case .jsonObjectOnly:
+                return "已记住仅支持兼容 JSON，后台提炼首轮将跳过严格试错并保留修复机会。"
+            case nil:
+                return "首次后台提炼时将自动探测兼容能力，对「保存并测试」无额外计费。"
+            }
+        case .strictJsonSchema:
+            return "强制使用严格结构化输出，遇到不支持拒绝时不自动降级。"
+        case .jsonObject:
+            return "首轮直接使用兼容 JSON 模式并附带内联结构说明。"
+        }
+    }
+
     func selectModel(_ id: String) {
         modelName = id
+        refreshCapabilityStatus()
         setMessage("已选择模型「\(id)」，请点击「保存并测试」应用。", tone: .neutral)
     }
 
@@ -261,7 +320,53 @@ final class KeySetupModel {
         baseURL = currentPreset.defaultBaseURL.absoluteString
         modelName = currentPreset.defaultModel
         allowUnauthenticatedRemote = false
+        structuredOutputMode = currentPreset.structuredOutputMode
+        preferences.saveStructuredOutputMode(nil, for: provider)
+        refreshCapabilityStatus()
+        onCredentialsChanged()
         setMessage("已恢复 \(currentPreset.displayName) 默认地址与推荐模型，请点击「保存并测试」生效。", tone: .neutral)
+    }
+
+    func setStructuredOutputMode(_ mode: StructuredOutputMode) {
+        guard showsStructuredOutputControls else { return }
+        structuredOutputMode = mode
+        let overrideValue: StructuredOutputMode? = mode == currentPreset.structuredOutputMode ? nil : mode
+        preferences.saveStructuredOutputMode(overrideValue, for: provider)
+        refreshCapabilityStatus()
+        onCredentialsChanged()
+    }
+
+    func refreshCapabilityStatus() {
+        guard showsStructuredOutputControls,
+              let url = EndpointPolicy.validateURL(baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
+        else {
+            cachedCapability = nil
+            return
+        }
+        let trimmedModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else {
+            cachedCapability = nil
+            return
+        }
+        cachedCapability = capabilityCache.entry(
+            for: StructuredOutputCapabilityKey(baseURL: url, model: trimmedModel),
+            now: Date()
+        )
+    }
+
+    func resetCapabilityCacheForCurrentEndpoint() {
+        guard let url = EndpointPolicy.validateURL(baseURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            cachedCapability = nil
+            return
+        }
+        let trimmedModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else {
+            cachedCapability = nil
+            return
+        }
+        capabilityCache.remove(for: StructuredOutputCapabilityKey(baseURL: url, model: trimmedModel))
+        refreshCapabilityStatus()
+        setMessage("已清除当前端点与模型的能力缓存，下次自动适配将重新评估。", tone: .neutral)
     }
 
     func setPreferredProvider(_ provider: ProviderPresetID?) {
@@ -305,6 +410,7 @@ final class KeySetupModel {
     func refreshSystemState() {
         accessibilityTrusted = AccessibilityPermission.isTrusted()
         refreshProviderStates()
+        refreshCapabilityStatus()
     }
 
     /// Cancels an in-flight connectivity probe when the Settings window closes.
@@ -323,7 +429,9 @@ final class KeySetupModel {
         baseURL = preferences.baseURL(for: provider)
         modelName = preferences.model(for: provider)
         allowUnauthenticatedRemote = preferences.allowUnauthenticatedRemote(for: provider)
+        structuredOutputMode = preferences.structuredOutputMode(for: provider)
         discoveredModels = preferences.discoveredModels(for: provider)
+        refreshCapabilityStatus()
         draftKey = ""
         status = preferences.connectivityStatus(for: provider)
         lastCheckedAt = preferences.connectivityCheckedAt(for: provider)
@@ -519,7 +627,7 @@ final class KeySetupModel {
             apiKey: apiKey,
             baseURL: baseURL,
             model: model,
-            structuredOutputMode: preset.structuredOutputMode,
+            structuredOutputMode: preferences.structuredOutputMode(for: targetProvider),
             supportsStreamObfuscationOption: preset.supportsStreamObfuscationOption
         )
         let probe = self.probe

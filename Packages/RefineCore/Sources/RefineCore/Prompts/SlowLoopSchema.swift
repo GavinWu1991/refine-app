@@ -47,9 +47,7 @@ public enum SlowLoopSchema {
     confidence is a number from 0 to 1.
     """
 
-    /// Temporary compatibility prompt for OpenAI-compatible endpoints (e.g. DeepSeek)
-    /// that only support `response_format.type = "json_object"` instead of `json_schema`.
-    /// Tracked in `openspec/proposals/slow-loop-provider-structured-output-compat.md`.
+    /// Shared inline schema prompt for OpenAI-compatible endpoints operating in `json_object` mode.
     public static let systemWithInlineSchema = """
     \(system)
     Return a single JSON object with this exact structure and no extra keys:

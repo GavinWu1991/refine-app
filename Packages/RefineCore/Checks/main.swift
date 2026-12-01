@@ -51,6 +51,7 @@ enum RefineCoreChecks {
         guideStatusFormattingAndRules()
         runRedactionChecks()
         await runMultiProviderChecks()
+        await runStructuredOutputCompatChecks()
         print("RefineCore checks passed")
     }
 }
