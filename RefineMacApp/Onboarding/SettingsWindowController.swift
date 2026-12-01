@@ -46,7 +46,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         let window = ensureWindow()
         bootstrap.keys?.refreshSystemState()
-        NSApp.setActivationPolicy(.regular)
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         NSApp.activate(ignoringOtherApps: true)
         if !didCenter {
             window.center()

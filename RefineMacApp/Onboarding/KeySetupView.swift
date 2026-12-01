@@ -45,13 +45,11 @@ private struct KeySetupContent: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
-                HStack(alignment: .top, spacing: 12) {
-                    GlassSectionHeader(
-                        "设置",
-                        subtitle: GuideStatus.settingsStatus(activeSummary: model.activeModelSummary),
-                        prominent: true
-                    )
-                    Spacer(minLength: 8)
+                GlassSectionHeader(
+                    "设置",
+                    subtitle: GuideStatus.settingsStatus(activeSummary: model.activeModelSummary),
+                    prominent: true
+                ) {
                     RefineSegmentedControl(
                         selection: navigation.selectedTab,
                         options: SettingsTab.allCases.map { .init(value: $0, label: $0.title) },
@@ -188,7 +186,7 @@ private struct KeySetupContent: View {
     private var modelConnectionCard: some View {
         RefineSettingsGroup(icon: "network", title: "\(model.provider.displayName) 连接") {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
+                HStack(spacing: GlassMetrics.controlSpacing) {
                     ForEach(model.presets) { preset in
                         Button(preset.name) {
                             model.applyPreset(preset)
@@ -197,7 +195,7 @@ private struct KeySetupContent: View {
                         .controlSize(.small)
                         .disabled(model.isChecking)
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                     Button("恢复默认") {
                         model.resetDefaults()
                     }

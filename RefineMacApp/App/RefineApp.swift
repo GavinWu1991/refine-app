@@ -1,26 +1,14 @@
 import AppKit
-import SwiftUI
-import RefineCore
-import RefineMacSystem
 
 @main
-struct RefineApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-
-    var body: some Scene {
-        MenuBarExtra("Refine", systemImage: "text.badge.checkmark") {
-            MenuBarMenu(bootstrap: delegate.bootstrap)
-        }
-        Window("历史", id: "history") {
-            HistoryView(bootstrap: delegate.bootstrap)
-        }
-        .commands {
-            CommandGroup(replacing: .appSettings) {
-                Button("模型与设置…") {
-                    delegate.bootstrap.openSettings()
-                }
-                .keyboardShortcut(",", modifiers: .command)
-            }
+@MainActor
+enum RefineApp {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) {
+            app.run()
         }
     }
 }
@@ -28,10 +16,15 @@ struct RefineApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let bootstrap = AppBootstrap()
+    private var statusBar: StatusBarController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        if NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
+        installMainMenu()
         bootstrap.start()
+        statusBar = StatusBarController(bootstrap: bootstrap)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(windowWillClose(_:)),
@@ -43,6 +36,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.bootstrap.openSettings()
             }
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            bootstrap.openSettings()
+        }
+        return true
+    }
+
+    @objc
+    func openSettingsFromMenu() {
+        bootstrap.openSettings()
     }
 
     func openGuide() {
@@ -63,54 +68,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 && window.level == .normal
                 && window.canBecomeMain
         }
-        if !hasVisibleWindow {
+        if !hasVisibleWindow, NSApp.activationPolicy() != .accessory {
             NSApp.setActivationPolicy(.accessory)
         }
+        statusBar?.ensureVisible()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
-}
 
-struct MenuBarMenu: View {
-    @Environment(\.openWindow) private var openWindow
-    let bootstrap: AppBootstrap
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
 
-    var body: some View {
-        if let error = bootstrap.launchError, !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ForEach(
-                GuideStatus.menuLines(activeSummary: nil, accessibilityGranted: true, launchError: error),
-                id: \.self
-            ) { line in
-                Text(line)
-            }
-        } else {
-            Button("润色选中文本") {
-                Task { await bootstrap.panel?.recapture() }
-            }
-            Button("历史") {
-                NSApp.setActivationPolicy(.regular)
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "history")
-            }
-            Button("模型与设置…") {
-                bootstrap.openSettings()
-            }
-            Divider()
-            ForEach(
-                GuideStatus.menuLines(
-                    activeSummary: bootstrap.activeModelSummary,
-                    accessibilityGranted: AccessibilityPermission.isTrusted()
-                ),
-                id: \.self
-            ) { line in
-                Text(line)
-            }
-            Text("热键 \(GlobalShortcutStore.current.display)")
-            Button("退出") {
-                NSApp.terminate(nil)
-            }
-        }
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Refine")
+        let settingsItem = NSMenuItem(
+            title: "模型与设置…",
+            action: #selector(openSettingsFromMenu),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 Refine", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = NSMenuItem(
+            title: "隐藏其他",
+            action: #selector(NSApplication.hideOtherApplications(_:)),
+            keyEquivalent: "h"
+        )
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthers)
+        appMenu.addItem(withTitle: "全部显示", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 Refine", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
     }
 }

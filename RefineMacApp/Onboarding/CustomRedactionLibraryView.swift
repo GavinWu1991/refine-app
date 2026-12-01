@@ -53,16 +53,20 @@ struct CustomRedactionLibraryView: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
             GlassSectionHeader(
                 "自定义脱敏库",
                 subtitle: "仅存于本机；上传云端前自动替换，采纳后本地还原",
                 prominent: true
-            )
+            ) {
+                Button("完成") {
+                    dismiss()
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+            }
 
-            Spacer(minLength: 8)
-
-            HStack(spacing: 6) {
+            HStack(spacing: GlassMetrics.controlSpacing) {
                 Button {
                     model.isMaskModeEnabled.toggle()
                 } label: {
@@ -72,7 +76,7 @@ struct CustomRedactionLibraryView: View {
                 .controlSize(.small)
                 .help("开启后所有词条按掩码显示，适合屏幕共享或会议投屏")
 
-                Menu("导入 / 导出") {
+                Menu {
                     Button("批量粘贴新增…") {
                         model.bulkText = ""
                         model.isBulkAddPresented = true
@@ -85,18 +89,33 @@ struct CustomRedactionLibraryView: View {
                         model.exportExcludeSecrets = true
                         model.isExportSheetPresented = true
                     }
+                } label: {
+                    Label("导入 / 导出", systemImage: "square.and.arrow.up.on.square")
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
+                                .fill(reduceTransparency
+                                      ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+                                      : AnyShapeStyle(Material.ultraThinMaterial))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)
+                                .strokeBorder(
+                                    GlassMetrics.strokeColor(reduceTransparency: reduceTransparency),
+                                    lineWidth: GlassMetrics.strokeWidth
+                                )
+                        )
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
 
+                Spacer(minLength: 8)
+
                 Button("+ 新增词条") {
                     model.startAddNew()
-                }
-                .buttonStyle(.glass)
-                .controlSize(.small)
-
-                Button("完成") {
-                    dismiss()
                 }
                 .buttonStyle(.glass)
                 .controlSize(.small)
@@ -108,8 +127,8 @@ struct CustomRedactionLibraryView: View {
 
     private var filterBar: some View {
         GlassCard {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
+                HStack(spacing: GlassMetrics.controlSpacing) {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
@@ -125,8 +144,8 @@ struct CustomRedactionLibraryView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
                     .background(
                         RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
                             .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
@@ -153,6 +172,7 @@ struct CustomRedactionLibraryView: View {
                         }
                         filterChip(.disabled)
                     }
+                    .padding(.vertical, 1)
                 }
             }
         }
@@ -271,12 +291,12 @@ struct CustomRedactionLibraryView: View {
 
     private func importPreviewBanner(_ preview: RedactionImportPreview) -> some View {
         GlassCard {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
+            VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
+                HStack(spacing: GlassMetrics.controlSpacing) {
                     Text("导入预览（增量合并，不覆盖已有规则）")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Spacer()
+                    Spacer(minLength: 8)
                     Button("取消") {
                         model.pendingImportPreview = nil
                     }
@@ -297,8 +317,7 @@ struct CustomRedactionLibraryView: View {
     }
 
     private func undoDeleteBanner(_ deleted: CustomRedactionRule) -> some View {
-        HStack(spacing: 8) {
-            GlassNoticeBanner("已移除 1 条自定义脱敏词条。", tone: .neutral, icon: "trash")
+        GlassNoticeBanner("已移除 1 条自定义脱敏词条。", tone: .neutral, icon: "trash") {
             Button("撤销") {
                 model.undoLastDelete()
             }
@@ -351,8 +370,8 @@ struct CustomRedactionLibraryView: View {
             )
 
             GlassCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("匹配内容")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -365,8 +384,7 @@ struct CustomRedactionLibraryView: View {
                     }
 
                     if hasMultilineLiteral {
-                        HStack(spacing: 8) {
-                            GlassNoticeBanner("检测到多行内容，可切换为批量添加。", tone: .neutral, icon: "text.alignleft")
+                        GlassNoticeBanner("检测到多行内容，可切换为批量添加。", tone: .neutral, icon: "text.alignleft") {
                             Button("转批量添加") {
                                 model.bulkText = model.editorDraft.pattern
                                 model.bulkTag = model.editorDraft.semanticTag
@@ -378,11 +396,13 @@ struct CustomRedactionLibraryView: View {
                         }
                     }
 
-                    HStack {
+                    RefineHairline()
+
+                    HStack(spacing: 12) {
                         Text("匹配模式")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
-                        Spacer()
+                        Spacer(minLength: 8)
                         RefineSegmentedControl(
                             selection: model.editorDraft.matchMode,
                             options: CustomRedactionMatchMode.allCases.map { .init(value: $0, label: $0.title) },
@@ -393,11 +413,11 @@ struct CustomRedactionLibraryView: View {
                         )
                     }
 
-                    HStack {
+                    HStack(spacing: 12) {
                         Text("语义类别")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
-                        Spacer()
+                        Spacer(minLength: 8)
                         Picker("", selection: $model.editorDraft.semanticTag) {
                             ForEach(CustomRedactionTag.allCases, id: \.self) { tag in
                                 Text("\(tag.displayName) (\(tag.previewPlaceholder))").tag(tag)
@@ -411,6 +431,8 @@ struct CustomRedactionLibraryView: View {
                         }
                     }
 
+                    RefineHairline()
+
                     HStack(spacing: 16) {
                         Toggle("忽略大小写", isOn: $model.editorDraft.caseInsensitive)
                         if model.editorDraft.matchMode == .literal {
@@ -422,7 +444,9 @@ struct CustomRedactionLibraryView: View {
                     Toggle("本地历史记录中保持脱敏（不存明文）", isOn: $model.editorDraft.redactInHistory)
                         .font(.caption)
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    RefineHairline()
+
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("备注（可选）")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -437,9 +461,8 @@ struct CustomRedactionLibraryView: View {
             }
 
             ForEach(validation.warnings) { warn in
-                HStack(spacing: 8) {
-                    GlassNoticeBanner(warn.message, tone: .warning, icon: "exclamationmark.triangle")
-                    if warn.kind == .duplicate, let dupID = validation.duplicateRuleID {
+                if warn.kind == .duplicate, let dupID = validation.duplicateRuleID {
+                    GlassNoticeBanner(warn.message, tone: .warning, icon: "exclamationmark.triangle") {
                         Button("定位已有项") {
                             model.highlightedRuleID = dupID
                             model.isEditorPresented = false
@@ -447,6 +470,8 @@ struct CustomRedactionLibraryView: View {
                         .buttonStyle(.glass)
                         .controlSize(.small)
                     }
+                } else {
+                    GlassNoticeBanner(warn.message, tone: .warning, icon: "exclamationmark.triangle")
                 }
             }
 
@@ -455,7 +480,7 @@ struct CustomRedactionLibraryView: View {
                     .font(.caption)
             }
 
-            HStack {
+            HStack(spacing: GlassMetrics.controlSpacing) {
                 Spacer()
                 Button("取消") {
                     model.isEditorPresented = false
@@ -493,7 +518,7 @@ struct CustomRedactionLibraryView: View {
             )
 
             GlassCard {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     TextEditor(text: $model.bulkText)
                         .font(.system(size: 12.5, design: .monospaced))
                         .scrollContentBackground(.hidden)
@@ -504,12 +529,20 @@ struct CustomRedactionLibraryView: View {
                                 .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
                         )
 
-                    HStack {
+                    HStack(spacing: 12) {
+                        Text("语义类别")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
                         Picker("语义类别", selection: $model.bulkTag) {
                             ForEach(CustomRedactionTag.allCases, id: \.self) { tag in
                                 Text(tag.displayName).tag(tag)
                             }
                         }
+                        .labelsHidden()
+                    }
+
+                    HStack(spacing: 16) {
                         Toggle("忽略大小写", isOn: $model.bulkCaseInsensitive)
                         Toggle("英文整词", isOn: $model.bulkWholeWord)
                     }
@@ -524,7 +557,7 @@ struct CustomRedactionLibraryView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            HStack {
+            HStack(spacing: GlassMetrics.controlSpacing) {
                 Spacer()
                 Button("取消") {
                     model.isBulkAddPresented = false
@@ -562,7 +595,7 @@ struct CustomRedactionLibraryView: View {
                     .font(.callout)
             }
 
-            HStack {
+            HStack(spacing: GlassMetrics.controlSpacing) {
                 Spacer()
                 Button("取消") {
                     model.isExportSheetPresented = false
@@ -597,13 +630,50 @@ private struct RedactionRuleTile: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(shouldMask ? rule.maskedPattern : rule.pattern)
                     .font(rule.matchMode == .regex ? .callout.monospaced() : .callout.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
+                Spacer(minLength: 8)
+
+                HStack(spacing: 6) {
+                    if shouldMask || rule.semanticTag == .secret {
+                        Button(action: onToggleReveal) {
+                            Image(systemName: shouldMask ? "eye" : "eye.slash")
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.mini)
+                        .help(shouldMask ? "短暂查看明文" : "隐藏明文")
+                    }
+
+                    Toggle("", isOn: Binding(
+                        get: { rule.isEnabled },
+                        set: { _ in onToggleEnabled() }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+                    Button(action: onEdit) {
+                        Image(systemName: "pencil")
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                    .help("编辑词条")
+
+                    Button(action: onDelete) {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                    .help("删除词条")
+                }
+            }
+
+            HStack(spacing: 6) {
                 GlassStatusBadge(text: rule.previewPlaceholder, tone: .neutral, monospaced: true)
 
                 if rule.matchMode == .regex {
@@ -619,39 +689,6 @@ private struct RedactionRuleTile: View {
                 if isInvalid {
                     GlassStatusBadge(text: "规则无效 · 已跳过", tone: .negative)
                 }
-
-                Spacer(minLength: 4)
-
-                if shouldMask || rule.semanticTag == .secret {
-                    Button(action: onToggleReveal) {
-                        Image(systemName: shouldMask ? "eye" : "eye.slash")
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.mini)
-                    .help(shouldMask ? "短暂查看明文" : "隐藏明文")
-                }
-
-                Toggle("", isOn: Binding(
-                    get: { rule.isEnabled },
-                    set: { _ in onToggleEnabled() }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-
-                Button(action: onEdit) {
-                    Image(systemName: "pencil")
-                }
-                .buttonStyle(.glass)
-                .controlSize(.mini)
-                .help("编辑词条")
-
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.glass)
-                .controlSize(.mini)
-                .help("删除词条")
             }
 
             if let note = rule.note, !note.isEmpty {
@@ -662,7 +699,7 @@ private struct RedactionRuleTile: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 10)
         .opacity(rule.isEnabled ? 1.0 : 0.55)
         .background(
             RoundedRectangle(cornerRadius: GlassMetrics.controlRadius, style: .continuous)

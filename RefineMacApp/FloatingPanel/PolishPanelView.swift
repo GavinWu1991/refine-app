@@ -69,6 +69,7 @@ struct PolishPanelView: View {
 
             if model.hasRedactions {
                 redactionBadgeButton
+                    .padding(.trailing, 2)
             }
 
             HStack(spacing: 3) {
@@ -130,6 +131,7 @@ struct PolishPanelView: View {
 
             if model.hasRedactions {
                 redactionBadgeButton
+                    .padding(.trailing, 2)
             }
 
             HStack(spacing: 3) {
@@ -205,7 +207,7 @@ struct PolishPanelView: View {
                 .foregroundStyle(.secondary)
         case .running:
             ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     if model.hasMissingPlaceholdersForSelectedTone {
                         GlassNoticeBanner(
                             "部分脱敏标记未完整保留，已阻止自动还原。可选择「以脱敏形式复制」或重试。",
@@ -267,7 +269,7 @@ struct PolishPanelView: View {
                     }
 
                     if model.phase == .noProvider {
-                        HStack {
+                        HStack(spacing: 8) {
                             Text("还没有可用的大模型配置。")
                                 .font(RefineTheme.Font.rowDesc)
                                 .foregroundStyle(.secondary)

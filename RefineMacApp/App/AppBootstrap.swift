@@ -17,6 +17,7 @@ final class AppBootstrap {
     private(set) var setupComplete = false
     private(set) var activeModelSummary: String?
     private var settingsWindow: SettingsWindowController?
+    private var historyWindow: HistoryWindowController?
     private var didStart = false
 
     func start() {
@@ -111,6 +112,14 @@ final class AppBootstrap {
         } catch {
             launchError = userMessage(for: error)
         }
+    }
+
+    /// Brings up the single-instance History & Review Archive window.
+    func openHistory() {
+        if historyWindow == nil {
+            historyWindow = HistoryWindowController(bootstrap: self)
+        }
+        historyWindow?.show()
     }
 
     /// Brings up the Settings window (where LLM providers, endpoints, models, and API keys live).

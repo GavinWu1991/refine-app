@@ -45,6 +45,8 @@ struct PrivacySettingsView: View {
                     tone: .warning,
                     icon: "exclamationmark.triangle"
                 )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
 
                 RefineHairline()
 
@@ -156,40 +158,46 @@ struct PrivacySettingsView: View {
             if let library = customLibrary {
                 RefineHairline()
 
-                HStack(spacing: 8) {
-                    GlassStatusBadge(
-                        text: "已启用 \(library.enabledCount) 条 · 共 \(library.totalCount) 条规则",
-                        tone: library.enabledCount > 0 ? .positive : .neutral,
-                        monospaced: true
-                    )
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: GlassMetrics.controlSpacing) {
+                        GlassStatusBadge(
+                            text: "已启用 \(library.enabledCount) 条 · 共 \(library.totalCount) 条规则",
+                            tone: library.enabledCount > 0 ? .positive : .neutral,
+                            monospaced: true
+                        )
 
-                    Spacer(minLength: 4)
+                        Spacer(minLength: 8)
 
-                    Button("+ 快速新增") {
-                        library.isLibrarySheetPresented = true
-                        library.startAddNew()
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-
-                    Button("管理自定义脱敏库…") {
-                        library.openLibrary()
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                }
-
-                if !library.tagCounts.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(library.tagCounts, id: \.tag) { item in
-                            GlassStatusBadge(
-                                text: "\(item.tag.displayName) ×\(item.count)",
-                                tone: item.tag == .secret ? .warning : .neutral
-                            )
+                        Button("+ 快速新增") {
+                            library.isLibrarySheetPresented = true
+                            library.startAddNew()
                         }
-                        Spacer(minLength: 0)
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+
+                        Button("管理自定义脱敏库…") {
+                            library.openLibrary()
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    }
+
+                    if !library.tagCounts.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(library.tagCounts, id: \.tag) { item in
+                                    GlassStatusBadge(
+                                        text: "\(item.tag.displayName) ×\(item.count)",
+                                        tone: item.tag == .secret ? .warning : .neutral
+                                    )
+                                }
+                            }
+                            .padding(.vertical, 1)
+                        }
                     }
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
             }
         }
     }
@@ -198,7 +206,7 @@ struct PrivacySettingsView: View {
 
     private var complianceBoundaryCard: some View {
         RefineSettingsGroup(icon: "doc.text.magnifyingglass", title: "隐私承诺与脱敏边界") {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 boundaryBullet("100% 本地离线执行：所有检测、占位符替换与采纳还原均在你的 Mac 本机内存中完成，不经由任何 Refine 中转服务器。")
                 boundaryBullet("直连所选模型提供商：你的润色请求由本机直连你配置的模型接口，API Key 仅存于系统登录钥匙串（Login Keychain）。")
                 boundaryBullet("凭据不留痕：单次润色映射仅存于内存，会话结束即销毁；高危密钥、密码、私钥与银行卡号不会明文写入本地历史、全文检索或后台复盘提炼。")
@@ -207,6 +215,7 @@ struct PrivacySettingsView: View {
             .font(RefineTheme.Font.rowDesc)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+            .padding(14)
         }
     }
 
@@ -259,7 +268,7 @@ struct OfflineRedactionSandboxCard: View {
 
     var body: some View {
         RefineSettingsGroup(icon: "testtube.2", title: "本地脱敏测试（100% 离线实时验证）") {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 TextEditor(text: $sandbox.sampleText)
                     .font(.system(size: 12.5))
                     .foregroundStyle(.primary)
@@ -286,22 +295,24 @@ struct OfflineRedactionSandboxCard: View {
                     }
 
                 if let result = sandbox.result, result.hasRedactions {
-                    HStack(spacing: 6) {
-                        GlassStatusBadge(
-                            text: "命中 \(result.totalRedactedCount) 处",
-                            tone: .positive,
-                            monospaced: true
-                        )
-                        ForEach(result.categoryCounts) { summary in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
                             GlassStatusBadge(
-                                text: "\(summary.isCustom ? "自定义" : "内置")·\(summary.category.displayName) ×\(summary.count)",
-                                tone: summary.isCustom ? .warning : .neutral
+                                text: "命中 \(result.totalRedactedCount) 处",
+                                tone: .positive,
+                                monospaced: true
                             )
+                            ForEach(result.categoryCounts) { summary in
+                                GlassStatusBadge(
+                                    text: "\(summary.isCustom ? "自定义" : "内置")·\(summary.category.displayName) ×\(summary.count)",
+                                    tone: summary.isCustom ? .warning : .neutral
+                                )
+                            }
                         }
-                        Spacer(minLength: 0)
+                        .padding(.vertical, 1)
                     }
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("实际发往云端的脱敏文本：")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -310,14 +321,14 @@ struct OfflineRedactionSandboxCard: View {
                             .foregroundStyle(.primary)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
+                            .padding(10)
                             .background(
                                 RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
                                     .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
                             )
                     }
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("占位符映射预览（仅存内存，不落盘）：")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -332,7 +343,7 @@ struct OfflineRedactionSandboxCard: View {
                                 Text(entry.maskedDisplay)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
-                                Spacer(minLength: 0)
+                                Spacer(minLength: 8)
                                 Text(entry.source.isCustom ? "自定义词库" : "内置规则")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -345,6 +356,7 @@ struct OfflineRedactionSandboxCard: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .padding(14)
         }
         .onChange(of: sandbox.sampleText) { _, _ in
             sandbox.scheduleRun(preferences: preferences, compiledCustomRules: compiledCustomRules)
