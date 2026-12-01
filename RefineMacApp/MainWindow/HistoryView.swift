@@ -29,15 +29,11 @@ struct HistoryView: View {
                 }
             }
             .padding(GlassMetrics.pagePadding)
-            .frame(minWidth: 520, minHeight: 300)
-            .background(GlassBackground(material: .thinMaterial))
-            .background(MainWindowChrome())
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ProgressView("正在打开资料库…")
                 .padding(24)
-                .frame(minWidth: 520, minHeight: 300)
-                .background(GlassBackground(material: .thinMaterial))
-                .background(MainWindowChrome())
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -50,32 +46,57 @@ private struct HistoryContent: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        NavigationSplitView {
-            sidebar
-                .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
-        } detail: {
-            detailPane
-        }
-        .frame(minWidth: 820, minHeight: 520)
-        .background(GlassBackground(material: .thinMaterial))
-        .background(MainWindowChrome())
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    model.reloadCurrentSection()
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                .help("刷新当前查看")
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                RefineSegmentedControl(
+                    selection: model.section,
+                    options: HistorySection.allCases.map { .init(value: $0, label: $0.title) },
+                    onSelect: { next in model.section = next }
+                )
 
-                Button {
-                    onOpenSettings()
-                } label: {
-                    Label("模型与设置", systemImage: "slider.horizontal.3")
+                Spacer(minLength: 8)
+
+                HStack(spacing: 6) {
+                    Button {
+                        model.reloadCurrentSection()
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                            .labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .help("刷新当前查看")
+
+                    Button {
+                        onOpenSettings()
+                    } label: {
+                        Label("模型与设置", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .help("打开大模型配置与设置")
                 }
-                .help("打开大模型配置与设置")
+            }
+            .padding(.horizontal, GlassMetrics.panelPadding)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
+
+            RefineHairline()
+
+            HStack(spacing: 0) {
+                sidebar
+                    .frame(width: 296)
+                    .frame(maxHeight: .infinity)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 0.5)
+
+                detailPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { model.onAppear() }
         .overlay(alignment: .bottom) {
             if let errorMessage = model.actionError {
@@ -110,14 +131,6 @@ private struct HistoryContent: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
-            Picker("查看方式", selection: $model.section) {
-                ForEach(HistorySection.allCases) { section in
-                    Text(section.title).tag(section)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
             switch model.section {
             case .timeline:
                 timelineSidebar

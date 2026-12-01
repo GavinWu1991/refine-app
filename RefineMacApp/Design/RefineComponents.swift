@@ -100,6 +100,7 @@ struct RefineTonePillBar: View {
             RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
                 .fill(RefineTheme.trayFill(reduceTransparency: reduceTransparency))
         )
+        .fixedSize()
     }
 }
 
@@ -251,6 +252,7 @@ struct RefineSegmentedControl<Value: Hashable>: View {
             RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
                 .fill(RefineTheme.trayFill(reduceTransparency: reduceTransparency))
         )
+        .fixedSize()
     }
 }
 

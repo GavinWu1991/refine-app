@@ -23,13 +23,11 @@ struct KeySetupView: View {
                 }
             }
             .padding(GlassMetrics.pagePadding)
-            .frame(minWidth: 460, minHeight: 240)
-            .background(GlassBackground(material: .thinMaterial))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ProgressView("正在启动…")
                 .padding(24)
-                .frame(minWidth: 460, minHeight: 240)
-                .background(GlassBackground(material: .thinMaterial))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -43,38 +41,50 @@ private struct KeySetupContent: View {
     @Bindable var navigation: SettingsNavigationState
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
-                GlassSectionHeader(
-                    "设置",
-                    subtitle: GuideStatus.settingsStatus(activeSummary: model.activeModelSummary),
-                    prominent: true
-                ) {
-                    RefineSegmentedControl(
-                        selection: navigation.selectedTab,
-                        options: SettingsTab.allCases.map { .init(value: $0, label: $0.title) },
-                        onSelect: { next in navigation.selectedTab = next }
-                    )
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("设置")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(GuideStatus.settingsStatus(activeSummary: model.activeModelSummary))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-
-                switch navigation.selectedTab {
-                case .general:
-                    candidateInteractionCard
-                    providerRoutingCard
-                    modelConnectionCard
-                    systemIntegrationCard
-                case .privacy:
-                    PrivacySettingsView(
-                        privacyPreferences: privacyPreferences,
-                        customLibrary: customRedactionLibrary
-                    )
-                }
+                Spacer(minLength: 8)
+                RefineSegmentedControl(
+                    selection: navigation.selectedTab,
+                    options: SettingsTab.allCases.map { .init(value: $0, label: $0.title) },
+                    onSelect: { next in navigation.selectedTab = next }
+                )
             }
-            .padding(GlassMetrics.pagePadding)
+            .padding(.horizontal, GlassMetrics.pagePadding)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+
+            RefineHairline()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
+                    switch navigation.selectedTab {
+                    case .general:
+                        candidateInteractionCard
+                        providerRoutingCard
+                        modelConnectionCard
+                        systemIntegrationCard
+                    case .privacy:
+                        PrivacySettingsView(
+                            privacyPreferences: privacyPreferences,
+                            customLibrary: customRedactionLibrary
+                        )
+                    }
+                }
+                .padding(GlassMetrics.pagePadding)
+            }
+            .scrollContentBackground(.hidden)
         }
-        .scrollContentBackground(.hidden)
-        .frame(minWidth: 500, idealWidth: 580, minHeight: 520, idealHeight: 660)
-        .background(GlassBackground(material: .thinMaterial))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: Binding(
             get: { customRedactionLibrary?.isLibrarySheetPresented ?? false },
             set: { value in customRedactionLibrary?.isLibrarySheetPresented = value }
