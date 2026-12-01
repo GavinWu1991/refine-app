@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import RefineCore
 import RefineMacSystem
 
 @main
@@ -77,8 +78,13 @@ struct MenuBarMenu: View {
     let bootstrap: AppBootstrap
 
     var body: some View {
-        if let error = bootstrap.launchError {
-            Text(error)
+        if let error = bootstrap.launchError, !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ForEach(
+                GuideStatus.menuLines(activeSummary: nil, accessibilityGranted: true, launchError: error),
+                id: \.self
+            ) { line in
+                Text(line)
+            }
         } else {
             Button("润色选中文本") {
                 Task { await bootstrap.panel?.recapture() }
@@ -92,10 +98,14 @@ struct MenuBarMenu: View {
                 bootstrap.openSettings()
             }
             Divider()
-            if let summary = bootstrap.activeModelSummary {
-                Text("当前模型：\(summary)")
-            } else {
-                Text("模型配置未完成")
+            ForEach(
+                GuideStatus.menuLines(
+                    activeSummary: bootstrap.activeModelSummary,
+                    accessibilityGranted: AccessibilityPermission.isTrusted()
+                ),
+                id: \.self
+            ) { line in
+                Text(line)
             }
             Text("热键 \(GlobalShortcutStore.current.display)")
             Button("退出") {
