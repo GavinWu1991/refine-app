@@ -38,16 +38,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func configureButton() {
         guard let button = statusItem.button else { return }
-        if let image = NSImage(
-            systemSymbolName: "text.badge.checkmark",
-            accessibilityDescription: "Refine"
-        ) {
-            image.isTemplate = true
-            button.image = image
-            button.title = ""
-        } else {
-            button.title = "R"
-        }
+        button.image = AppBrandIcon.statusBarTemplateImage()
+        button.imageScaling = .scaleProportionallyDown
+        button.title = ""
         button.toolTip = "Refine"
     }
 
