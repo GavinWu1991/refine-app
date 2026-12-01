@@ -40,8 +40,7 @@ private struct KeySetupContent: View {
             VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
                 GlassSectionHeader(
                     "设置",
-                    subtitle: model.activeModelSummary.map { "当前生效：\($0)" }
-                        ?? "配置可用模型后即可按快捷键润色。",
+                    subtitle: GuideStatus.settingsStatus(activeSummary: model.activeModelSummary),
                     prominent: true
                 )
                 candidateInteractionCard

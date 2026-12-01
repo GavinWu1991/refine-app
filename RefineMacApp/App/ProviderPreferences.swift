@@ -77,9 +77,13 @@ struct LiveProviderSnapshot: ProviderSnapshotProviding {
         ModelProvider.allCases.map { provider in
             let stored = try? keys.load(provider: provider)
             let hasKey = stored.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+            let hasModelName = !preferences.model(for: provider)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
             return ProviderState(
                 provider: provider,
                 hasKey: hasKey,
+                hasModelName: hasModelName,
                 status: preferences.connectivityStatus(for: provider),
                 checkedAt: preferences.connectivityCheckedAt(for: provider)
             )

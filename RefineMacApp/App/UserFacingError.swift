@@ -50,8 +50,8 @@ func failureMessage(_ failure: PolishFailure) -> String {
         return "这家提供商的额度不足。"
     case .serverError:
         return "提供商服务异常，稍后重试。"
-    case .provider(let message):
-        return "提供商返回错误：\(message)"
+    case .provider:
+        return "提供商返回了无法使用的结果。可以换一档，或到设置里检查这家提供商。"
     case .emptyOrMalformed:
         return "无结果。"
     }

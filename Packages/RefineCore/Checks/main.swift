@@ -48,6 +48,7 @@ enum RefineCoreChecks {
         diffDisplayModeFiltering()
         candidatePreferencesDefaultsAndPerAppMemory()
         capturedSelectionFieldFrameSemantics()
+        guideStatusFormattingAndRules()
         print("RefineCore checks passed")
     }
 }
@@ -233,8 +234,14 @@ private func fastLoopPromptsAreVersionThreeAndSlowLoopObligations() {
     expect(SlowLoopSchema.system.contains("reusable rule"), "slow loop asks for reusable rule rationale")
 }
 
-private func state(_ provider: ModelProvider, key: Bool = true, _ status: ConnectivityStatus, at: String?) -> ProviderState {
-    ProviderState(provider: provider, hasKey: key, status: status, checkedAt: at)
+private func state(
+    _ provider: ModelProvider,
+    key: Bool = true,
+    model: Bool = true,
+    _ status: ConnectivityStatus,
+    at: String?
+) -> ProviderState {
+    ProviderState(provider: provider, hasKey: key, hasModelName: model, status: status, checkedAt: at)
 }
 
 private func providerSelectionCombinations() {
@@ -273,6 +280,19 @@ private func providerSelectionCombinations() {
             state(.anthropic, .notChecked, at: nil),
         ]) == nil,
         "nothing accepted is nil"
+    )
+    expect(
+        ProviderSelection.choose(preferred: .openai, states: [
+            state(.openai, key: true, model: false, .accepted, at: "2026-11-03T00:00:00Z"),
+        ]) == nil,
+        "accepted with blank model name is not chosen"
+    )
+    expect(
+        ProviderSelection.choose(preferred: .openai, states: [
+            state(.openai, key: true, model: false, .accepted, at: "2026-11-03T00:00:00Z"),
+            state(.anthropic, key: true, model: true, .accepted, at: "2026-11-02T00:00:00Z"),
+        ]) == .anthropic,
+        "blank model name falls back to usable provider"
     )
 }
 
@@ -1382,4 +1402,41 @@ private func capturedSelectionFieldFrameSemantics() {
     )
     expect(withField.frame == nil && withField.fieldFrame == field && !withField.isDraft, "fieldFrame preserved")
     expect(CapturedSelection.emptyDraft.fieldFrame == nil, "emptyDraft has nil fieldFrame")
+}
+
+private func guideStatusFormattingAndRules() {
+    expect(GuideStatus.summary(providerName: "OpenAI", modelName: "") == nil, "empty model name yields nil summary")
+    expect(GuideStatus.summary(providerName: "OpenAI", modelName: "  \n\t ") == nil, "whitespace model name yields nil summary")
+    let summary = GuideStatus.summary(providerName: "OpenAI", modelName: " gpt-4o-mini ")
+    expect(summary == "OpenAI · gpt-4o-mini", "summary formats provider and trimmed model")
+
+    expect(GuideStatus.menuModelLine(activeSummary: nil) == "模型配置未完成", "incomplete menu line")
+    expect(GuideStatus.menuModelLine(activeSummary: summary) == "当前模型：OpenAI · gpt-4o-mini", "complete menu line")
+
+    expect(GuideStatus.settingsStatus(activeSummary: nil) == "模型配置未完成", "incomplete settings line")
+    expect(GuideStatus.settingsStatus(activeSummary: summary) == "当前生效：OpenAI · gpt-4o-mini", "complete settings line")
+
+    expect(GuideStatus.menuAccessibilityLine(accessibilityGranted: false) == "辅助功能未授权", "untrusted accessibility line")
+    expect(GuideStatus.menuAccessibilityLine(accessibilityGranted: true) == nil, "trusted accessibility omits line")
+
+    expect(
+        GuideStatus.menuLines(activeSummary: nil, accessibilityGranted: false)
+            == ["模型配置未完成", "辅助功能未授权"],
+        "incomplete and untrusted menu lines"
+    )
+    expect(
+        GuideStatus.menuLines(activeSummary: summary, accessibilityGranted: true)
+            == ["当前模型：OpenAI · gpt-4o-mini"],
+        "complete and trusted menu lines omit granted badge"
+    )
+    expect(
+        GuideStatus.menuLines(activeSummary: summary, accessibilityGranted: false, launchError: "数据库打开失败")
+            == ["数据库打开失败"],
+        "launchError exclusively occupies menu"
+    )
+    expect(
+        GuideStatus.unauthorizedShortcutNotice
+            == "需要辅助功能权限才能读取其他应用里的选中文字。可以先在草稿里输入，或前往系统设置开启权限。",
+        "unauthorized shortcut notice matches contract"
+    )
 }

@@ -75,8 +75,10 @@ final class KeySetupModel {
 
     var activeModelSummary: String? {
         guard let active = activeProvider else { return nil }
-        let model = preferences.model(for: active).trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.isEmpty ? active.displayName : "\(active.displayName) · \(model)"
+        return GuideStatus.summary(
+            providerName: active.displayName,
+            modelName: preferences.model(for: active)
+        )
     }
 
     var presets: [EndpointPreset] {
@@ -96,6 +98,7 @@ final class KeySetupModel {
         providerStates.first { $0.provider == target } ?? ProviderState(
             provider: target,
             hasKey: false,
+            hasModelName: false,
             status: .notChecked,
             checkedAt: nil
         )
@@ -236,7 +239,12 @@ final class KeySetupModel {
             baseURL = validated.baseURLString
             modelName = validated.model
             preferences.save(baseURL: validated.baseURLString, model: validated.model, provider: targetProvider)
+            preferences.saveConnectivity(.notChecked, at: Timestamp.string(), provider: targetProvider)
+            refreshProviderStates()
+            status = .notChecked
+            lastCheckedAt = preferences.connectivityCheckedAt(for: targetProvider)
             setMessage("正在检查连通性…", tone: .neutral)
+            onCredentialsChanged()
             await runProbe(
                 provider: targetProvider,
                 apiKey: key,
@@ -353,12 +361,16 @@ final class KeySetupModel {
         for item in ModelProvider.allCases {
             let stored = try? store.load(provider: item)
             let hasKey = stored.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+            let hasModelName = !preferences.model(for: item)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
             if hasKey {
                 keyed.insert(item)
             }
             states.append(ProviderState(
                 provider: item,
                 hasKey: hasKey,
+                hasModelName: hasModelName,
                 status: preferences.connectivityStatus(for: item),
                 checkedAt: preferences.connectivityCheckedAt(for: item)
             ))

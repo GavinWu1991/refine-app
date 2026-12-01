@@ -230,6 +230,10 @@ struct PolishPanelView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     expandedSourceSection
 
+                    if !model.accessibilityTrusted {
+                        accessibilityNoticeBanner
+                    }
+
                     if let message = model.message, !message.isEmpty {
                         Text(message)
                             .font(RefineTheme.Font.hint)
@@ -291,6 +295,34 @@ struct PolishPanelView: View {
             .padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var accessibilityNoticeBanner: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(GuideStatus.unauthorizedShortcutNotice)
+                .font(RefineTheme.Font.hint)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("前往设置") {
+                AccessibilityPermission.request()
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .strokeBorder(
+                    RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                    lineWidth: 0.75
+                )
+        )
     }
 
     @ViewBuilder
@@ -445,6 +477,14 @@ struct PolishPanelView: View {
                     .font(RefineTheme.Font.hint)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
+                if failure == .authRejected {
+                    Button("打开设置") {
+                        onNeedsKeyWindow()
+                        onOpenSettings()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                }
                 Button("重试") {
                     model.retry(card.tone)
                 }

@@ -113,13 +113,15 @@ final class AppBootstrap {
             preferred: snapshot.preferredProvider(),
             states: snapshot.providerStates()
         )
-        setupComplete = active != nil
         if let active {
-            let model = preferences.model(for: active).trimmingCharacters(in: .whitespacesAndNewlines)
-            activeModelSummary = model.isEmpty ? active.displayName : "\(active.displayName) · \(model)"
+            activeModelSummary = GuideStatus.summary(
+                providerName: active.displayName,
+                modelName: preferences.model(for: active)
+            )
         } else {
             activeModelSummary = nil
         }
+        setupComplete = activeModelSummary != nil
     }
 }
 
