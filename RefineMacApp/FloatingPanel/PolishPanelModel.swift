@@ -194,6 +194,8 @@ final class PolishPanelModel {
     private let slowCredentialsProvider: @Sendable () -> LLMCredentials?
     private let runner = PolishSessionRunner()
     private let replacer: any TextReplacing
+    private let clientFactory: @Sendable (ProviderProtocol) -> any PolishStreaming
+    private let clearAnchor: @MainActor () -> Void
     private let copyText: @MainActor (String) -> Void
     private let onAdopted: @MainActor (PolishRecord, LLMCredentials) -> Void
 
@@ -225,6 +227,8 @@ final class PolishPanelModel {
         routingPolicyProvider: @escaping @Sendable () -> ModelRoutingPolicy = { ModelRoutingPolicy() },
         slowCredentialsProvider: @escaping @Sendable () -> LLMCredentials? = { nil },
         compiledCustomRules: @escaping @MainActor () -> CompiledCustomRules = { .empty },
+        clientFactory: @escaping @Sendable (ProviderProtocol) -> any PolishStreaming = { AnthropicClient.make(wireProtocol: $0) },
+        clearAnchor: @escaping @MainActor () -> Void = { CaptureAnchorStore.shared.clear() },
         copyText: @escaping @MainActor (String) -> Void,
         onAdopted: @escaping @MainActor (PolishRecord, LLMCredentials) -> Void
     ) {
@@ -240,6 +244,8 @@ final class PolishPanelModel {
         self.routingPolicyProvider = routingPolicyProvider
         self.slowCredentialsProvider = slowCredentialsProvider
         self.compiledCustomRules = compiledCustomRules
+        self.clientFactory = clientFactory
+        self.clearAnchor = clearAnchor
         self.copyText = copyText
         self.onAdopted = onAdopted
     }
@@ -414,7 +420,7 @@ final class PolishPanelModel {
         )
         let stream = runner.runStyle(
             sessionID: id,
-            client: Self.client(for: ready.wireProtocol),
+            client: clientFactory(ready.wireProtocol),
             sourceText: outboundSource,
             voiceProfileSummary: voiceProfileSummary,
             credentials: ready,
@@ -743,7 +749,7 @@ final class PolishPanelModel {
                 }
                 self.preferenceStore.remember(styleID: adoptedStyle.id, in: bundle)
                 self.clearRedactionSession()
-                CaptureAnchorStore.shared.clear()
+                self.clearAnchor()
                 self.onAdoptedDismiss(toast, currentAnchor)
                 var slowLoopRecord = adopted
                 slowLoopRecord.sourceText = slowLoopSourceText
@@ -764,7 +770,7 @@ final class PolishPanelModel {
         adoptTask = nil
         activeAdoptToken = nil
         cancelSession()
-        CaptureAnchorStore.shared.clear()
+        clearAnchor()
     }
 
     private func cancelSession() {

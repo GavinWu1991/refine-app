@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Refine Chrome E2E Target</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; margin: 24px; }
+    textarea, #rich { width: 520px; min-height: 90px; padding: 8px; border: 1px solid #ccc; display: block; margin-bottom: 16px; }
+    input { width: 320px; padding: 8px; }
+  </style>
+</head>
+<body>
+  <h2>Refine E2E Test Page</h2>
+  <textarea id="editor" aria-label="Primary Editor">  initial draft with user_id PROJ-123 and @alice.
+second line  </textarea>
+  <div id="rich" contenteditable="true" aria-label="Rich Editor">Editable paragraph with https://example.com/pr/12.</div>
+  <input id="pw" type="password" value="super-secret-password" aria-label="Password Field" />
+  <script>
+    window.__leakedKeys = [];
+    window.addEventListener("keydown", (e) => {
+      if (e.metaKey || e.key === "Escape") {
+        window.__leakedKeys.push({ type: "keydown", key: e.key, meta: e.metaKey });
+      }
+    });
+    window.addEventListener("keyup", (e) => {
+      if (e.metaKey || e.key === "Escape") {
+        window.__leakedKeys.push({ type: "keyup", key: e.key, meta: e.metaKey });
+      }
+    });
+  </script>
+</body>
+</html>

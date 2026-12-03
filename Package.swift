@@ -8,6 +8,9 @@ let package = Package(
     ],
     products: [
         .executable(name: "RefineMacApp", targets: ["RefineMacApp"]),
+        .executable(name: "RefineAppChecks", targets: ["RefineAppChecks"]),
+        .executable(name: "RefineTargetFixture", targets: ["RefineTargetFixture"]),
+        .executable(name: "RefineSystemE2E", targets: ["RefineSystemE2E"]),
     ],
     dependencies: [
         .package(path: "Packages/RefineCore"),
@@ -15,15 +18,43 @@ let package = Package(
         .package(path: "Packages/RefineMacSystem"),
     ],
     targets: [
-        .executableTarget(
-            name: "RefineMacApp",
+        .target(
+            name: "RefineMacAppLib",
             dependencies: [
                 .product(name: "RefineCore", package: "RefineCore"),
                 .product(name: "RefineStorage", package: "RefineStorage"),
                 .product(name: "RefineMacSystem", package: "RefineMacSystem"),
             ],
             path: "RefineMacApp",
-            exclude: ["Resources"]
+            exclude: ["Resources", "App/RefineApp.swift"]
+        ),
+        .executableTarget(
+            name: "RefineMacApp",
+            dependencies: ["RefineMacAppLib"],
+            path: "Tools/RefineMacAppEntry"
+        ),
+        .executableTarget(
+            name: "RefineAppChecks",
+            dependencies: [
+                "RefineMacAppLib",
+                .product(name: "RefineCore", package: "RefineCore"),
+                .product(name: "RefineStorage", package: "RefineStorage"),
+                .product(name: "RefineMacSystem", package: "RefineMacSystem"),
+            ],
+            path: "Tools/RefineAppChecks"
+        ),
+        .executableTarget(
+            name: "RefineTargetFixture",
+            dependencies: [],
+            path: "Tools/RefineTargetFixture"
+        ),
+        .executableTarget(
+            name: "RefineSystemE2E",
+            dependencies: [
+                .product(name: "RefineCore", package: "RefineCore"),
+                .product(name: "RefineMacSystem", package: "RefineMacSystem"),
+            ],
+            path: "Tools/RefineSystemE2E"
         ),
     ],
     swiftLanguageModes: [.v6]
