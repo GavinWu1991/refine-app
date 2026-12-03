@@ -303,6 +303,7 @@ struct RefineStylePillBar: View {
                         }
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("refine.style.pill.\(style.id)")
                 .help("\(style.name) (⌘\(index + 1))")
             }
         }

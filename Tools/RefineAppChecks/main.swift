@@ -1,0 +1,253 @@
+import Foundation
+import RefineCore
+@testable import RefineMacAppLib
+
+@main
+@MainActor
+enum RefineAppChecks {
+    static func main() async {
+        await lazySingleTabAndTabSwitchCancellation()
+        await isolatedFailureAndRetryReloadsCredentials()
+        await frozenSourceTextDuringStreaming()
+        await adoptionAndDatabaseGating()
+        await boundaryModesPartialNoProviderAndDraft()
+        print("RefineApp checks passed")
+    }
+
+    private static func makeModel(
+        stream: FakePolishStream,
+        replacer: FakeTextReplacer = FakeTextReplacer(),
+        records: InMemoryPolishRecordRepository = InMemoryPolishRecordRepository(),
+        credentials: StubCredentialsProvider? = nil,
+        providers: StubProviderSnapshot? = nil,
+        copiedOut: (@MainActor (String) -> Void)? = nil,
+        adoptedOut: (@MainActor (PolishRecord, LLMCredentials) -> Void)? = nil
+    ) -> PolishPanelModel {
+        let defaultCreds = LLMCredentials(
+            provider: .openai,
+            apiKey: "sk-test-token",
+            baseURL: URL(string: "http://127.0.0.1:9999")!,
+            model: "gpt-4o-mini"
+        )
+        let credsProvider = credentials ?? StubCredentialsProvider(defaultCreds)
+        let providerSnapshot = providers ?? StubProviderSnapshot(
+            states: [
+                ProviderState(
+                    provider: .openai,
+                    hasKey: true,
+                    hasModelName: true,
+                    status: .accepted,
+                    checkedAt: "2026-12-03T10:00:00Z"
+                )
+            ],
+            preferred: .openai
+        )
+        let suiteName = "com.refine.mac.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let prefStore = CandidatePreferenceStore(defaults: defaults)
+        let privacyStore = PrivacyPreferenceStore(defaults: defaults)
+
+        return PolishPanelModel(
+            records: records,
+            credentials: credsProvider,
+            providers: providerSnapshot,
+            replacer: replacer,
+            preferenceStore: prefStore,
+            privacyPreferenceStore: privacyStore,
+            clientFactory: { _ in stream },
+            clearAnchor: {},
+            copyText: copiedOut ?? { _ in },
+            onAdopted: adoptedOut ?? { _, _ in }
+        )
+    }
+
+    private static func waitUntil(timeoutMs: Int = 2000, _ condition: @MainActor () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        return condition()
+    }
+
+    private static func lazySingleTabAndTabSwitchCancellation() async {
+        let stream = FakePolishStream()
+        let firstStyle = PolishStyleID.technical
+        let secondStyle = PolishStyleID.casual
+        stream.enqueue(styleID: firstStyle, .hangAfterFirst(firstChunk: "Partial"))
+        stream.enqueue(styleID: secondStyle, .success(chunks: ["Casual ", "rewrite."], chunkDelayMs: 5))
+
+        let model = makeModel(stream: stream)
+        let selection = CapturePresentation.make(
+            rawText: "fix this asap",
+            route: .direct,
+            bundleIdentifier: "com.apple.Notes",
+            appName: "Notes",
+            frame: nil,
+            anchorID: "anchor-1"
+        )
+        model.apply(selection)
+        let sawFirst = await waitUntil { model.selectedTab.status == .streaming && !model.selectedTab.text.isEmpty }
+        expect(sawFirst, "initial selected tab should start streaming")
+        expect(stream.requestCount == 1, "only active tab starts lazily")
+
+        model.selectStyle(secondStyle)
+        let secondDone = await waitUntil {
+            model.selectedStyleID == secondStyle && model.selectedTab.status == .completed && model.selectedTab.diff != nil
+        }
+        expect(secondDone, "switched tab should complete and compute diff")
+        expect(stream.cancelledCount >= 1, "switching away cancels unfinished first tab")
+        expect(model.selectedTab.text == "Casual rewrite.", "completed tab text preserved")
+
+        // Re-selecting completed tab must reuse cached output without another request for that style.
+        model.selectStyle(firstStyle)
+        model.selectStyle(secondStyle)
+        expect(stream.requestCount(for: secondStyle) == 1, "completed tab reused without re-request")
+    }
+
+    private static func isolatedFailureAndRetryReloadsCredentials() async {
+        let stream = FakePolishStream()
+        let creds = StubCredentialsProvider(
+            LLMCredentials(
+                provider: .openai,
+                apiKey: "sk-old",
+                baseURL: URL(string: "http://127.0.0.1:9999")!,
+                model: "gpt-4o-mini"
+            )
+        )
+        stream.enqueue(styleID: PolishStyleID.technical, .failure(PolishFailure.authRejected))
+        stream.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Recovered output."]))
+
+        let model = makeModel(stream: stream, credentials: creds)
+        model.apply(CapturePresentation.make(rawText: "hello", route: .direct, bundleIdentifier: nil, appName: nil, frame: nil, anchorID: "a1"))
+        let failed = await waitUntil {
+            if case .failed(.authRejected) = model.selectedTab.status { return true }
+            return false
+        }
+        expect(failed, "tab should report authRejected failure")
+
+        creds.credentialsValue = LLMCredentials(
+            provider: .openai,
+            apiKey: "sk-refreshed",
+            baseURL: URL(string: "http://127.0.0.1:9999")!,
+            model: "gpt-4o-mini"
+        )
+        model.retry(PolishStyleID.technical)
+        let recovered = await waitUntil { model.selectedTab.status == .completed }
+        expect(recovered, "retry should succeed")
+        expect(model.selectedTab.attempt == 2, "retry increments attempt")
+        expect(stream.recordedCredentials.last?.apiKey == "sk-old", "retry reuses session activeCredentials")
+
+        // A new session picks up the updated credentials.
+        model.apply(CapturePresentation.make(rawText: "hello again", route: .direct, bundleIdentifier: nil, appName: nil, frame: nil, anchorID: "a1b"))
+        let nextDone = await waitUntil { model.selectedTab.status == .completed && stream.recordedCredentials.last?.apiKey == "sk-refreshed" }
+        expect(nextDone, "new session loads updated credentials")
+    }
+
+    private static func frozenSourceTextDuringStreaming() async {
+        let stream = FakePolishStream()
+        stream.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Polished ", "PROJ-123."], chunkDelayMs: 25))
+        let model = makeModel(stream: stream)
+        model.apply(CapturePresentation.make(rawText: "Check PROJ-123.", route: .direct, bundleIdentifier: nil, appName: nil, frame: nil, anchorID: "a2"))
+        model.sourceText = "Mutated draft without key"
+
+        let done = await waitUntil { model.selectedTab.status == .completed && model.selectedTab.diff != nil }
+        expect(done, "stream should complete despite sourceText mutation")
+        expect(model.selectedTab.missingSpans.isEmpty, "missing spans checked against frozen original source")
+    }
+
+    private static func adoptionAndDatabaseGating() async {
+        // 1. Successful replace writes 1 record with framed text and fast-loop-v7.
+        let stream1 = FakePolishStream()
+        stream1.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Done.\n\n"]))
+        let replacer1 = FakeTextReplacer()
+        replacer1.mode = .outcome(.replaced(method: .accessibility))
+        let records1 = InMemoryPolishRecordRepository()
+        var adoptedRecords: [PolishRecord] = []
+
+        let model1 = makeModel(
+            stream: stream1,
+            replacer: replacer1,
+            records: records1,
+            adoptedOut: { record, _ in adoptedRecords.append(record) }
+        )
+        model1.apply(CapturePresentation.make(rawText: "  todo\n", route: .direct, bundleIdentifier: "com.google.Chrome", appName: "Chrome", frame: nil, anchorID: "a3"))
+        _ = await waitUntil { model1.selectedTab.status == .completed }
+
+        model1.adopt(PolishStyleID.technical, copyOnly: false)
+        let persisted = await waitUntil { records1.records.count == 1 && adoptedRecords.count == 1 }
+        expect(persisted, "successful replace must persist 1 record")
+        expect(replacer1.calls.first?.text == "  Done.\n", "written text preserves frame and single trailing newline")
+        expect(records1.records.first?.promptVersion == FastLoopPrompts.version, "record uses active prompt version")
+        expect(records1.records.first?.promptVersion == "fast-loop-v7", "prompt version is fast-loop-v7")
+
+        // 2. `.unconfirmed` drift writes 0 records and does not copy.
+        let stream2 = FakePolishStream()
+        stream2.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Updated."]))
+        let replacer2 = FakeTextReplacer()
+        replacer2.mode = .outcome(.unconfirmed)
+        let records2 = InMemoryPolishRecordRepository()
+        var copiedTexts: [String] = []
+
+        let model2 = makeModel(
+            stream: stream2,
+            replacer: replacer2,
+            records: records2,
+            copiedOut: { copiedTexts.append($0) }
+        )
+        model2.apply(CapturePresentation.make(rawText: "hello", route: .direct, bundleIdentifier: nil, appName: nil, frame: nil, anchorID: "a4"))
+        _ = await waitUntil { model2.selectedTab.status == .completed }
+        model2.adopt(PolishStyleID.technical, copyOnly: false)
+        let unconfirmedHandled = await waitUntil { model2.message != nil }
+        expect(unconfirmedHandled, "unconfirmed replacement shows message")
+        expect(records2.records.isEmpty, "unconfirmed replacement writes 0 records")
+        expect(copiedTexts.isEmpty, "unconfirmed replacement does not copy")
+
+        // 3. Esc cancellation writes 0 records.
+        let stream3 = FakePolishStream()
+        stream3.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "Hi"))
+        let records3 = InMemoryPolishRecordRepository()
+        let model3 = makeModel(stream: stream3, records: records3)
+        model3.apply(CapturePresentation.make(rawText: "hi", route: .direct, bundleIdentifier: nil, appName: nil, frame: nil, anchorID: "a5"))
+        _ = await waitUntil { model3.selectedTab.status == .streaming }
+        model3.cancelAndDismiss()
+        try? await Task.sleep(for: .milliseconds(50))
+        expect(records3.records.isEmpty, "cancelled session writes 0 records")
+    }
+
+    private static func boundaryModesPartialNoProviderAndDraft() async {
+        // 1. Oversized partial preview (> 20,000 chars) blocks streaming.
+        let stream1 = FakePolishStream()
+        let model1 = makeModel(stream: stream1)
+        let huge = String(repeating: "a", count: 20_500)
+        model1.apply(CapturePresentation.make(rawText: huge, route: .direct, bundleIdentifier: nil, appName: nil, frame: nil, anchorID: nil))
+        expect(model1.phase == .partialPreview && model1.isPartialPreview, "oversized text enters partialPreview")
+        expect(stream1.requestCount == 0, "partialPreview sends 0 requests")
+
+        // 2. No usable provider enters `.noProvider` and keeps source text.
+        let stream2 = FakePolishStream()
+        let emptyProviders = StubProviderSnapshot(states: [], preferred: nil)
+        let model2 = makeModel(stream: stream2, providers: emptyProviders)
+        model2.apply(CapturePresentation.make(rawText: "keep me", route: .direct, bundleIdentifier: nil, appName: nil, frame: nil, anchorID: nil))
+        expect(model2.phase == .noProvider && model2.sourceText == "keep me", "noProvider keeps source text")
+
+        // 3. Draft mode ignores blank trigger and copies on adoption.
+        let stream3 = FakePolishStream()
+        stream3.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Draft polished."]))
+        let records3 = InMemoryPolishRecordRepository()
+        var copied: [String] = []
+        let model3 = makeModel(stream: stream3, records: records3, copiedOut: { copied.append($0) })
+        model3.apply(.emptyDraft)
+        expect(model3.phase == .idle && model3.origin == .draft, "empty draft starts idle")
+        model3.handleDraftCommandReturn()
+        expect(stream3.requestCount == 0, "blank draft does not send request")
+
+        model3.sourceText = "draft body"
+        model3.handleDraftCommandReturn()
+        let draftDone = await waitUntil { model3.selectedTab.status == .completed }
+        expect(draftDone, "non-empty draft completes polish")
+        model3.performPrimaryAction()
+        let draftAdopted = await waitUntil { copied == ["Draft polished."] && records3.records.count == 1 }
+        expect(draftAdopted, "draft adoption copies text and records 1 adoption")
+    }
+}

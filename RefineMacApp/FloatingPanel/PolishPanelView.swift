@@ -21,6 +21,7 @@ struct PolishPanelView: View {
             }
         }
         .background(.clear)
+        .accessibilityIdentifier("refine.panel.root")
         .overlay(
             RoundedRectangle(cornerRadius: RefineTheme.Radius.hud, style: .continuous)
                 .strokeBorder(
@@ -107,6 +108,7 @@ struct PolishPanelView: View {
                     RefineAdoptChip(title: model.primaryActionTitle, keycap: "↩") {
                         model.performPrimaryAction()
                     }
+                    .accessibilityIdentifier("refine.panel.adopt")
                     .help("↩ \(model.primaryActionTitle) · ⇧↩ \(model.secondaryActionTitle) · Tab 切风格")
                 }
 
@@ -209,6 +211,7 @@ struct PolishPanelView: View {
                         )
                     }
                     candidateBodyText(for: model.selectedTab)
+                        .accessibilityIdentifier("refine.panel.body")
                     if model.hasRedactions && model.selectedTab.isAdoptable {
                         HStack(spacing: 6) {
                             Button("以脱敏形式复制") {
@@ -223,6 +226,7 @@ struct PolishPanelView: View {
                         Text(message)
                             .font(RefineTheme.Font.hint)
                             .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("refine.panel.message")
                     }
                     if !model.selectedTab.missingSpans.isEmpty {
                         Text("未原样保留：" + model.selectedTab.missingSpans.map(\.text).joined(separator: "、"))
@@ -268,6 +272,7 @@ struct PolishPanelView: View {
                         Text(message)
                             .font(RefineTheme.Font.hint)
                             .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("refine.panel.message")
                     }
 
                     if model.phase == .noProvider {
