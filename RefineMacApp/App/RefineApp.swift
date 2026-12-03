@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         if !bootstrap.setupComplete {
             DispatchQueue.main.async { [weak self] in
-                self?.bootstrap.openSettings()
+                self?.bootstrap.openSettings(tab: .models)
             }
         }
     }
