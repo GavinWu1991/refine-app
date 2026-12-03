@@ -12,6 +12,7 @@ final class AppBootstrap {
     private(set) var panel: PanelController?
     private(set) var customRedactionLibrary: CustomRedactionLibraryModel?
     private(set) var styleLibrary: StyleLibraryModel?
+    private(set) var voiceProfile: VoiceProfileModel?
     let candidatePreferences = CandidatePreferenceStore()
     let privacyPreferences = PrivacyPreferenceStore()
     private(set) var launchError: String?
@@ -30,6 +31,7 @@ final class AppBootstrap {
             let knowledge = GRDBKnowledgePointRepository(pool: database.pool)
             let customRulesRepo = GRDBCustomRedactionRuleRepository(pool: database.pool)
             let customStylesRepo = GRDBPolishStyleRepository(pool: database.pool)
+            let voiceProfileRepo = GRDBUserVoiceProfileRepository(pool: database.pool)
             let redactionLibrary = CustomRedactionLibraryModel(
                 repository: customRulesRepo,
                 privacyPreferences: privacyPreferences
@@ -73,6 +75,44 @@ final class AppBootstrap {
                 }
                 return try? credentials.credentials(for: slow.providerID, modelOverride: slow.modelOverride)
             }
+            let resolveVoiceTarget: @Sendable () -> ResolvedRouteTarget? = {
+                let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences)
+                let states = snapshot.providerStates()
+                let policy = preferences.routingPolicy()
+                let fast = ProviderSelection.resolveFast(policy: policy, states: states)
+                return ProviderSelection.resolveVoiceSynthesis(policy: policy, fastTarget: fast, states: states)
+            }
+            let loadVoiceSynthesisCredentials: @Sendable () -> VoiceSynthesisCredentials? = {
+                guard let target = resolveVoiceTarget(),
+                      let resolvedCredentials = try? credentials.credentials(
+                        for: target.providerID,
+                        modelOverride: target.modelOverride
+                      )
+                else {
+                    return nil
+                }
+                let isLocal = ProviderCatalog.preset(for: target.providerID)?.category == .local
+                return VoiceSynthesisCredentials(credentials: resolvedCredentials, isLocalLightweight: isLocal)
+            }
+            let voiceSynthesizer = SynthesizeUserVoiceProfile(
+                repository: voiceProfileRepo,
+                client: VoiceProfileSynthesizerClient(capabilityCache: capabilityCache),
+                loadCredentials: loadVoiceSynthesisCredentials
+            )
+            let voiceProfile = VoiceProfileModel(
+                repository: voiceProfileRepo,
+                synthesizer: voiceSynthesizer,
+                privacyPreferences: privacyPreferences,
+                compiledCustomRules: { [weak redactionLibrary] in
+                    redactionLibrary?.compiledRules ?? .empty
+                },
+                isLocalModelActiveProvider: {
+                    guard let target = resolveVoiceTarget() else { return false }
+                    return ProviderCatalog.preset(for: target.providerID)?.category == .local
+                }
+            )
+            self.voiceProfile = voiceProfile
+            voiceProfile.reload()
             let extractor = ExtractKnowledge(
                 records: records,
                 client: SlowLoopClient(capabilityCache: capabilityCache),
@@ -122,6 +162,9 @@ final class AppBootstrap {
                     styleCatalogProvider: { [weak styles] in
                         styles?.catalog ?? .defaultCatalog
                     },
+                    voiceProfileSummaryProvider: { [weak voiceProfile] in
+                        voiceProfile?.effectiveSummaryForFastLoop
+                    },
                     routingPolicyProvider: {
                         preferences.routingPolicy()
                     },
@@ -134,6 +177,7 @@ final class AppBootstrap {
                     },
                     onAdopted: { [weak self] record, _ in
                         self?.history?.reload()
+                        self?.voiceProfile?.onPolishAdopted()
                         if record.extractionState == ExtractionState.running {
                             learning.start(record: record)
                         }

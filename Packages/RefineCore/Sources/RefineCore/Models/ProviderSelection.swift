@@ -107,4 +107,27 @@ public enum ProviderSelection {
             )
         }
     }
+
+    /// Resolves the non-streaming model route for low-frequency User Voice Profile synthesis.
+    /// Prefers an explicit custom slow-loop model when hybrid routing is enabled; otherwise falls
+    /// back to `fastTarget` even if per-adoption Slow Loop extraction is disabled.
+    public static func resolveVoiceSynthesis(
+        policy: ModelRoutingPolicy,
+        fastTarget: ResolvedRouteTarget?,
+        states: [ProviderState]
+    ) -> ResolvedRouteTarget? {
+        if policy.isHybridEnabled, case .custom(let providerID, let model) = policy.slowLoopRoute {
+            guard let state = states.first(where: { $0.provider == providerID }),
+                  state.isUsable
+            else {
+                return nil
+            }
+            let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ResolvedRouteTarget(
+                providerID: providerID,
+                modelOverride: (trimmed?.isEmpty ?? true) ? nil : trimmed
+            )
+        }
+        return fastTarget
+    }
 }

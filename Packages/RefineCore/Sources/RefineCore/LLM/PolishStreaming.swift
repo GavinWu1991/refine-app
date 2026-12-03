@@ -4,24 +4,39 @@ public struct PolishRequest: Sendable {
     public var sourceText: String
     public var style: PolishStyle
     public var targetLocale: String?
+    public var voiceProfileSummary: String?
     public var credentials: LLMCredentials
 
     public var tone: TonePreset {
         PolishStyleID.builtinTone(for: style.id) ?? .technical
     }
 
-    public init(sourceText: String, style: PolishStyle, targetLocale: String?, credentials: LLMCredentials) {
+    public init(
+        sourceText: String,
+        style: PolishStyle,
+        targetLocale: String?,
+        voiceProfileSummary: String? = nil,
+        credentials: LLMCredentials
+    ) {
         self.sourceText = sourceText
         self.style = style
         self.targetLocale = targetLocale
+        self.voiceProfileSummary = voiceProfileSummary
         self.credentials = credentials
     }
 
-    public init(sourceText: String, tone: TonePreset, targetLocale: String?, credentials: LLMCredentials) {
+    public init(
+        sourceText: String,
+        tone: TonePreset,
+        targetLocale: String?,
+        voiceProfileSummary: String? = nil,
+        credentials: LLMCredentials
+    ) {
         self.init(
             sourceText: sourceText,
             style: PolishStyle.builtIn(for: tone),
             targetLocale: targetLocale,
+            voiceProfileSummary: voiceProfileSummary,
             credentials: credentials
         )
     }
@@ -61,7 +76,8 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
         let composed = StylePromptComposer.compose(
             style: request.style,
             source: request.sourceText,
-            targetLocaleOverride: request.targetLocale
+            targetLocaleOverride: request.targetLocale,
+            voiceProfileSummary: request.voiceProfileSummary
         )
         var body: [String: Any] = [
             "model": request.credentials.model,
@@ -104,7 +120,8 @@ public struct AnthropicClient: PolishStreaming, Sendable {
         let composed = StylePromptComposer.compose(
             style: request.style,
             source: request.sourceText,
-            targetLocaleOverride: request.targetLocale
+            targetLocaleOverride: request.targetLocale,
+            voiceProfileSummary: request.voiceProfileSummary
         )
         let body: [String: Any] = [
             "model": request.credentials.model,

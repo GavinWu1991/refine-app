@@ -16,6 +16,7 @@ struct KeySetupView: View {
                 privacyPreferences: bootstrap.privacyPreferences,
                 customRedactionLibrary: bootstrap.customRedactionLibrary,
                 styleLibrary: bootstrap.styleLibrary,
+                voiceProfile: bootstrap.voiceProfile,
                 navigation: navigation
             )
         } else if let error = bootstrap.launchError {
@@ -41,6 +42,7 @@ private struct KeySetupContent: View {
     var privacyPreferences: PrivacyPreferenceStore
     var customRedactionLibrary: CustomRedactionLibraryModel?
     var styleLibrary: StyleLibraryModel?
+    var voiceProfile: VoiceProfileModel?
     @Bindable var navigation: SettingsNavigationState
 
     var body: some View {
@@ -81,6 +83,13 @@ private struct KeySetupContent: View {
                         if let styleLibrary {
                             CustomStylesSettingsView(
                                 model: styleLibrary,
+                                onOpenModelSettings: { navigation.selectedTab = .general }
+                            )
+                        }
+                    case .voiceProfile:
+                        if let voiceProfile {
+                            VoiceProfileSettingsView(
+                                model: voiceProfile,
                                 onOpenModelSettings: { navigation.selectedTab = .general }
                             )
                         }

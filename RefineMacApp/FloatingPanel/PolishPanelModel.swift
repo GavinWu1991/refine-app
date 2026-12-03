@@ -40,6 +40,7 @@ final class PolishPanelModel {
     private let privacyPreferenceStore: PrivacyPreferenceStore
     private let compiledCustomRules: @MainActor () -> CompiledCustomRules
     private let styleCatalogProvider: @MainActor () -> ResolvedStyleCatalog
+    private let voiceProfileSummaryProvider: @MainActor () -> String?
     private let redactionEngine = RedactionEngine()
 
     /// Active in-memory redaction state for the current session; destroyed immediately on cancel/dismiss/adopt.
@@ -176,6 +177,7 @@ final class PolishPanelModel {
         preferenceStore: CandidatePreferenceStore = CandidatePreferenceStore(),
         privacyPreferenceStore: PrivacyPreferenceStore = PrivacyPreferenceStore(),
         styleCatalogProvider: @escaping @MainActor () -> ResolvedStyleCatalog = { .defaultCatalog },
+        voiceProfileSummaryProvider: @escaping @MainActor () -> String? = { nil },
         routingPolicyProvider: @escaping @Sendable () -> ModelRoutingPolicy = { ModelRoutingPolicy() },
         slowCredentialsProvider: @escaping @Sendable () -> LLMCredentials? = { nil },
         compiledCustomRules: @escaping @MainActor () -> CompiledCustomRules = { .empty },
@@ -189,6 +191,7 @@ final class PolishPanelModel {
         self.preferenceStore = preferenceStore
         self.privacyPreferenceStore = privacyPreferenceStore
         self.styleCatalogProvider = styleCatalogProvider
+        self.voiceProfileSummaryProvider = voiceProfileSummaryProvider
         self.routingPolicyProvider = routingPolicyProvider
         self.slowCredentialsProvider = slowCredentialsProvider
         self.compiledCustomRules = compiledCustomRules
@@ -343,10 +346,12 @@ final class PolishPanelModel {
         maskedStreamingText[styleID] = ""
         missingPlaceholdersByStyleID.removeValue(forKey: styleID)
         let outboundSource = sessionRedaction?.redactedText ?? source
+        let voiceProfileSummary = voiceProfileSummaryProvider()
         let stream = runner.runStyle(
             sessionID: id,
             client: Self.client(for: ready.wireProtocol),
             sourceText: outboundSource,
+            voiceProfileSummary: voiceProfileSummary,
             credentials: ready,
             style: tab.style,
             attempt: attempt
