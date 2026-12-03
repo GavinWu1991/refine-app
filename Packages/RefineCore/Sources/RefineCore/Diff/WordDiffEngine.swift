@@ -32,8 +32,13 @@ public struct WordDiff: Sendable, Equatable {
 
 public enum WordDiffEngine {
     public static func diff(original: String, polished: String) -> WordDiff {
-        let originalTokens = tokenize(original)
-        let polishedTokens = tokenize(polished)
+        if original == polished {
+            return WordDiff(changes: tokenize(original).map { .equal($0) })
+        }
+        let normalizedOriginal = TextBoundaryNormalizer.normalizeForDiff(original)
+        let normalizedPolished = TextBoundaryNormalizer.normalizeForDiff(polished)
+        let originalTokens = tokenize(normalizedOriginal)
+        let polishedTokens = tokenize(normalizedPolished)
         let difference = polishedTokens.difference(from: originalTokens).inferringMoves()
         return WordDiff(changes: linearChanges(original: originalTokens, polished: polishedTokens, difference: difference))
     }

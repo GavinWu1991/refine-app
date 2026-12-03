@@ -23,9 +23,15 @@ public enum ProtectedSpanLexer {
                 continue
             }
             let character = text[index]
+            if character.isNewline {
+                let start = index
+                index = text[index...].firstIndex(where: { !$0.isNewline }) ?? text.endIndex
+                result.append(Token(range: start..<index, protected: nil))
+                continue
+            }
             if character.isWhitespace {
                 let start = index
-                index = text[index...].firstIndex(where: { !$0.isWhitespace }) ?? text.endIndex
+                index = text[index...].firstIndex(where: { !$0.isWhitespace || $0.isNewline }) ?? text.endIndex
                 result.append(Token(range: start..<index, protected: nil))
                 continue
             }
@@ -168,6 +174,15 @@ public enum ProtectedSpanLexer {
         return text.index(after: cursor)
     }
 
+    private static let urlTrailingPunctuation: Set<Character> = [
+        ".", ",", ";", ":", "!", "?", "'", "\"",
+        "。", "，", "；", "：", "！", "？", "、", "」", "』", "》", "）", "】",
+    ]
+
+    private static let mentionTrailingPunctuation: Set<Character> = [
+        ".", ",", ":", ")", "]", "}",
+    ]
+
     private static func url(in text: String, from index: String.Index) -> String.Index? {
         let rest = text[index...]
         let prefix: String
@@ -183,7 +198,34 @@ public enum ProtectedSpanLexer {
         while cursor < text.endIndex, !text[cursor].isWhitespace {
             cursor = text.index(after: cursor)
         }
+        while cursor > start {
+            let prevIndex = text.index(before: cursor)
+            let last = text[prevIndex]
+            if urlTrailingPunctuation.contains(last) {
+                cursor = prevIndex
+                continue
+            }
+            if let open = matchingOpeningBracket(for: last) {
+                let candidate = text[start..<cursor]
+                let openCount = candidate.count { $0 == open }
+                let closeCount = candidate.count { $0 == last }
+                if closeCount > openCount {
+                    cursor = prevIndex
+                    continue
+                }
+            }
+            break
+        }
         return cursor > start ? cursor : nil
+    }
+
+    private static func matchingOpeningBracket(for closing: Character) -> Character? {
+        switch closing {
+        case ")": "("
+        case "]": "["
+        case "}": "{"
+        default: nil
+        }
     }
 
     private static func email(in text: String, from index: String.Index) -> String.Index? {
@@ -247,8 +289,16 @@ public enum ProtectedSpanLexer {
         guard text[index] == "@" else { return nil }
         var cursor = text.index(after: index)
         let name = cursor
-        guard read(text, from: &cursor, while: isMention) > name else { return nil }
-        return cursor
+        _ = read(text, from: &cursor, while: isMention)
+        while cursor > name {
+            let prevIndex = text.index(before: cursor)
+            if mentionTrailingPunctuation.contains(text[prevIndex]) {
+                cursor = prevIndex
+            } else {
+                break
+            }
+        }
+        return cursor > name ? cursor : nil
     }
 
     private static func identifier(in text: String, from index: String.Index) -> String.Index? {

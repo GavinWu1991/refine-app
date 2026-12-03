@@ -130,6 +130,11 @@ public struct StyleTabSession: Sendable, Equatable, Identifiable {
         diff = nil
         missingSpans = []
     }
+
+    mutating func replaceCompletedText(_ repaired: String) {
+        guard status == .completed else { return }
+        text = repaired
+    }
 }
 
 public struct StyleTabSwitchDecision: Sendable, Equatable {
@@ -364,6 +369,7 @@ public struct StyleSessionCoordinatorState: Sendable, Equatable {
         styleID: String,
         attempt: Int,
         polished: String,
+        repairedPolished: String? = nil,
         diff: WordDiff,
         missing: [ProtectedSpan]
     ) {
@@ -374,6 +380,9 @@ public struct StyleSessionCoordinatorState: Sendable, Equatable {
               tab.text == polished
         else {
             return
+        }
+        if let repairedPolished, repairedPolished != tab.text {
+            tab.replaceCompletedText(repairedPolished)
         }
         tab.diff = diff
         tab.missingSpans = missing

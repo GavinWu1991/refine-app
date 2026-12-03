@@ -664,7 +664,11 @@ final class PolishPanelModel {
         let appName = appName
         let currentAnchor = self.anchor
         let adoptedStyle = tab.style
-        let framedText = ReplacementPlan.framed(original: original, polished: finalUserText)
+        let framedText = ReplacementPlan.framed(
+            original: original,
+            polished: finalUserText,
+            bundleIdentifier: bundle
+        )
         let token = UUID()
         activeAdoptToken = token
         message = nil
@@ -970,24 +974,25 @@ final class PolishPanelModel {
         let attempt = tab.attempt
         let engine = redactionEngine
         Task.detached(priority: .utility) { [weak self] in
+            let repairedPolished = PostPolishBoundaryRepair.repair(original: rawSource, polished: polished)
             let diffSource: String
             let diffPolished: String
             let missingPlaceholders: [String]
             if let redaction, redaction.hasRedactions {
                 diffSource = engine.maskedDisplayText(from: redaction.redactedText, using: redaction.map)
-                diffPolished = engine.maskedDisplayText(from: polished, using: redaction.map)
-                if case .incompletePlaceholders(let missing, _) = engine.restore(polished, using: redaction.map) {
+                diffPolished = engine.maskedDisplayText(from: repairedPolished, using: redaction.map)
+                if case .incompletePlaceholders(let missing, _) = engine.restore(repairedPolished, using: redaction.map) {
                     missingPlaceholders = missing
                 } else {
                     missingPlaceholders = []
                 }
             } else {
                 diffSource = rawSource
-                diffPolished = polished
+                diffPolished = repairedPolished
                 missingPlaceholders = []
             }
             let diff = WordDiffEngine.diff(original: diffSource, polished: diffPolished)
-            let missing = ProtectedSpanLexer.missing(source: rawSource, polished: polished)
+            let missing = ProtectedSpanLexer.missing(source: rawSource, polished: repairedPolished)
                 .filter { $0.kind != .redactionPlaceholder }
             await MainActor.run {
                 self?.applyAnalysis(
@@ -995,6 +1000,7 @@ final class PolishPanelModel {
                     styleID: styleID,
                     attempt: attempt,
                     polished: polished,
+                    repairedPolished: repairedPolished,
                     diff: diff,
                     missing: missing,
                     missingPlaceholders: missingPlaceholders
@@ -1008,6 +1014,7 @@ final class PolishPanelModel {
         styleID: String,
         attempt: Int,
         polished: String,
+        repairedPolished: String,
         diff: WordDiff,
         missing: [ProtectedSpan],
         missingPlaceholders: [String]
@@ -1018,6 +1025,7 @@ final class PolishPanelModel {
             styleID: styleID,
             attempt: attempt,
             polished: polished,
+            repairedPolished: repairedPolished,
             diff: diff,
             missing: missing
         )

@@ -385,7 +385,7 @@ private func checkSynthesizerClientCompat() async {
 }
 
 private func checkFastLoopSoftConstraintInjection() async {
-    expect(FastLoopPrompts.version == "fast-loop-v6", "fast-loop-v6 version")
+    expect(FastLoopPrompts.version == "fast-loop-v7", "fast-loop-v7 version")
 
     let style = PolishStyle.builtIn(for: .formal)
     let baseline = StylePromptComposer.compose(style: style, source: "please check proj-1", voiceProfileSummary: nil)
