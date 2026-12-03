@@ -13,6 +13,7 @@ public struct StyleSessionEvent: Sendable, Equatable {
     public enum Kind: Sendable, Equatable {
         case started
         case delta(String)
+        case usage(LLMTokenUsage)
         case finished(truncated: Bool)
         case failed(PolishFailure)
     }
@@ -77,6 +78,8 @@ public struct StyleTabSession: Sendable, Equatable, Identifiable {
         case .delta(let piece):
             status = .streaming
             text += piece
+        case .usage:
+            break
         case .finished(let wasTruncated):
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 status = .empty

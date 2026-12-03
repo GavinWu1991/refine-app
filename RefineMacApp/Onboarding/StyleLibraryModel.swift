@@ -365,6 +365,8 @@ final class StyleLibraryModel {
                     case .delta(let piece):
                         accumulated += piece
                         self.previewOutput = accumulated
+                    case .usage:
+                        break
                     case .finished(let truncated):
                         wasTruncated = truncated
                     }

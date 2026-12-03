@@ -1,15 +1,43 @@
 import Foundation
 
 enum CancellableLineStream {
-    static func make(request: URLRequest, session: URLSession = .shared) -> AsyncThrowingStream<String, Error> {
+    static func make(
+        request: URLRequest,
+        fallbackRequest: URLRequest? = nil,
+        session: URLSession = .shared
+    ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let (bytes, response) = try await session.bytes(for: request)
+                    var activeRequest = request
+                    var (bytes, response) = try await session.bytes(for: activeRequest)
                     try Task.checkCancellation()
-                    guard let http = response as? HTTPURLResponse else {
+                    guard var http = response as? HTTPURLResponse else {
                         continuation.finish(throwing: PolishFailure.provider(message: "响应无法识别。"))
                         return
+                    }
+                    if http.statusCode == 400, let fallback = fallbackRequest {
+                        var body = ""
+                        for try await line in bytes.lines {
+                            try Task.checkCancellation()
+                            if !body.isEmpty { body.append("\n") }
+                            body.append(line)
+                            if body.count > 4_000 { break }
+                        }
+                        let lower = body.lowercased()
+                        if lower.contains("stream_options") || lower.contains("include_usage") {
+                            activeRequest = fallback
+                            (bytes, response) = try await session.bytes(for: activeRequest)
+                            try Task.checkCancellation()
+                            guard let retryHTTP = response as? HTTPURLResponse else {
+                                continuation.finish(throwing: PolishFailure.provider(message: "响应无法识别。"))
+                                return
+                            }
+                            http = retryHTTP
+                        } else {
+                            continuation.finish(throwing: PolishFailure.classify(httpStatus: http.statusCode, body: body))
+                            return
+                        }
                     }
                     guard (200..<300).contains(http.statusCode) else {
                         var body = ""

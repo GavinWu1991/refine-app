@@ -14,6 +14,40 @@ enum PanelPhase: Equatable {
     case partialPreview
 }
 
+struct TabUsageReadout: Equatable {
+    var durationMs: Int
+    var ttftMs: Int?
+    var totalTokens: Int
+    var isEstimated: Bool
+
+    var formattedText: String {
+        let durationText = durationMs < 1000
+            ? "\(durationMs)ms"
+            : String(format: "%.2fs", Double(durationMs) / 1000.0)
+        var parts: [String] = [durationText]
+        if let ttftMs {
+            parts.append("首字 \(ttftMs)ms")
+        }
+        let tokenPrefix = isEstimated ? "~" : ""
+        parts.append("\(tokenPrefix)\(totalTokens) tok")
+        return parts.joined(separator: " · ")
+    }
+}
+
+private struct ActiveTabTelemetry {
+    let eventID: String
+    let requestID: String
+    let idempotencyKey: String
+    let styleID: String
+    let attempt: Int
+    let credentials: LLMCredentials
+    let promptText: String
+    let startedAt: Date
+    var firstDeltaAt: Date?
+    var receivedText: String = ""
+    var reportedUsage: LLMTokenUsage?
+}
+
 @MainActor
 @Observable
 final class PolishPanelModel {
@@ -48,6 +82,14 @@ final class PolishPanelModel {
     private var streamingDisplayBuffers: [String: RedactionStreamDisplayBuffer] = [:]
     private(set) var maskedStreamingText: [String: String] = [:]
     private(set) var missingPlaceholdersByStyleID: [String: [String]] = [:]
+
+    private var activeTelemetryByStyleID: [String: ActiveTabTelemetry] = [:]
+    private(set) var tabUsageReadouts: [String: TabUsageReadout] = [:]
+    private var usageEventIDsByStyleID: [String: String] = [:]
+
+    var selectedTabUsageReadoutText: String? {
+        tabUsageReadouts[selectedStyleID]?.formattedText
+    }
 
     var orderedStyles: [PolishStyle] {
         coordinator.catalog.orderedStyles
@@ -145,6 +187,7 @@ final class PolishPanelModel {
     var onCompactContentChanged: @MainActor (String, Bool) -> Void = { _, _ in }
 
     private let records: any PolishRecordRepository
+    private let usageEvents: (any UsageEventRepository)?
     private let credentials: any ModelCredentialProviding
     private let providers: any ProviderSnapshotProviding
     private let routingPolicyProvider: @Sendable () -> ModelRoutingPolicy
@@ -171,6 +214,7 @@ final class PolishPanelModel {
 
     init(
         records: any PolishRecordRepository,
+        usageEvents: (any UsageEventRepository)? = nil,
         credentials: any ModelCredentialProviding,
         providers: any ProviderSnapshotProviding,
         replacer: any TextReplacing,
@@ -185,6 +229,7 @@ final class PolishPanelModel {
         onAdopted: @escaping @MainActor (PolishRecord, LLMCredentials) -> Void
     ) {
         self.records = records
+        self.usageEvents = usageEvents
         self.credentials = credentials
         self.providers = providers
         self.replacer = replacer
@@ -309,6 +354,8 @@ final class PolishPanelModel {
         streamingDisplayBuffers = [:]
         maskedStreamingText = [:]
         missingPlaceholdersByStyleID = [:]
+        tabUsageReadouts = [:]
+        usageEventIDsByStyleID = [:]
         provider = fastTarget.providerID
         activeCredentials = ready
         phase = .running
@@ -345,8 +392,26 @@ final class PolishPanelModel {
         }
         maskedStreamingText[styleID] = ""
         missingPlaceholdersByStyleID.removeValue(forKey: styleID)
+        tabUsageReadouts.removeValue(forKey: styleID)
+        usageEventIDsByStyleID.removeValue(forKey: styleID)
         let outboundSource = sessionRedaction?.redactedText ?? source
         let voiceProfileSummary = voiceProfileSummaryProvider()
+        let composedPrompt = StylePromptComposer.compose(
+            style: tab.style,
+            source: outboundSource,
+            targetLocaleOverride: nil,
+            voiceProfileSummary: voiceProfileSummary
+        )
+        activeTelemetryByStyleID[styleID] = ActiveTabTelemetry(
+            eventID: UUID().uuidString.lowercased(),
+            requestID: UUID().uuidString.lowercased(),
+            idempotencyKey: UUID().uuidString.lowercased(),
+            styleID: styleID,
+            attempt: attempt,
+            credentials: ready,
+            promptText: composedPrompt.systemPrompt + "\n" + composedPrompt.userMessage,
+            startedAt: Date()
+        )
         let stream = runner.runStyle(
             sessionID: id,
             client: Self.client(for: ready.wireProtocol),
@@ -449,9 +514,12 @@ final class PolishPanelModel {
         guard !cancelledIDs.isEmpty || phase == .running || sessionID != nil else { return }
 
         for id in styleStreamTasks.keys {
+            finalizeCancelledTelemetry(for: id)
             styleStreamTasks[id]?.task.cancel()
         }
         styleStreamTasks.removeAll()
+        tabUsageReadouts.removeAll()
+        usageEventIDsByStyleID.removeAll()
         flushTask?.cancel()
         flushTask = nil
         pendingEvents = []
@@ -661,6 +729,14 @@ final class PolishPanelModel {
                     startExtraction: !isSlowDisabled
                 )
                 guard !Task.isCancelled, self.activeAdoptToken == token else { return }
+                if let usageEventID = self.usageEventIDsByStyleID[adoptedStyle.id],
+                   let usageEvents = self.usageEvents {
+                    try? await usageEvents.attachPolishRecord(
+                        eventID: usageEventID,
+                        polishRecordID: adopted.id,
+                        at: Timestamp.string()
+                    )
+                }
                 self.preferenceStore.remember(styleID: adoptedStyle.id, in: bundle)
                 self.clearRedactionSession()
                 CaptureAnchorStore.shared.clear()
@@ -688,6 +764,9 @@ final class PolishPanelModel {
     }
 
     private func cancelSession() {
+        for styleID in styleStreamTasks.keys {
+            finalizeCancelledTelemetry(for: styleID)
+        }
         styleStreamTasks.values.forEach { $0.task.cancel() }
         styleStreamTasks.removeAll()
         flushTask?.cancel()
@@ -700,6 +779,7 @@ final class PolishPanelModel {
     }
 
     private func cancelTaskAndClearBuffers(for styleID: String) {
+        finalizeCancelledTelemetry(for: styleID)
         styleStreamTasks.removeValue(forKey: styleID)?.task.cancel()
         streamingDisplayBuffers.removeValue(forKey: styleID)
         maskedStreamingText.removeValue(forKey: styleID)
@@ -747,6 +827,7 @@ final class PolishPanelModel {
     /// Queues an event and flushes at most every 33 ms, so token bursts do not re-render per token.
     private func receive(_ event: StyleSessionEvent) {
         guard event.sessionID == sessionID else { return }
+        recordTelemetrySignal(for: event)
         pendingEvents.append(event)
         guard flushTask == nil else { return }
         flushTask = Task { [weak self] in
@@ -756,6 +837,78 @@ final class PolishPanelModel {
                 return
             }
             self?.flush()
+        }
+    }
+
+    private func recordTelemetrySignal(for event: StyleSessionEvent) {
+        guard var active = activeTelemetryByStyleID[event.styleID],
+              active.attempt == event.attempt
+        else { return }
+
+        switch event.kind {
+        case .started:
+            break
+        case .delta(let piece):
+            if active.firstDeltaAt == nil, !piece.isEmpty {
+                active.firstDeltaAt = Date()
+            }
+            active.receivedText += piece
+            activeTelemetryByStyleID[event.styleID] = active
+        case .usage(let usage):
+            active.reportedUsage = usage
+            activeTelemetryByStyleID[event.styleID] = active
+        case .finished(let truncated):
+            activeTelemetryByStyleID.removeValue(forKey: event.styleID)
+            let outcome: UsageOutcome = truncated ? .truncated : .succeeded
+            persistTelemetry(active, outcome: outcome, recordReadout: true)
+        case .failed:
+            activeTelemetryByStyleID.removeValue(forKey: event.styleID)
+            persistTelemetry(active, outcome: .failed, recordReadout: false)
+        }
+    }
+
+    private func finalizeCancelledTelemetry(for styleID: String) {
+        guard let active = activeTelemetryByStyleID.removeValue(forKey: styleID) else { return }
+        persistTelemetry(active, outcome: .cancelled, recordReadout: false)
+    }
+
+    private func persistTelemetry(_ active: ActiveTabTelemetry, outcome: UsageOutcome, recordReadout: Bool) {
+        let now = Date()
+        let durationMs = max(0, Int(now.timeIntervalSince(active.startedAt) * 1000))
+        let ttftMs = active.firstDeltaAt.map { max(0, Int($0.timeIntervalSince(active.startedAt) * 1000)) }
+        let usage = active.reportedUsage ?? TokenEstimator.estimateUsage(
+            promptText: active.promptText,
+            completionText: active.receivedText
+        )
+        let event = LLMUsageEvent(
+            id: active.eventID,
+            requestID: active.requestID,
+            serverRequestID: nil,
+            polishRecordID: nil,
+            loopType: .fast,
+            provider: active.credentials.provider.rawValue,
+            model: active.credentials.model,
+            styleID: active.styleID,
+            outcome: outcome,
+            ttftMs: ttftMs,
+            durationMs: durationMs,
+            usage: usage,
+            billingMode: BillingMode.resolve(for: active.credentials.provider),
+            idempotencyKey: active.idempotencyKey,
+            createdAt: Timestamp.string(for: now)
+        )
+        if recordReadout {
+            usageEventIDsByStyleID[active.styleID] = active.eventID
+            tabUsageReadouts[active.styleID] = TabUsageReadout(
+                durationMs: durationMs,
+                ttftMs: ttftMs,
+                totalTokens: usage.totalTokens,
+                isEstimated: usage.source == .estimated
+            )
+        }
+        guard let usageEvents else { return }
+        Task.detached(priority: .utility) {
+            try? await usageEvents.insert(event)
         }
     }
 
@@ -779,7 +932,7 @@ final class PolishPanelModel {
                     streamingDisplayBuffers[event.styleID] = buffer
                     maskedStreamingText[event.styleID, default: ""].append(tail)
                 }
-            case .started, .failed:
+            case .started, .usage, .failed:
                 break
             }
             if !wasCompleted, coordinator.tabsByStyleID[event.styleID]?.status == .completed {

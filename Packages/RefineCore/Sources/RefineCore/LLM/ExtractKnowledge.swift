@@ -4,14 +4,17 @@ public struct ExtractKnowledge: Sendable {
     private let records: any PolishRecordRepository
     private let client: SlowLoopClient
     private let loadCredentials: @Sendable () -> LLMCredentials?
+    private let usageEvents: (any UsageEventRepository)?
 
     public init(
         records: any PolishRecordRepository,
         client: SlowLoopClient = SlowLoopClient(),
+        usageEvents: (any UsageEventRepository)? = nil,
         loadCredentials: @escaping @Sendable () -> LLMCredentials?
     ) {
         self.records = records
         self.client = client
+        self.usageEvents = usageEvents
         self.loadCredentials = loadCredentials
     }
 
@@ -32,14 +35,15 @@ public struct ExtractKnowledge: Sendable {
             )
             return
         }
+        let startedAt = Date()
         do {
-            let accepted = try await client.extract(
+            let result = try await client.extractWithUsage(
                 source: record.sourceText,
                 polished: polished,
                 credentials: credentials
             )
             let completedAt = Timestamp.string()
-            let points = accepted.map { item in
+            let points = result.points.map { item in
                 KnowledgePoint(
                     id: UUID().uuidString.lowercased(),
                     polishRecordID: record.id,
@@ -62,15 +66,48 @@ public struct ExtractKnowledge: Sendable {
                 points: points,
                 at: completedAt
             )
+            let promptText = SlowLoopSchema.system + "\n" + SlowLoopSchema.userMessage(source: record.sourceText, polished: polished)
+            let usage = result.usage ?? TokenEstimator.estimateUsage(promptText: promptText, completionText: "")
+            let event = LLMUsageEvent(
+                serverRequestID: result.serverRequestID,
+                polishRecordID: record.id,
+                loopType: .slow,
+                provider: credentials.provider.rawValue,
+                model: credentials.model,
+                styleID: record.styleID,
+                outcome: .succeeded,
+                ttftMs: nil,
+                durationMs: result.durationMs,
+                usage: usage,
+                createdAt: completedAt
+            )
+            try? await usageEvents?.insert(event)
         } catch {
             if PolishFailure.isCancellation(error) {
                 return
             }
+            let failedAt = Timestamp.string()
+            let elapsedMs = max(0, Int(Date().timeIntervalSince(startedAt) * 1000))
+            let promptText = SlowLoopSchema.system + "\n" + SlowLoopSchema.userMessage(source: record.sourceText, polished: polished)
+            let estimated = TokenEstimator.estimateUsage(promptText: promptText, completionText: "")
+            let event = LLMUsageEvent(
+                polishRecordID: record.id,
+                loopType: .slow,
+                provider: credentials.provider.rawValue,
+                model: credentials.model,
+                styleID: record.styleID,
+                outcome: .failed,
+                ttftMs: nil,
+                durationMs: elapsedMs,
+                usage: estimated,
+                createdAt: failedAt
+            )
+            try? await usageEvents?.insert(event)
             let failure = ExtractionFailure.classify(error)
             _ = try? await records.failExtraction(
                 id: record.id,
                 error: failure,
-                at: Timestamp.string()
+                at: failedAt
             )
         }
     }

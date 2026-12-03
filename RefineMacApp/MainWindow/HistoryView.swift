@@ -83,17 +83,22 @@ private struct HistoryContent: View {
 
             RefineHairline()
 
-            HStack(spacing: 0) {
-                sidebar
-                    .frame(width: 296)
-                    .frame(maxHeight: .infinity)
-
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(width: 0.5)
-
-                detailPane
+            if model.section == .usage {
+                UsageDashboardView(model: model.usageDashboard)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack(spacing: 0) {
+                    sidebar
+                        .frame(width: 296)
+                        .frame(maxHeight: .infinity)
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 0.5)
+
+                    detailPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -136,6 +141,8 @@ private struct HistoryContent: View {
                 timelineSidebar
             case .archive:
                 ArchiveSidebarView(model: model)
+            case .usage:
+                EmptyView()
             case .hidden:
                 HiddenSidebarView(model: model)
             }
@@ -242,6 +249,8 @@ private struct HistoryContent: View {
             timelineDetailPane
         case .archive:
             ArchiveDetailView(model: model)
+        case .usage:
+            EmptyView()
         case .hidden:
             HiddenDetailView(model: model)
         }
@@ -262,6 +271,7 @@ private struct HistoryContent: View {
             HistoryDetail(
                 record: record,
                 points: model.points,
+                usageEvents: model.selectedRecordUsageEvents,
                 copiedTag: model.copiedTag,
                 isRetrying: model.isRetrying(recordID: record.id),
                 viewState: viewState,
@@ -397,6 +407,7 @@ private struct HistoryRowTile: View {
 private struct HistoryDetail: View {
     var record: PolishRecord
     var points: [KnowledgePoint]
+    var usageEvents: [LLMUsageEvent] = []
     var copiedTag: String?
     var isRetrying: Bool
     @Bindable var viewState: HistoryViewState
@@ -585,8 +596,48 @@ private struct HistoryDetail: View {
                     MetadataItem(title: "来源应用", value: record.sourceAppName ?? "草稿输入")
                     Spacer(minLength: 0)
                 }
+
+                fastOrSlowTelemetryView
             }
         }
+    }
+
+    @ViewBuilder
+    private var fastOrSlowTelemetryView: some View {
+        let fastEvent = usageEvents.first { $0.loopType == .fast }
+        let slowEvent = usageEvents.last { $0.loopType == .slow }
+        if fastEvent != nil || slowEvent != nil || record.extractionState == ExtractionState.running {
+            RefineHairline()
+            VStack(alignment: .leading, spacing: 6) {
+                if let fast = fastEvent {
+                    MetadataItem(title: "快速润色消耗", value: formatUsageLine(fast))
+                }
+                if let slow = slowEvent {
+                    MetadataItem(title: "后台提炼消耗", value: formatUsageLine(slow))
+                } else if record.extractionState == ExtractionState.running {
+                    MetadataItem(title: "后台提炼消耗", value: "提炼中…")
+                }
+            }
+        }
+    }
+
+    private func formatUsageLine(_ event: LLMUsageEvent) -> String {
+        let duration = event.durationMs < 1000
+            ? "\(event.durationMs)ms"
+            : String(format: "%.2fs", Double(event.durationMs) / 1000.0)
+        var parts: [String] = ["耗时 \(duration)"]
+        if let ttft = event.ttftMs {
+            parts.append("首字 \(ttft)ms")
+        }
+        let prefix = event.usageSource == .estimated ? "~" : ""
+        parts.append("\(prefix)\(event.promptTokens) 输入 / \(prefix)\(event.completionTokens) 输出 tok")
+        if let cached = event.cachedTokens, cached > 0 {
+            parts.append("缓存命中 \(cached) tok")
+        }
+        if event.outcome == .failed {
+            parts.append("失败")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

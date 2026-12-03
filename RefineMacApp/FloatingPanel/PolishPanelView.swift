@@ -296,6 +296,14 @@ struct PolishPanelView: View {
                 }
                 RefineKeyHint(key: "Esc")
 
+                if let usageText = model.selectedTabUsageReadoutText {
+                    Text(usageText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+
                 Spacer(minLength: 4)
 
                 if model.origin == .draft && !model.isPartialPreview {

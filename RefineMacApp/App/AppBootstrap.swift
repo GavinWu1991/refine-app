@@ -32,6 +32,7 @@ final class AppBootstrap {
             let customRulesRepo = GRDBCustomRedactionRuleRepository(pool: database.pool)
             let customStylesRepo = GRDBPolishStyleRepository(pool: database.pool)
             let voiceProfileRepo = GRDBUserVoiceProfileRepository(pool: database.pool)
+            let usageEventsRepo = GRDBUsageEventRepository(pool: database.pool)
             let redactionLibrary = CustomRedactionLibraryModel(
                 repository: customRulesRepo,
                 privacyPreferences: privacyPreferences
@@ -116,6 +117,7 @@ final class AppBootstrap {
             let extractor = ExtractKnowledge(
                 records: records,
                 client: SlowLoopClient(capabilityCache: capabilityCache),
+                usageEvents: usageEventsRepo,
                 loadCredentials: loadSlowLoopCredentials
             )
             let learning = LearningCoordinator(
@@ -134,6 +136,11 @@ final class AppBootstrap {
             history = HistoryModel(
                 repository: records,
                 knowledge: knowledge,
+                usageEvents: usageEventsRepo,
+                styleNamesProvider: { [weak styles] in
+                    let all = styles?.catalog.orderedStyles ?? ResolvedStyleCatalog.defaultCatalog.orderedStyles
+                    return Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.name) })
+                },
                 prepareBeforeFirstLoad: {
                     await startupTask.value
                 },
@@ -154,6 +161,7 @@ final class AppBootstrap {
             panel = PanelController(
                 model: PolishPanelModel(
                     records: records,
+                    usageEvents: usageEventsRepo,
                     credentials: credentials,
                     providers: LiveProviderSnapshot(keys: keys, preferences: preferences),
                     replacer: TextReplacementService(),

@@ -106,6 +106,8 @@ public struct PolishSessionRunner: Sendable {
                     guard !piece.isEmpty else { continue }
                     sawDelta = true
                     emit(.delta(piece))
+                case .usage(let usage):
+                    emit(.usage(usage))
                 case .finished(let truncated):
                     if sawDelta {
                         emit(.finished(truncated: truncated))
@@ -147,6 +149,8 @@ public struct PolishSessionRunner: Sendable {
                     guard !piece.isEmpty else { continue }
                     sawDelta = true
                     emit(.delta(piece))
+                case .usage:
+                    break
                 case .finished(let truncated):
                     if sawDelta {
                         emit(.finished(truncated: truncated))

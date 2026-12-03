@@ -19,6 +19,7 @@ enum RefineStorageChecks {
             try await v5CustomPolishStylesAndSnapshots()
             try await v6UserVoiceProfileAndPositiveSampling()
             try await v6UserVoiceProfileMuteAntiResurrectionAndReset()
+            try await v7UsageTelemetryAndPerformance()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -1146,4 +1147,93 @@ private func v6UserVoiceProfileMuteAntiResurrectionAndReset() async throws {
     let remainingHistory = try await GRDBPolishRecordRepository(pool: reopened.pool).recent(limit: 10)
     let remainingArchive = try await GRDBKnowledgePointRepository(pool: reopened.pool).archivePoints()
     expect(remainingHistory.count == 1 && remainingArchive.count == 1, "reset preserves 100% of history and weakness archive")
+}
+
+private func v7UsageTelemetryAndPerformance() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v7-usage-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    // 1. Verify Sync-Ready table DDL constraints (no WITHOUT ROWID, no FK, no non-PK UNIQUE, no CHECK)
+    let tableSQL = try await manager.pool.read { db in
+        try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'llm_usage_events'")
+    } ?? ""
+    let upperSQL = tableSQL.uppercased()
+    expect(!tableSQL.isEmpty, "llm_usage_events table exists")
+    expect(!upperSQL.contains("WITHOUT ROWID"), "llm_usage_events has no WITHOUT ROWID")
+    expect(!upperSQL.contains("FOREIGN KEY"), "llm_usage_events has no FOREIGN KEY")
+    expect(!upperSQL.contains("UNIQUE"), "llm_usage_events has no non-PK UNIQUE")
+    expect(!upperSQL.contains("CHECK"), "llm_usage_events has no CHECK")
+
+    let indexCount = try await manager.pool.read { db in
+        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'llm_usage_events' AND sql IS NOT NULL")
+    } ?? 0
+    expect(indexCount == 6, "llm_usage_events has 6 plain indexes")
+
+    // 2. Repository CRUD: insert, attachPolishRecord, fetchByPolishRecordID, softDelete
+    let repo = GRDBUsageEventRepository(pool: manager.pool)
+    let fastEvent = LLMUsageEvent(
+        id: UUID().uuidString.lowercased(),
+        requestID: UUID().uuidString.lowercased(),
+        polishRecordID: nil,
+        loopType: .fast,
+        provider: "openai",
+        model: "gpt-4o-mini",
+        styleID: PolishStyleID.technical,
+        outcome: .succeeded,
+        ttftMs: 140,
+        durationMs: 620,
+        promptTokens: 120,
+        completionTokens: 40,
+        cachedTokens: 20,
+        usageSource: .providerReported,
+        createdAt: "2026-12-03T10:00:00Z"
+    )
+    try await repo.insert(fastEvent)
+    try await repo.attachPolishRecord(eventID: fastEvent.id, polishRecordID: "rec-123", at: "2026-12-03T10:00:02Z")
+
+    let linked = try await repo.fetchByPolishRecordID("rec-123")
+    expect(linked.count == 1 && linked[0].polishRecordID == "rec-123", "attachPolishRecord links event to polish_record_id")
+
+    try await repo.softDelete(id: fastEvent.id, at: "2026-12-03T10:01:00Z")
+    let afterSoftDelete = try await repo.fetchEvents(since: nil, until: nil, includeDeleted: false)
+    let includingDeleted = try await repo.fetchEvents(since: nil, until: nil, includeDeleted: true)
+    expect(afterSoftDelete.isEmpty && includingDeleted.count == 1, "softDelete excludes event from default reads")
+
+    // 3. Scale check: 10,000 events fetch + UsageAggregator summary/breakdowns < 500ms
+    let baseDate = Date(timeIntervalSince1970: 1_764_700_000)
+    try await manager.pool.write { db in
+        for i in 0..<10_000 {
+            let id = UUID().uuidString.lowercased()
+            let ts = Timestamp.string(for: baseDate.addingTimeInterval(Double(i)))
+            try db.execute(
+                sql: """
+                    INSERT INTO llm_usage_events (
+                        id, request_id, polish_record_id, loop_type, provider, model, style_id,
+                        outcome, ttft_ms, duration_ms, prompt_tokens, completion_tokens, total_tokens,
+                        usage_source, billing_mode, idempotency_key, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                arguments: [
+                    id, id, i % 2 == 0 ? "rec-\(i)" : nil, i % 3 == 0 ? "slow" : "fast",
+                    "openai", "gpt-4o-mini", PolishStyleID.technical,
+                    "succeeded", 150, 500, 100, 50, 150,
+                    "provider_reported", "byok", id, ts, ts,
+                ]
+            )
+        }
+    }
+
+    let benchStart = Date()
+    let all10k = try await repo.fetchEvents(since: nil, until: nil, includeDeleted: false)
+    let summary = UsageAggregator.summarize(all10k)
+    let modelRows = UsageAggregator.breakdownByModel(all10k)
+    let loopRows = UsageAggregator.breakdownByLoopType(all10k)
+    let styleRows = UsageAggregator.breakdownByStyle(all10k)
+    let elapsedMs = Date().timeIntervalSince(benchStart) * 1000
+    expect(all10k.count == 10_000 && summary.totalEvents == 10_000, "10,000 events fetched and summarized")
+    expect(!modelRows.isEmpty && !loopRows.isEmpty && !styleRows.isEmpty, "breakdowns non-empty")
+    expect(elapsedMs < 500, "10k fetch + aggregation took \(Int(elapsedMs))ms (< 500ms)")
 }

@@ -27,6 +27,7 @@ public final class DatabaseManager: Sendable {
         V4CustomRedactionRules.register(on: &migrator)
         V5CustomPolishStyles.register(on: &migrator)
         V6UserVoiceProfile.register(on: &migrator)
+        V7UsageTelemetry.register(on: &migrator)
         if let targetMigration {
             try migrator.migrate(pool, upTo: targetMigration)
         } else {

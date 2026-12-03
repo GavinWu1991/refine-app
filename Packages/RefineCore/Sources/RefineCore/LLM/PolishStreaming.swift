@@ -46,6 +46,7 @@ public struct PolishRequest: Sendable {
 /// `finished` is the normal end; `truncated` means the provider stopped at its length limit.
 public enum PolishChunk: Sendable, Equatable {
     case delta(String)
+    case usage(LLMTokenUsage)
     case finished(truncated: Bool)
 }
 
@@ -79,23 +80,39 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
             targetLocaleOverride: request.targetLocale,
             voiceProfileSummary: request.voiceProfileSummary
         )
+        var streamOptions: [String: Any] = ["include_usage": true]
+        if request.credentials.supportsStreamObfuscationOption {
+            streamOptions["include_obfuscation"] = false
+        }
         var body: [String: Any] = [
             "model": request.credentials.model,
             "temperature": 0,
             "stream": true,
+            "stream_options": streamOptions,
             "messages": [
                 ["role": "system", "content": composed.systemPrompt],
                 ["role": "user", "content": composed.userMessage],
             ],
         ]
-        if request.credentials.supportsStreamObfuscationOption {
-            body["stream_options"] = ["include_obfuscation": false]
-        }
         guard let data = try? LLMHTTP.jsonBody(body) else {
             return failing(.provider(message: "请求无法编码。"))
         }
         urlRequest.httpBody = data
-        return parse(CancellableLineStream.make(request: urlRequest, session: session), anthropic: false)
+
+        var fallbackURLRequest = urlRequest
+        if request.credentials.supportsStreamObfuscationOption {
+            body["stream_options"] = ["include_obfuscation": false]
+        } else {
+            body.removeValue(forKey: "stream_options")
+        }
+        if let fallbackData = try? LLMHTTP.jsonBody(body) {
+            fallbackURLRequest.httpBody = fallbackData
+        }
+
+        return parse(
+            CancellableLineStream.make(request: urlRequest, fallbackRequest: fallbackURLRequest, session: session),
+            anthropic: false
+        )
     }
 }
 
@@ -164,23 +181,46 @@ private func parse(_ lines: AsyncThrowingStream<String, Error>, anthropic: Bool)
         let task = Task {
             var parser = AnthropicSSEParser()
             var sawDelta = false
+            var sawTerminal = false
+            var wasTruncated = false
             do {
                 for try await line in lines {
                     try Task.checkCancellation()
+                    let isDoneMarker = !anthropic && line.trimmingCharacters(in: .whitespaces) == "data: [DONE]"
                     let events = anthropic ? [parser.consume(line)] : OpenAISSE.consumeAll(line)
                     for event in events {
                         switch event {
                         case .delta(let text):
                             sawDelta = true
                             continuation.yield(.delta(text))
+                        case .usage(let usage):
+                            continuation.yield(.usage(usage))
                         case .done:
-                            continuation.yield(.finished(truncated: false))
-                            continuation.finish()
-                            return
+                            if anthropic {
+                                if let usage = parser.latestUsage {
+                                    continuation.yield(.usage(usage))
+                                }
+                                continuation.yield(.finished(truncated: false))
+                                continuation.finish()
+                                return
+                            }
+                            sawTerminal = true
+                            if isDoneMarker {
+                                continuation.yield(.finished(truncated: wasTruncated))
+                                continuation.finish()
+                                return
+                            }
                         case .truncated:
-                            continuation.yield(.finished(truncated: true))
-                            continuation.finish()
-                            return
+                            if anthropic {
+                                if let usage = parser.latestUsage {
+                                    continuation.yield(.usage(usage))
+                                }
+                                continuation.yield(.finished(truncated: true))
+                                continuation.finish()
+                                return
+                            }
+                            sawTerminal = true
+                            wasTruncated = true
                         case .failure(let message):
                             continuation.finish(throwing: PolishFailure.provider(message: String(message.prefix(200))))
                             return
@@ -192,10 +232,15 @@ private func parse(_ lines: AsyncThrowingStream<String, Error>, anthropic: Bool)
                         }
                     }
                 }
-                // The line stream ended without a terminal frame. Deltas before the cut mean the
-                // connection was interrupted; no deltas at all means the provider returned nothing usable.
                 try Task.checkCancellation()
-                continuation.finish(throwing: sawDelta ? PolishFailure.network : PolishFailure.emptyOrMalformed)
+                if sawTerminal {
+                    continuation.yield(.finished(truncated: wasTruncated))
+                    continuation.finish()
+                } else {
+                    // The line stream ended without a terminal frame. Deltas before the cut mean the
+                    // connection was interrupted; no deltas at all means the provider returned nothing usable.
+                    continuation.finish(throwing: sawDelta ? PolishFailure.network : PolishFailure.emptyOrMalformed)
+                }
             } catch {
                 if PolishFailure.isCancellation(error) || Task.isCancelled {
                     continuation.finish(throwing: CancellationError())

@@ -11,6 +11,7 @@ enum HistoryPhase: Equatable {
 enum HistorySection: String, CaseIterable, Identifiable {
     case timeline
     case archive
+    case usage
     case hidden
 
     var id: String { rawValue }
@@ -19,6 +20,7 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "时间轴"
         case .archive: "英语提升档案"
+        case .usage: "用量统计"
         case .hidden: "已隐藏"
         }
     }
@@ -77,6 +79,8 @@ final class HistoryModel {
                     if case .idle = phase { reloadTimeline() }
                 case .archive:
                     reloadArchive()
+                case .usage:
+                    usageDashboard.reload()
                 case .hidden:
                     reloadHidden()
                 }
@@ -87,6 +91,7 @@ final class HistoryModel {
     // Timeline state
     private(set) var records: [PolishRecord] = []
     private(set) var points: [KnowledgePoint] = []
+    private(set) var selectedRecordUsageEvents: [LLMUsageEvent] = []
     private(set) var phase: HistoryPhase = .idle
     private(set) var pinnedRecord: PolishRecord?
     var query = "" {
@@ -154,13 +159,17 @@ final class HistoryModel {
     private(set) var actionError: String?
     var pendingHide: PendingHideAction?
 
+    let usageDashboard: UsageDashboardModel
+
     private let repository: any PolishRecordRepository
     private let knowledge: any KnowledgePointRepository
+    private let usageEvents: (any UsageEventRepository)?
     private let prepareBeforeFirstLoad: @Sendable () async -> Void
     private let onRetryExtraction: @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void
 
     private var loadTask: Task<Void, Never>?
     private var pointsTask: Task<Void, Never>?
+    private var usageTask: Task<Void, Never>?
     private var archiveTask: Task<Void, Never>?
     private var hiddenTask: Task<Void, Never>?
     private var hiddenDetailTask: Task<Void, Never>?
@@ -173,11 +182,18 @@ final class HistoryModel {
     init(
         repository: any PolishRecordRepository,
         knowledge: any KnowledgePointRepository,
+        usageEvents: (any UsageEventRepository)? = nil,
+        styleNamesProvider: @escaping @MainActor () -> [String: String] = { [:] },
         prepareBeforeFirstLoad: @escaping @Sendable () async -> Void = {},
         onRetryExtraction: @escaping @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void = { _, done in done() }
     ) {
         self.repository = repository
         self.knowledge = knowledge
+        self.usageEvents = usageEvents
+        self.usageDashboard = UsageDashboardModel(
+            repository: usageEvents,
+            styleNamesProvider: styleNamesProvider
+        )
         self.prepareBeforeFirstLoad = prepareBeforeFirstLoad
         self.onRetryExtraction = onRetryExtraction
     }
@@ -247,6 +263,9 @@ final class HistoryModel {
         if section == .archive || archivePhase == .loaded {
             reloadArchive()
         }
+        if section == .usage || usageDashboard.phase == .loaded {
+            usageDashboard.reload()
+        }
         if section == .hidden || hiddenPhase == .loaded {
             reloadHidden()
         }
@@ -259,6 +278,8 @@ final class HistoryModel {
             reloadTimeline()
         case .archive:
             reloadArchive()
+        case .usage:
+            usageDashboard.reload()
         case .hidden:
             reloadHidden()
         }
@@ -608,11 +629,34 @@ final class HistoryModel {
 
     private func refreshPointsForSelection() {
         pointsTask?.cancel()
-        guard let record = selected, record.extractionState == ExtractionState.succeeded else {
+        usageTask?.cancel()
+        guard let record = selected else {
             points = []
+            selectedRecordUsageEvents = []
             return
         }
         let recordID = record.id
+        if let usageEvents {
+            usageTask = Task { [weak self, usageEvents] in
+                do {
+                    let loadedUsage = try await usageEvents.fetchByPolishRecordID(recordID)
+                    guard !Task.isCancelled, let self, self.selectedID == recordID else { return }
+                    self.selectedRecordUsageEvents = loadedUsage
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled, let self, self.selectedID == recordID else { return }
+                    self.selectedRecordUsageEvents = []
+                }
+            }
+        } else {
+            selectedRecordUsageEvents = []
+        }
+
+        guard record.extractionState == ExtractionState.succeeded else {
+            points = []
+            return
+        }
         pointsTask = Task { [weak self, knowledge] in
             do {
                 let loaded = try await knowledge.points(recordID: recordID)

@@ -54,6 +54,7 @@ enum RefineCoreChecks {
         await runStructuredOutputCompatChecks()
         await runCustomPolishStylesChecks()
         await runUserVoiceProfileChecks()
+        await runUsageTelemetryChecks()
         print("RefineCore checks passed")
     }
 }
