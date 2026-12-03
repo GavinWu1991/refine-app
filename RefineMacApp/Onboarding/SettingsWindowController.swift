@@ -1,18 +1,84 @@
 import AppKit
 import SwiftUI
 
-enum SettingsTab: String, CaseIterable, Equatable {
+enum SettingsTabGroup: String, CaseIterable, Identifiable, Equatable {
+    case system
+    case aiAndContent
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "基础与系统"
+        case .aiAndContent: return "AI 与内容"
+        }
+    }
+
+    var tabs: [SettingsTab] {
+        SettingsTab.allCases.filter { $0.group == self }
+    }
+}
+
+enum SettingsTab: String, CaseIterable, Identifiable, Equatable {
     case general
+    case shortcuts
+    case models
     case styles
     case voiceProfile
     case privacy
 
+    var id: String { rawValue }
+
+    var group: SettingsTabGroup {
+        switch self {
+        case .general, .shortcuts:
+            return .system
+        case .models, .styles, .voiceProfile, .privacy:
+            return .aiAndContent
+        }
+    }
+
     var title: String {
         switch self {
-        case .general: return "常规与模型"
+        case .general: return "通用与交互"
+        case .shortcuts: return "快捷键与权限"
+        case .models: return "模型与路由"
         case .styles: return "润色风格"
         case .voiceProfile: return "表达画像"
         case .privacy: return "隐私与脱敏"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .general: return "候选框默认档位、按应用记忆、回车行为与差异对比模式"
+        case .shortcuts: return "全局唤起热键录制与系统辅助功能授权状态"
+        case .models: return "模型平台预设、Login Keychain 密钥与双循环路由"
+        case .styles: return "内置与自定义润色风格管理"
+        case .voiceProfile: return "个人英语表达偏好与软约束规则"
+        case .privacy: return "本地敏感信息脱敏规则与自定义词库"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: return "slider.horizontal.3"
+        case .shortcuts: return "command"
+        case .models: return "cpu"
+        case .styles: return "sparkles"
+        case .voiceProfile: return "person.text.rectangle"
+        case .privacy: return "hand.raised"
+        }
+    }
+
+    var shortcutDigit: KeyEquivalent {
+        switch self {
+        case .general: return "1"
+        case .shortcuts: return "2"
+        case .models: return "3"
+        case .styles: return "4"
+        case .voiceProfile: return "5"
+        case .privacy: return "6"
         }
     }
 }
@@ -61,8 +127,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         let created = FrostedWindowHost(
             title: "大模型配置与设置",
-            contentSize: NSSize(width: 620, height: 680),
-            minSize: NSSize(width: 560, height: 540),
+            contentSize: NSSize(width: 740, height: 640),
+            minSize: NSSize(width: 660, height: 540),
             delegate: self,
             rootView: KeySetupView(bootstrap: bootstrap, navigation: navigation)
         )

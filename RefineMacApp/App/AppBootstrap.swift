@@ -208,11 +208,11 @@ final class AppBootstrap {
     }
 
     /// Brings up the Settings window (where LLM providers, endpoints, models, and API keys live).
-    func openSettings() {
+    func openSettings(tab: SettingsTab? = nil) {
         if settingsWindow == nil {
             settingsWindow = SettingsWindowController(bootstrap: self)
         }
-        settingsWindow?.show()
+        settingsWindow?.show(tab: tab)
     }
 
     func openPrivacySettings(openLibrary: Bool = false, prefillPattern: String? = nil) {
