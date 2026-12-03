@@ -176,6 +176,8 @@ public struct TextReplacementService: TextReplacing, Sendable {
         switch preflight(anchor: anchor, original: request.original) {
         case .element(let resolved):
             element = resolved
+        case .unconfirmed:
+            return .unconfirmed
         case .failed(let failure):
             return .failed(failure)
         }
@@ -203,6 +205,7 @@ public struct TextReplacementService: TextReplacing, Sendable {
 
     private enum Preflight {
         case element(AXUIElement)
+        case unconfirmed
         case failed(ReplacementFailure)
     }
 
@@ -214,6 +217,8 @@ public struct TextReplacementService: TextReplacing, Sendable {
         switch resolveFocusedElement(for: anchor.pid) {
         case .element(let resolved):
             element = resolved
+        case .unconfirmed:
+            return .unconfirmed
         case .failed(let failure):
             return .failed(failure)
         }
@@ -234,26 +239,62 @@ public struct TextReplacementService: TextReplacing, Sendable {
             return .failed(.secureField)
         }
         guard CFEqual(element, anchor.element) else {
-            return .failed(.selectionChanged)
+            return .unconfirmed
         }
 
         let selectedResult = stringAttribute(kAXSelectedTextAttribute, of: element)
         if selectedResult.status == .cannotComplete {
             return .failed(.timedOut)
         }
-        if selectedResult.status == .success, let current = selectedResult.value {
-            if !current.isEmpty {
-                guard normalized(current) == normalized(original) else { return .failed(.selectionChanged) }
-            } else if !anchor.selectedText.isEmpty {
-                // AX returned the selection text at capture time, so an empty string now means the user
-                // deselected or moved the caret.
-                return .failed(.selectionChanged)
-            } else if Date().timeIntervalSince(anchor.capturedAt) > unreadableSelectionMaxAge {
-                return .failed(.selectionChanged)
-            }
-        } else if Date().timeIntervalSince(anchor.capturedAt) > unreadableSelectionMaxAge {
-            return .failed(.selectionChanged)
+        let currentSelectedText = selectedResult.status == .success ? (selectedResult.value ?? "") : ""
+        if !currentSelectedText.isEmpty, normalized(currentSelectedText) != normalized(original) {
+            return .unconfirmed
         }
+
+        let currentRange = selectedRange(of: element)
+        let currentLength = characterCount(of: element)
+        let contextWindow = 16
+        let currentPrefix: String?
+        let currentSuffix: String?
+        if let currentRange {
+            let prefixLen = min(contextWindow, currentRange.location)
+            currentPrefix = prefixLen > 0
+                ? stringForRange(of: element, location: currentRange.location - prefixLen, length: prefixLen)
+                : nil
+            let suffixStart = currentRange.location + currentRange.length
+            let suffixLen = currentLength.map { max(0, min(contextWindow, $0 - suffixStart)) } ?? contextWindow
+            currentSuffix = suffixLen > 0
+                ? stringForRange(of: element, location: suffixStart, length: suffixLen)
+                : nil
+        } else {
+            currentPrefix = nil
+            currentSuffix = nil
+        }
+
+        let currentSnapshot = SelectionAnchorSnapshot(
+            selectedText: currentSelectedText,
+            selectedRangeLocation: currentRange?.location,
+            selectedRangeLength: currentRange?.length,
+            surroundingPrefix: currentPrefix,
+            surroundingSuffix: currentSuffix,
+            valueUTF16Length: currentLength
+        )
+        let decision = SelectionDriftDetector.detect(
+            captured: anchor.snapshot,
+            current: currentSnapshot,
+            currentSelectedTextReadable: selectedResult.status == .success && selectedResult.value != nil
+        )
+        switch decision {
+        case .drifted:
+            return .unconfirmed
+        case .indeterminate:
+            if Date().timeIntervalSince(anchor.capturedAt) > unreadableSelectionMaxAge {
+                return .unconfirmed
+            }
+        case .unchanged:
+            break
+        }
+
         return .element(element)
     }
 
@@ -361,15 +402,45 @@ public struct TextReplacementService: TextReplacing, Sendable {
         return textRef as? String
     }
 
+    private static func selectedRange(of element: AXUIElement) -> CFRange? {
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+              let rangeRef,
+              CFGetTypeID(rangeRef) == AXValueGetTypeID()
+        else { return nil }
+        let axRange = rangeRef as! AXValue
+        guard AXValueGetType(axRange) == .cfRange else { return nil }
+        var selection = CFRange(location: 0, length: 0)
+        guard AXValueGetValue(axRange, .cfRange, &selection), selection.location >= 0, selection.length >= 0 else {
+            return nil
+        }
+        return selection
+    }
+
+    private static func characterCount(of element: AXUIElement) -> Int? {
+        var lengthRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &lengthRef) == .success,
+              let number = lengthRef as? NSNumber
+        else { return nil }
+        return number.intValue
+    }
+
+    private static func stringForRange(of element: AXUIElement, location: Int, length: Int) -> String? {
+        guard location >= 0, length > 0 else { return nil }
+        var probe = CFRange(location: location, length: length)
+        guard let probeValue = AXValueCreate(.cfRange, &probe) else { return nil }
+        var textRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXStringForRangeParameterizedAttribute as CFString,
+            probeValue,
+            &textRef
+        ) == .success else { return nil }
+        return textRef as? String
+    }
+
     private static func normalized(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .replacingOccurrences(of: "\u{00A0}", with: " ")
-            .replacingOccurrences(of: "\u{2018}", with: "'")
-            .replacingOccurrences(of: "\u{2019}", with: "'")
-            .replacingOccurrences(of: "\u{201C}", with: "\"")
-            .replacingOccurrences(of: "\u{201D}", with: "\"")
+        TextBoundaryNormalizer.normalizeForReadback(text)
     }
 
     private static func stringAttribute(_ attribute: String, of element: AXUIElement) -> (status: AXError, value: String?) {

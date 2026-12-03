@@ -1,5 +1,6 @@
 import ApplicationServices
 import Foundation
+import RefineCore
 
 /// The focused element and selected text from the most recent capture.
 ///
@@ -18,6 +19,21 @@ public final class CaptureAnchorStore: @unchecked Sendable {
         let capturedAt: Date
         let element: AXUIElement
         let selectedText: String
+        let selectedRange: CFRange?
+        let surroundingPrefix: String?
+        let surroundingSuffix: String?
+        let valueUTF16Length: Int?
+
+        var snapshot: SelectionAnchorSnapshot {
+            SelectionAnchorSnapshot(
+                selectedText: selectedText,
+                selectedRangeLocation: selectedRange?.location,
+                selectedRangeLength: selectedRange?.length,
+                surroundingPrefix: surroundingPrefix,
+                surroundingSuffix: surroundingSuffix,
+                valueUTF16Length: valueUTF16Length
+            )
+        }
     }
 
     private let lock = NSLock()
@@ -26,11 +42,29 @@ public final class CaptureAnchorStore: @unchecked Sendable {
     private init() {}
 
     /// Stores a new anchor, replacing any previous one, and returns its id.
-    func register(pid: pid_t, element: AXUIElement, selectedText: String) -> String {
+    func register(
+        pid: pid_t,
+        element: AXUIElement,
+        selectedText: String,
+        selectedRange: CFRange? = nil,
+        surroundingPrefix: String? = nil,
+        surroundingSuffix: String? = nil,
+        valueUTF16Length: Int? = nil
+    ) -> String {
         let id = UUID().uuidString.lowercased()
         lock.lock()
         defer { lock.unlock() }
-        current = Anchor(id: id, pid: pid, capturedAt: Date(), element: element, selectedText: selectedText)
+        current = Anchor(
+            id: id,
+            pid: pid,
+            capturedAt: Date(),
+            element: element,
+            selectedText: selectedText,
+            selectedRange: selectedRange,
+            surroundingPrefix: surroundingPrefix,
+            surroundingSuffix: surroundingSuffix,
+            valueUTF16Length: valueUTF16Length
+        )
         return id
     }
 

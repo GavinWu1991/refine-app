@@ -48,13 +48,16 @@ public enum ReplacementPlan {
         return .axThenPaste
     }
 
-    /// Final text to write: the original selection's leading and trailing whitespace, around the
-    /// polished body. The body is trimmed; newlines inside it are kept.
-    public static func framed(original: String, polished: String) -> String {
-        let body = polished.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !original.allSatisfy(\.isWhitespace) else { return body }
-        let leading = original.prefix { $0.isWhitespace }
-        let trailing = original.reversed().prefix { $0.isWhitespace }.reversed()
-        return String(leading) + body + String(trailing)
+    /// Final text to write: the original selection's leading/trailing whitespace, uniform indent,
+    /// and line-ending frame around the polished body.
+    public static func framed(
+        original: String,
+        polished: String,
+        bundleIdentifier: String? = nil
+    ) -> String {
+        CaptureFrame.extract(from: original).reapply(
+            to: polished,
+            isChromiumFamily: isChromiumFamily(bundleID: bundleIdentifier)
+        )
     }
 }

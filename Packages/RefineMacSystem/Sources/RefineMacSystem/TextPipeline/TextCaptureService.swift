@@ -182,9 +182,18 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         let status = AXUIElementCopyAttributeValue(activeElement, kAXSelectedTextAttribute as CFString, &selected)
         let text = status == .success ? (selected as? String ?? "") : ""
         let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let contextSnapshot = selectionContext(of: activeElement)
         // The anchor lets replacement check later that this is still the same element and selection.
         let anchorID = resolvedPID.map {
-            CaptureAnchorStore.shared.register(pid: $0, element: activeElement, selectedText: blank ? "" : text)
+            CaptureAnchorStore.shared.register(
+                pid: $0,
+                element: activeElement,
+                selectedText: blank ? "" : text,
+                selectedRange: contextSnapshot.range,
+                surroundingPrefix: contextSnapshot.prefix,
+                surroundingSuffix: contextSnapshot.suffix,
+                valueUTF16Length: contextSnapshot.valueUTF16Length
+            )
         }
         let frames = boundsAndFieldFrame(of: activeElement)
         if blank {
@@ -245,6 +254,70 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             children.append(unsafeBitCast(pointer, to: AXUIElement.self))
         }
         return children
+    }
+
+    private static func selectionContext(
+        of element: AXUIElement
+    ) -> (range: CFRange?, prefix: String?, suffix: String?, valueUTF16Length: Int?) {
+        var lengthRef: CFTypeRef?
+        let valueUTF16Length: Int?
+        if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &lengthRef) == .success,
+           let number = lengthRef as? NSNumber {
+            valueUTF16Length = number.intValue
+        } else {
+            valueUTF16Length = nil
+        }
+
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+              let rangeRef,
+              CFGetTypeID(rangeRef) == AXValueGetTypeID()
+        else {
+            return (nil, nil, nil, valueUTF16Length)
+        }
+        let axRange = rangeRef as! AXValue
+        guard AXValueGetType(axRange) == .cfRange else {
+            return (nil, nil, nil, valueUTF16Length)
+        }
+        var selection = CFRange(location: 0, length: 0)
+        guard AXValueGetValue(axRange, .cfRange, &selection), selection.location >= 0, selection.length >= 0 else {
+            return (nil, nil, nil, valueUTF16Length)
+        }
+
+        let contextWindow = 16
+        let prefixLength = min(contextWindow, selection.location)
+        let prefix = prefixLength > 0
+            ? stringForRange(of: element, location: selection.location - prefixLength, length: prefixLength)
+            : nil
+
+        let suffixStart = selection.location + selection.length
+        let suffixLength: Int
+        if let valueUTF16Length {
+            suffixLength = max(0, min(contextWindow, valueUTF16Length - suffixStart))
+        } else {
+            suffixLength = contextWindow
+        }
+        let suffix = suffixLength > 0
+            ? stringForRange(of: element, location: suffixStart, length: suffixLength)
+            : nil
+
+        return (selection, prefix, suffix, valueUTF16Length)
+    }
+
+    private static func stringForRange(of element: AXUIElement, location: Int, length: Int) -> String? {
+        guard location >= 0, length > 0 else { return nil }
+        var probe = CFRange(location: location, length: length)
+        guard let probeValue = AXValueCreate(.cfRange, &probe) else { return nil }
+        var textRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXStringForRangeParameterizedAttribute as CFString,
+            probeValue,
+            &textRef
+        ) == .success else {
+            return nil
+        }
+        return textRef as? String
     }
 
     private static func role(of element: AXUIElement) -> String? {
