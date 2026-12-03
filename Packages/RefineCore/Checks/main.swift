@@ -213,7 +213,7 @@ private func openAIDeltaAndDone() {
 }
 
 private func fastLoopPromptsAreVersionThreeAndSlowLoopObligations() {
-    expect(FastLoopPrompts.version == "fast-loop-v6", "prompt version v6")
+    expect(FastLoopPrompts.version == "fast-loop-v7", "prompt version v7")
     expect(FastLoopPrompts.system.contains("{{SECRET_API_KEY_1}}"), "system protects redaction placeholders")
     expect(FastLoopPrompts.system.contains("Tone register"), "system has tone register")
     for tone in ["casual:", "technical:", "formal:"] {

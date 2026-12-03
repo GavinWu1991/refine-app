@@ -2,7 +2,7 @@ import Foundation
 
 public enum FastLoopPrompts {
     /// Any wording change below must also change this version.
-    public static let version = "fast-loop-v6"
+    public static let version = "fast-loop-v7"
 
     /// Layer 1 immutable guardrails shared across built-in and custom styles.
     public static let coreGuardrails = """
