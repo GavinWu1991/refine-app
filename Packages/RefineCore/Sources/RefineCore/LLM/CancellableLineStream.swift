@@ -4,7 +4,7 @@ enum CancellableLineStream {
     static func make(
         request: URLRequest,
         fallbackRequest: URLRequest? = nil,
-        session: URLSession = .shared
+        session: URLSession = PolishTransport.session
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {

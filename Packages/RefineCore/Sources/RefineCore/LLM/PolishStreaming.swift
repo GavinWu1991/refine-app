@@ -57,7 +57,7 @@ public protocol PolishStreaming: Sendable {
 public struct OpenAICompatibleClient: PolishStreaming, Sendable {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = PolishTransport.session) {
         self.session = session
     }
 
@@ -119,7 +119,7 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
 public struct AnthropicClient: PolishStreaming, Sendable {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = PolishTransport.session) {
         self.session = session
     }
 
@@ -157,14 +157,14 @@ public struct AnthropicClient: PolishStreaming, Sendable {
         return parse(CancellableLineStream.make(request: urlRequest, session: session), anthropic: true)
     }
 
-    public static func make(wireProtocol: ProviderProtocol, session: URLSession = .shared) -> any PolishStreaming {
+    public static func make(wireProtocol: ProviderProtocol, session: URLSession = PolishTransport.session) -> any PolishStreaming {
         switch wireProtocol {
         case .openaiCompatible: OpenAICompatibleClient(session: session)
         case .anthropic: AnthropicClient(session: session)
         }
     }
 
-    public static func make(provider: ProviderPresetID, session: URLSession = .shared) -> any PolishStreaming {
+    public static func make(provider: ProviderPresetID, session: URLSession = PolishTransport.session) -> any PolishStreaming {
         let wireProtocol = ProviderCatalog.preset(for: provider)?.wireProtocol ?? .openaiCompatible
         return make(wireProtocol: wireProtocol, session: session)
     }
