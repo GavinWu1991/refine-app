@@ -161,15 +161,12 @@ private struct KeySetupContent: View {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(SettingsTabGroup.allCases) { group in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(group.title)
-                                .font(RefineTheme.Font.sectionTitle)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.bottom, 2)
+                            RefineSidebarGroupHeader(title: group.title)
 
                             ForEach(group.tabs) { tab in
-                                SettingsSidebarRow(
-                                    tab: tab,
+                                RefineSidebarRow(
+                                    title: tab.title,
+                                    icon: tab.icon,
                                     isSelected: navigation.selectedTab == tab,
                                     needsAttention: needsAttention(for: tab),
                                     onSelect: { selectTab(tab) }
@@ -208,72 +205,5 @@ private struct KeySetupContent: View {
                 navigation.selectedTab = next
             }
         }
-    }
-}
-
-private struct SettingsSidebarRow: View {
-    var tab: SettingsTab
-    var isSelected: Bool
-    var needsAttention: Bool
-    var onSelect: () -> Void
-
-    @State private var isHovered = false
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        Button(action: onSelect) {
-            HStack(spacing: 8) {
-                Capsule()
-                    .fill(isSelected ? RefineTheme.accent : Color.clear)
-                    .frame(width: 3, height: 14)
-
-                Image(systemName: tab.icon)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-                    .frame(width: 16)
-
-                Text(tab.title)
-                    .font(RefineTheme.Font.rowLabel)
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                if needsAttention {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 7, height: 7)
-                        .accessibilityLabel("需要配置或授权")
-                }
-            }
-            .padding(.vertical, 7)
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: RefineTheme.Radius.row, style: .continuous)
-                    .fill(rowBackground)
-            }
-            .overlay {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: RefineTheme.Radius.row, style: .continuous)
-                        .strokeBorder(
-                            RefineTheme.accentBorder(reduceTransparency: reduceTransparency),
-                            lineWidth: 0.75
-                        )
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-    }
-
-    private var rowBackground: Color {
-        if isSelected {
-            return RefineTheme.accentSoft(reduceTransparency: reduceTransparency)
-        }
-        if isHovered {
-            return RefineTheme.controlHoverFill(reduceTransparency: reduceTransparency)
-        }
-        return Color.clear
     }
 }

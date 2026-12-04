@@ -107,9 +107,12 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
     var polishRecordID: String?
     var kind: String
     var title: String
+    var titleZh: String?
     var sourceSpan: String?
     var preferredText: String
+    var preferredZh: String?
     var rationale: String?
+    var rationaleZh: String?
     var confidence: Double?
     var schemaVersion: String
     var extractorProvider: String?
@@ -124,9 +127,12 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
         case polishRecordID = "polish_record_id"
         case kind
         case title
+        case titleZh = "title_zh"
         case sourceSpan = "source_span"
         case preferredText = "preferred_text"
+        case preferredZh = "preferred_zh"
         case rationale
+        case rationaleZh = "rationale_zh"
         case confidence
         case schemaVersion = "schema_version"
         case extractorProvider = "extractor_provider"
@@ -143,9 +149,12 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             polishRecordID: polishRecordID,
             kind: kind,
             title: title,
+            titleZh: titleZh,
             sourceSpan: sourceSpan,
             preferredText: preferredText,
+            preferredZh: preferredZh,
             rationale: rationale,
+            rationaleZh: rationaleZh,
             confidence: confidence,
             schemaVersion: schemaVersion,
             extractorProvider: extractorProvider,
@@ -163,9 +172,12 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             polishRecordID: point.polishRecordID,
             kind: point.kind,
             title: point.title,
+            titleZh: point.titleZh,
             sourceSpan: point.sourceSpan,
             preferredText: point.preferredText,
+            preferredZh: point.preferredZh,
             rationale: point.rationale,
+            rationaleZh: point.rationaleZh,
             confidence: point.confidence,
             schemaVersion: point.schemaVersion,
             extractorProvider: point.extractorProvider,

@@ -197,16 +197,24 @@ private struct ArchiveClusterRowTile: View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    GlassStatusBadge(text: HistoryPresentation.knowledgeKindTitle(cluster.kind), tone: .neutral)
+                    GlassStatusBadge(text: HistoryPresentation.knowledgeKindBilingualTitle(cluster.kind), tone: .neutral)
                     Spacer(minLength: 4)
                     GlassStatusBadge(text: "频次 \(cluster.frequency)", tone: cluster.frequency >= 2 ? .positive : .neutral, monospaced: true)
                 }
 
                 Text(cluster.displayPreferred)
-                    .font(.callout)
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let preferredZh = cluster.displayPreferredZh, !preferredZh.isEmpty {
+                    Text(preferredZh)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -309,7 +317,7 @@ struct ArchiveDetailView: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
                         HStack(spacing: 8) {
-                            GlassStatusBadge(text: HistoryPresentation.knowledgeKindTitle(cluster.kind), tone: .neutral)
+                            GlassStatusBadge(text: HistoryPresentation.knowledgeKindBilingualTitle(cluster.kind), tone: .neutral)
                             GlassStatusBadge(text: "频次 \(cluster.frequency) 条记录", tone: .positive, monospaced: true)
                             GlassStatusBadge(text: "共 \(cluster.pointCount) 条知识点", tone: .neutral, monospaced: true)
                             Spacer(minLength: 4)
@@ -321,25 +329,58 @@ struct ArchiveDetailView: View {
                             .controlSize(.small)
                         }
                         Divider()
-                        Text(cluster.displayPreferred)
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-
-                // 2. Rationale (only when non-empty)
-                if let rationale = cluster.rationale, !rationale.isEmpty {
-                    GlassCard {
-                        VStack(alignment: .leading, spacing: 6) {
-                            GlassSectionHeader("可复用规则提示")
-                            Divider()
-                            Text(rationale)
-                                .font(.body)
+                        if let title = cluster.displayTitle, !title.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(RefineTheme.accent)
+                                if let titleZh = cluster.displayTitleZh, !titleZh.isEmpty {
+                                    Text(titleZh)
+                                        .font(.callout.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                }
+                            }
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Prefer")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(RefineTheme.accent)
+                            Text(cluster.displayPreferred)
+                                .font(.title3.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if let preferredZh = cluster.displayPreferredZh, !preferredZh.isEmpty {
+                            Text("中文释义：\(preferredZh)")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+
+                // 2. Bilingual Prefer Rationale (only when non-empty)
+                if (cluster.rationale?.isEmpty == false) || (cluster.rationaleZh?.isEmpty == false) {
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            GlassSectionHeader("Prefer 解释 · 可复用规则提示")
+                            Divider()
+                            if let rationale = cluster.rationale, !rationale.isEmpty {
+                                Text("EN：\(rationale)")
+                                    .font(.body)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            if let rationaleZh = cluster.rationaleZh, !rationaleZh.isEmpty {
+                                Text("中文：\(rationaleZh)")
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
                     }
                 }
@@ -827,18 +868,37 @@ struct HiddenDetailView: View {
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
-                        HStack(spacing: 8) {
-                            GlassStatusBadge(text: HistoryPresentation.knowledgeKindTitle(point.kind), tone: .neutral)
-                            Text(point.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
+                        HStack(alignment: .top, spacing: 8) {
+                            GlassStatusBadge(text: HistoryPresentation.knowledgeKindBilingualTitle(point.kind), tone: .neutral)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(point.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(RefineTheme.accent)
+                                if let titleZh = point.titleZh?.trimmingCharacters(in: .whitespacesAndNewlines), !titleZh.isEmpty {
+                                    Text(titleZh)
+                                        .font(.callout.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                }
+                            }
                         }
                         Divider()
-                        Text(point.preferredText)
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Prefer")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(RefineTheme.accent)
+                            Text(point.preferredText)
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if let preferredZh = point.preferredZh?.trimmingCharacters(in: .whitespacesAndNewlines), !preferredZh.isEmpty {
+                            Text("中文释义：\(preferredZh)")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
 
                         if let span = point.sourceSpan?.trimmingCharacters(in: .whitespacesAndNewlines), !span.isEmpty {
                             Text("原句片段：\(span)")
@@ -846,9 +906,14 @@ struct HiddenDetailView: View {
                                 .foregroundStyle(.secondary)
                         }
                         if let rationale = point.rationale?.trimmingCharacters(in: .whitespacesAndNewlines), !rationale.isEmpty {
-                            Text(rationale)
+                            Text("Prefer 解释 (EN)：\(rationale)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+                        if let rationaleZh = point.rationaleZh?.trimmingCharacters(in: .whitespacesAndNewlines), !rationaleZh.isEmpty {
+                            Text("Prefer 解释 (中文)：\(rationaleZh)")
+                                .font(.caption)
+                                .foregroundStyle(.primary)
                         }
                     }
                 }

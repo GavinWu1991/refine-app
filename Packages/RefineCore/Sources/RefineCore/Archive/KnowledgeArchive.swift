@@ -14,10 +14,14 @@ public struct KnowledgeCluster: Sendable, Equatable, Identifiable {
     public var id: KnowledgeClusterID { KnowledgeClusterID(kind: kind, foldKey: foldKey) }
     public var kind: String
     public var foldKey: String
+    public var displayTitle: String?
+    public var displayTitleZh: String?
     public var displayPreferred: String
+    public var displayPreferredZh: String?
     public var frequency: Int
     public var pointCount: Int
     public var rationale: String?
+    public var rationaleZh: String?
     public var members: [KnowledgePoint]
 
     public var latestCreatedAt: String {
@@ -27,18 +31,26 @@ public struct KnowledgeCluster: Sendable, Equatable, Identifiable {
     public init(
         kind: String,
         foldKey: String,
+        displayTitle: String? = nil,
+        displayTitleZh: String? = nil,
         displayPreferred: String,
+        displayPreferredZh: String? = nil,
         frequency: Int,
         pointCount: Int,
         rationale: String?,
+        rationaleZh: String? = nil,
         members: [KnowledgePoint]
     ) {
         self.kind = kind
         self.foldKey = foldKey
+        self.displayTitle = displayTitle
+        self.displayTitleZh = displayTitleZh
         self.displayPreferred = displayPreferred
+        self.displayPreferredZh = displayPreferredZh
         self.frequency = frequency
         self.pointCount = pointCount
         self.rationale = rationale
+        self.rationaleZh = rationaleZh
         self.members = members
     }
 
@@ -119,18 +131,26 @@ public struct KnowledgeArchive: Sendable, Equatable {
                 return lhs.id > rhs.id
             }
             let displayPreferred = sortedMembers[0].preferredText
+            let displayTitle = sortedMembers.first(where: { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.title
+            let displayTitleZh = selectFirstNonEmpty(from: sortedMembers, keyPath: \.titleZh)
+            let displayPreferredZh = selectFirstNonEmpty(from: sortedMembers, keyPath: \.preferredZh)
             let recordIDs = Set(sortedMembers.compactMap { point -> String? in
                 guard let id = point.polishRecordID, !id.isEmpty else { return nil }
                 return id
             })
             let bestRationale = selectRationale(from: sortedMembers)
+            let bestRationaleZh = selectRationaleZh(from: sortedMembers)
             builtClusters.append(KnowledgeCluster(
                 kind: clusterID.kind,
                 foldKey: clusterID.foldKey,
+                displayTitle: displayTitle,
+                displayTitleZh: displayTitleZh,
                 displayPreferred: displayPreferred,
+                displayPreferredZh: displayPreferredZh,
                 frequency: recordIDs.count,
                 pointCount: sortedMembers.count,
                 rationale: bestRationale,
+                rationaleZh: bestRationaleZh,
                 members: sortedMembers
             ))
         }
@@ -194,6 +214,50 @@ public struct KnowledgeArchive: Sendable, Equatable {
 
         for member in sortedMembers {
             guard let raw = member.rationale?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty
+            else { continue }
+            let conf = member.confidence ?? -Double.infinity
+            let isBetter: Bool
+            if bestText == nil {
+                isBetter = true
+            } else if conf != bestConfidence {
+                isBetter = conf > bestConfidence
+            } else if member.createdAt != bestCreatedAt {
+                isBetter = member.createdAt > bestCreatedAt
+            } else {
+                isBetter = member.id > bestID
+            }
+            if isBetter {
+                bestText = raw
+                bestConfidence = conf
+                bestCreatedAt = member.createdAt
+                bestID = member.id
+            }
+        }
+        return bestText
+    }
+
+    private static func selectFirstNonEmpty(
+        from sortedMembers: [KnowledgePoint],
+        keyPath: KeyPath<KnowledgePoint, String?>
+    ) -> String? {
+        for member in sortedMembers {
+            if let raw = member[keyPath: keyPath]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                return raw
+            }
+        }
+        return nil
+    }
+
+    private static func selectRationaleZh(from sortedMembers: [KnowledgePoint]) -> String? {
+        var bestText: String?
+        var bestConfidence = -Double.infinity
+        var bestCreatedAt = ""
+        var bestID = ""
+
+        for member in sortedMembers {
+            guard let raw = member.rationaleZh?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty
             else { continue }
             let conf = member.confidence ?? -Double.infinity

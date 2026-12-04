@@ -20,6 +20,7 @@ enum RefineStorageChecks {
             try await v6UserVoiceProfileAndPositiveSampling()
             try await v6UserVoiceProfileMuteAntiResurrectionAndReset()
             try await v7UsageTelemetryAndPerformance()
+            try await v8BilingualKnowledgeAndAdvancedSearch()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -1236,4 +1237,147 @@ private func v7UsageTelemetryAndPerformance() async throws {
     expect(all10k.count == 10_000 && summary.totalEvents == 10_000, "10,000 events fetched and summarized")
     expect(!modelRows.isEmpty && !loopRows.isEmpty && !styleRows.isEmpty, "breakdowns non-empty")
     expect(elapsedMs < 500, "10k fetch + aggregation took \(Int(elapsedMs))ms (< 500ms)")
+}
+
+private func v8BilingualKnowledgeAndAdvancedSearch() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-tests-v8-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    let knowledge = GRDBKnowledgePointRepository(pool: manager.pool)
+
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let now = Timestamp.date(from: "2026-12-04T12:00:00Z")!
+
+    let rec1 = PolishRecord.pendingDraft(
+        sourceText: "we need sync on schedule soon",
+        polishedText: "Let's align on the timeline soon.",
+        tone: .casual,
+        targetLocale: nil,
+        provider: .openai,
+        model: "gpt-4o-mini",
+        sourceAppBundleID: "com.tinyspeck.slackmacgap",
+        sourceAppName: "Slack"
+    )
+    let adopted1 = try await records.insertAdopted(rec1, at: "2026-12-04T10:00:00Z")
+
+    let rec2 = PolishRecord.pendingDraft(
+        sourceText: "please check the latency issue",
+        polishedText: "Could you investigate the p95 latency regression?",
+        tone: .technical,
+        targetLocale: nil,
+        provider: .anthropic,
+        model: "claude-3-5-sonnet",
+        sourceAppBundleID: "com.apple.mail",
+        sourceAppName: "Mail"
+    )
+    let adopted2 = try await records.insertAdopted(rec2, at: "2026-12-01T10:00:00Z")
+
+    let kp1 = KnowledgePoint(
+        id: UUID().uuidString.lowercased(),
+        polishRecordID: adopted1.id,
+        kind: "phrasing",
+        title: "Align on timeline",
+        titleZh: "对齐时间线",
+        sourceSpan: "sync on schedule",
+        preferredText: "align on the timeline",
+        preferredZh: "就时间线达成一致",
+        rationale: "More idiomatic in team updates.",
+        rationaleZh: "在团队进度沟通中更地道自然。",
+        confidence: 0.92,
+        schemaVersion: "1",
+        extractorProvider: "openai",
+        extractorModel: "gpt-4o-mini",
+        createdAt: "2026-12-04T10:01:00Z",
+        updatedAt: "2026-12-04T10:01:00Z",
+        deletedAt: nil
+    )
+    let completed1 = try await records.completeExtraction(id: adopted1.id, points: [kp1], at: "2026-12-04T10:01:00Z")
+    expect(completed1, "completeExtraction with bilingual fields succeeds")
+
+    let fetched1 = try await knowledge.points(recordID: adopted1.id)
+    expect(fetched1.count == 1, "fetched 1 bilingual point")
+    expect(fetched1[0].titleZh == "对齐时间线", "v8 title_zh persisted")
+    expect(fetched1[0].preferredZh == "就时间线达成一致", "v8 preferred_zh persisted")
+    expect(fetched1[0].rationaleZh == "在团队进度沟通中更地道自然。", "v8 rationale_zh persisted")
+
+    // Search Chinese bilingual knowledge point
+    let zhHit = try await records.search(
+        filter: HistorySearchFilter(query: "达成一致", scope: .knowledgePoints),
+        now: now,
+        calendar: calendar,
+        limit: 20
+    )
+    expect(zhHit.map(\.id) == [adopted1.id], "Chinese knowledge point search hits record 1")
+
+    // Search by scope sourceText only
+    let srcHit = try await records.search(
+        filter: HistorySearchFilter(query: "latency", scope: .sourceText),
+        now: now,
+        calendar: calendar,
+        limit: 20
+    )
+    expect(srcHit.map(\.id) == [adopted2.id], "sourceText scope hits record 2")
+
+    // Date range filter (today)
+    let todayHit = try await records.search(
+        filter: HistorySearchFilter(dateRange: .today),
+        now: now,
+        calendar: calendar,
+        limit: 20
+    )
+    expect(todayHit.map(\.id) == [adopted1.id], "today filter excludes Dec 1 record")
+
+    // App + knowledgeKind filter
+    let comboHit = try await records.search(
+        filter: HistorySearchFilter(sourceAppBundleID: "com.tinyspeck.slackmacgap", knowledgeKind: "phrasing"),
+        now: now,
+        calendar: calendar,
+        limit: 20
+    )
+    expect(comboHit.map(\.id) == [adopted1.id], "app + knowledgeKind filter matches record 1")
+
+    // Filter facets
+    let facets = try await records.availableFilterFacets()
+    expect(facets.apps.count == 2, "facets returns 2 apps")
+    expect(facets.styles.count >= 2, "facets returns styles")
+
+    // Manual bilingual re-extraction replacement transaction
+    let replacementKP = KnowledgePoint(
+        id: UUID().uuidString.lowercased(),
+        polishRecordID: adopted1.id,
+        kind: "phrasing",
+        title: "Align on schedule",
+        titleZh: "统一排期",
+        sourceSpan: "sync on schedule",
+        preferredText: "align on the timeline",
+        preferredZh: "同步并统一时间线",
+        rationale: "Clearer ownership.",
+        rationaleZh: "表达更清晰专业。",
+        confidence: 0.95,
+        schemaVersion: "1",
+        extractorProvider: "openai",
+        extractorModel: "gpt-4o-mini",
+        createdAt: "2026-12-04T11:00:00Z",
+        updatedAt: "2026-12-04T11:00:00Z",
+        deletedAt: nil
+    )
+    let replaced = try await records.replaceExtractedPoints(id: adopted1.id, points: [replacementKP], at: "2026-12-04T11:00:00Z")
+    expect(replaced, "replaceExtractedPoints succeeds")
+    let afterReplace = try await knowledge.points(recordID: adopted1.id)
+    expect(afterReplace.count == 1 && afterReplace[0].titleZh == "统一排期", "replaced point visible and old point soft-deleted")
+
+    // Soft-deleted record excluded from advanced search
+    _ = try await records.hideRecord(id: adopted1.id, at: "2026-12-04T11:30:00Z")
+    let afterHide = try await records.search(
+        filter: HistorySearchFilter(query: "统一排期", scope: .all),
+        now: now,
+        calendar: calendar,
+        limit: 20
+    )
+    expect(afterHide.isEmpty, "hidden record excluded from advanced search")
 }

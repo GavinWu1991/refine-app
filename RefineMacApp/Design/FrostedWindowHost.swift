@@ -42,13 +42,13 @@ final class FrostedWindowHost {
         container.layer?.backgroundColor = NSColor.clear.cgColor
 
         let effectView = NSVisualEffectView(frame: container.bounds)
-        effectView.material = .underWindowBackground
+        effectView.material = .windowBackground
         effectView.blendingMode = .behindWindow
         effectView.state = .followsWindowActiveState
         effectView.autoresizingMask = [.width, .height]
         container.addSubview(effectView)
 
-        let hosting = NSHostingView(rootView: rootView)
+        let hosting = NSHostingView(rootView: FrostedWindowContentScrim { rootView })
         hosting.translatesAutoresizingMaskIntoConstraints = false
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
@@ -108,5 +108,22 @@ final class FrostedWindowHost {
             window.isOpaque = false
             window.backgroundColor = .clear
         }
+    }
+}
+
+/// Subtle adaptive semantic scrim for regular desktop windows (History, Settings).
+/// Lowers background see-through while preserving frosted-glass feel; omitted under Reduce Transparency.
+private struct FrostedWindowContentScrim<Content: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                if !reduceTransparency {
+                    Color(nsColor: .windowBackgroundColor).opacity(0.42)
+                }
+            }
     }
 }

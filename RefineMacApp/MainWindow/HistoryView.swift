@@ -43,45 +43,20 @@ private struct HistoryContent: View {
     @Bindable var viewState: HistoryViewState
     var defaultDiffMode: DiffDisplayMode
     var onOpenSettings: () -> Void
+    @FocusState private var isSearchFocused: Bool
+    @State private var customStartDate: Date = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+    @State private var customEndDate: Date = Date()
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                RefineSegmentedControl(
-                    selection: model.section,
-                    options: HistorySection.allCases.map { .init(value: $0, label: $0.title) },
-                    onSelect: { next in model.section = next }
-                )
+        HStack(spacing: 0) {
+            navigationSidebar
+                .frame(width: 192)
 
-                Spacer(minLength: 8)
-
-                HStack(spacing: 6) {
-                    Button {
-                        model.reloadCurrentSection()
-                    } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
-                            .labelStyle(.iconOnly)
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                    .help("刷新当前查看")
-
-                    Button {
-                        onOpenSettings()
-                    } label: {
-                        Label("模型与设置", systemImage: "slider.horizontal.3")
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                    .help("打开大模型配置与设置")
-                }
-            }
-            .padding(.horizontal, GlassMetrics.panelPadding)
-            .padding(.top, 6)
-            .padding(.bottom, 10)
-
-            RefineHairline()
+            Rectangle()
+                .fill(RefineTheme.divider)
+                .frame(width: 0.5)
 
             if model.section == .usage {
                 UsageDashboardView(model: model.usageDashboard)
@@ -89,11 +64,11 @@ private struct HistoryContent: View {
             } else {
                 HStack(spacing: 0) {
                     sidebar
-                        .frame(width: 296)
+                        .frame(width: 320)
                         .frame(maxHeight: .infinity)
 
                     Rectangle()
-                        .fill(Color.primary.opacity(0.08))
+                        .fill(RefineTheme.divider)
                         .frame(width: 0.5)
 
                     detailPane
@@ -102,6 +77,28 @@ private struct HistoryContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            // Hidden ⌘1–⌘4 section-switching and ⌘F search-focus shortcuts
+            HStack(spacing: 0) {
+                ForEach(HistorySection.allCases) { section in
+                    Button(section.title) {
+                        selectSection(section)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character(section.shortcutDigit)), modifiers: .command)
+                }
+                Button("聚焦搜索") {
+                    if model.section != .timeline {
+                        selectSection(.timeline)
+                    }
+                    isSearchFocused = true
+                }
+                .keyboardShortcut("f", modifiers: .command)
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .onAppear { model.onAppear() }
         .overlay(alignment: .bottom) {
             if let errorMessage = model.actionError {
@@ -134,6 +131,110 @@ private struct HistoryContent: View {
         }
     }
 
+    private var navigationSidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("历史与复盘")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(navigationSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .padding(.horizontal, GlassMetrics.panelPadding)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+
+            RefineHairline()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(HistorySectionGroup.allCases) { group in
+                        VStack(alignment: .leading, spacing: 4) {
+                            RefineSidebarGroupHeader(title: group.title)
+
+                            ForEach(group.sections) { section in
+                                RefineSidebarRow(
+                                    title: section.title,
+                                    icon: section.icon,
+                                    isSelected: model.section == section,
+                                    onSelect: { selectSection(section) }
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+            }
+            .scrollContentBackground(.hidden)
+
+            Spacer(minLength: 0)
+
+            RefineHairline()
+
+            VStack(spacing: 6) {
+                Button {
+                    model.reloadCurrentSection()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text("刷新当前视图")
+                            .font(.caption.weight(.medium))
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .help("刷新当前查看")
+
+                Button {
+                    onOpenSettings()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text("模型与设置")
+                            .font(.caption.weight(.medium))
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .help("打开大模型配置与设置")
+            }
+            .padding(10)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var navigationSubtitle: String {
+        switch model.section {
+        case .timeline:
+            return "\(model.records.count) 条润色记录"
+        case .archive:
+            return "\(model.archive.clusters.count) 组高频表达"
+        case .usage:
+            return "本地调用与 Token 统计"
+        case .hidden:
+            return "\(model.hiddenRecords.count + model.hiddenPoints.count) 项已隐藏"
+        }
+    }
+
+    private func selectSection(_ next: HistorySection) {
+        guard model.section != next else { return }
+        if reduceMotion {
+            model.section = next
+        } else {
+            withAnimation(.easeOut(duration: 0.14)) {
+                model.section = next
+            }
+        }
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
             switch model.section {
@@ -163,33 +264,66 @@ private struct HistoryContent: View {
                 }
             }
 
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                TextField("搜索润色历史或知识点…", text: $model.query)
-                    .font(.system(size: 12.5))
-                    .textFieldStyle(.plain)
-                if !model.query.isEmpty {
-                    Button {
-                        model.query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    TextField("搜索润色历史或双语知识点…", text: $model.query)
+                        .font(.system(size: 12.5))
+                        .textFieldStyle(.plain)
+                        .focused($isSearchFocused)
+                    if !model.query.isEmpty {
+                        Button {
+                            model.query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .help("清空搜索")
+                        .buttonStyle(.plain)
                     }
-                    .help("清空搜索")
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                        .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                        .strokeBorder(RefineTheme.stroke(reduceTransparency: reduceTransparency), lineWidth: 0.75)
+                }
+
+                Button {
+                    if reduceMotion {
+                        model.isAdvancedFilterExpanded.toggle()
+                    } else {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            model.isAdvancedFilterExpanded.toggle()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                            .font(.system(size: 12))
+                        if model.searchFilter.activeFilterCount > 0 {
+                            Text("\(model.searchFilter.activeFilterCount)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                        }
+                    }
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .help("展开或收起高级筛选")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
-                    .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
-                    .strokeBorder(RefineTheme.stroke(reduceTransparency: reduceTransparency), lineWidth: 0.75)
+
+            if model.isAdvancedFilterExpanded {
+                advancedFilterPanel
+            }
+
+            if model.searchFilter.activeFilterCount > 0 {
+                activeFilterChipsBar
             }
 
             RefineHairline()
@@ -203,36 +337,52 @@ private struct HistoryContent: View {
             } else if model.records.isEmpty {
                 Spacer(minLength: 16)
                 GlassCard {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "暂无历史记录" : "没有匹配的记录")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(model.searchFilter.hasActiveFilters ? "没有匹配的记录" : "暂无历史记录")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
-                        Text(model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                             ? "在任意应用中按 \(GlobalShortcutStore.current.display) 润色并采纳后，记录会自动出现在这里。"
-                             : "可以尝试更换关键词，或清空搜索条件查看全部记录。")
+                        Text(model.searchFilter.hasActiveFilters
+                             ? "当前搜索或筛选条件没有命中记录，可以调整条件或一键重置。"
+                             : "在任意应用中按 \(GlobalShortcutStore.current.display) 润色并采纳后，记录会自动出现在这里。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if model.searchFilter.hasActiveFilters {
+                            Button("重置全部筛选") {
+                                model.resetAllFilters()
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(model.records) { record in
-                            HistoryRowTile(
-                                record: record,
-                                isSelected: model.selectedID == record.id,
-                                isHovered: viewState.hoveredRecordID == record.id,
-                                onHoverChanged: { hovering in
-                                    if hovering {
-                                        viewState.hoveredRecordID = record.id
-                                    } else if viewState.hoveredRecordID == record.id {
-                                        viewState.hoveredRecordID = nil
-                                    }
-                                },
-                                onSelect: { model.selectTimelineRecord(record.id) }
-                            )
+                    LazyVStack(alignment: .leading, spacing: 8, pinnedViews: [.sectionHeaders]) {
+                        ForEach(model.timelineSections) { section in
+                            Section {
+                                ForEach(section.records) { record in
+                                    HistoryRowTile(
+                                        record: record,
+                                        isSelected: model.selectedID == record.id,
+                                        isHovered: viewState.hoveredRecordID == record.id,
+                                        onHoverChanged: { hovering in
+                                            if hovering {
+                                                viewState.hoveredRecordID = record.id
+                                            } else if viewState.hoveredRecordID == record.id {
+                                                viewState.hoveredRecordID = nil
+                                            }
+                                        },
+                                        onSelect: { model.selectTimelineRecord(record.id) }
+                                    )
+                                }
+                            } header: {
+                                TimelineDateSectionHeader(
+                                    title: section.title,
+                                    count: section.records.count
+                                )
+                            }
                         }
                     }
                     .padding(.vertical, 2)
@@ -240,6 +390,255 @@ private struct HistoryContent: View {
                 .scrollContentBackground(.hidden)
             }
         }
+    }
+
+    private var advancedFilterPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("范围")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 48, alignment: .leading)
+                Picker("范围", selection: $model.searchFilter.scope) {
+                    ForEach(HistorySearchScope.allCases) { scope in
+                        Text(scope.title).tag(scope)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 6) {
+                Text("时间")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 48, alignment: .leading)
+                Picker("时间", selection: dateRangePresetBinding) {
+                    Text("全部时间").tag("all")
+                    Text("今天").tag("today")
+                    Text("近 7 天").tag("last7")
+                    Text("近 30 天").tag("last30")
+                    Text("自定义日期").tag("custom")
+                }
+                .labelsHidden()
+                .controlSize(.small)
+            }
+
+            if case .custom = model.searchFilter.dateRange {
+                HStack(spacing: 6) {
+                    DatePicker("起", selection: $customStartDate, displayedComponents: .date)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .onChange(of: customStartDate) { _, newValue in
+                            model.searchFilter.dateRange = .custom(start: newValue, end: customEndDate)
+                        }
+                    Text("至")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    DatePicker("止", selection: $customEndDate, displayedComponents: .date)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .onChange(of: customEndDate) { _, newValue in
+                            model.searchFilter.dateRange = .custom(start: customStartDate, end: newValue)
+                        }
+                }
+                .padding(.leading, 54)
+            }
+
+            if !model.filterFacets.apps.isEmpty {
+                HStack(spacing: 6) {
+                    Text("应用")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 48, alignment: .leading)
+                    Picker("应用", selection: Binding(
+                        get: { model.searchFilter.sourceAppBundleID ?? "" },
+                        set: { model.searchFilter.sourceAppBundleID = $0.isEmpty ? nil : $0 }
+                    )) {
+                        Text("全部应用").tag("")
+                        ForEach(model.filterFacets.apps) { app in
+                            Text(app.displayName).tag(app.bundleID)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+            }
+
+            if !model.filterFacets.styles.isEmpty {
+                HStack(spacing: 6) {
+                    Text("风格")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 48, alignment: .leading)
+                    Picker("风格", selection: Binding(
+                        get: { model.searchFilter.styleFilter ?? "" },
+                        set: { model.searchFilter.styleFilter = $0.isEmpty ? nil : $0 }
+                    )) {
+                        Text("全部风格").tag("")
+                        ForEach(model.filterFacets.styles) { style in
+                            Text(style.title).tag(style.key)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text("提炼")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 48, alignment: .leading)
+                Picker("提炼", selection: Binding(
+                    get: { model.searchFilter.extractionState ?? "" },
+                    set: { model.searchFilter.extractionState = $0.isEmpty ? nil : $0 }
+                )) {
+                    Text("全部状态").tag("")
+                    Text("知识已提炼").tag(ExtractionState.succeeded)
+                    Text("提炼失败").tag(ExtractionState.failed)
+                    Text("未提炼或进行中").tag("pending_or_running")
+                }
+                .labelsHidden()
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 6) {
+                Text("知识点")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 48, alignment: .leading)
+                Picker("知识点", selection: Binding(
+                    get: { model.searchFilter.knowledgeKind ?? "" },
+                    set: { model.searchFilter.knowledgeKind = $0.isEmpty ? nil : $0 }
+                )) {
+                    Text("全部类别").tag("")
+                    ForEach(KnowledgeArchive.orderedKinds, id: \.self) { kind in
+                        Text(HistoryPresentation.knowledgeKindBilingualTitle(kind)).tag(kind)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .fill(RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .strokeBorder(RefineTheme.stroke(reduceTransparency: reduceTransparency), lineWidth: 0.75)
+        )
+    }
+
+    private var dateRangePresetBinding: Binding<String> {
+        Binding(
+            get: {
+                switch model.searchFilter.dateRange {
+                case .all: return "all"
+                case .today: return "today"
+                case .last7Days: return "last7"
+                case .last30Days: return "last30"
+                case .custom: return "custom"
+                }
+            },
+            set: { tag in
+                switch tag {
+                case "today": model.searchFilter.dateRange = .today
+                case "last7": model.searchFilter.dateRange = .last7Days
+                case "last30": model.searchFilter.dateRange = .last30Days
+                case "custom": model.searchFilter.dateRange = .custom(start: customStartDate, end: customEndDate)
+                default: model.searchFilter.dateRange = .all
+                }
+            }
+        )
+    }
+
+    private var activeFilterChipsBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if model.searchFilter.scope != .all {
+                    removableFilterChip("范围：\(model.searchFilter.scope.title)") {
+                        model.searchFilter.scope = .all
+                    }
+                }
+                if model.searchFilter.dateRange.isActive {
+                    removableFilterChip(dateRangeChipTitle) {
+                        model.searchFilter.dateRange = .all
+                    }
+                }
+                if let appID = model.searchFilter.sourceAppBundleID {
+                    let name = model.filterFacets.apps.first(where: { $0.bundleID == appID })?.displayName ?? appID
+                    removableFilterChip("应用：\(name)") {
+                        model.searchFilter.sourceAppBundleID = nil
+                    }
+                }
+                if let styleKey = model.searchFilter.styleFilter {
+                    let name = model.filterFacets.styles.first(where: { $0.key == styleKey })?.title ?? styleKey
+                    removableFilterChip("风格：\(name)") {
+                        model.searchFilter.styleFilter = nil
+                    }
+                }
+                if let state = model.searchFilter.extractionState {
+                    let label = state == "pending_or_running"
+                        ? "未提炼/进行中"
+                        : HistoryPresentation.extractionBadge(state).label
+                    removableFilterChip("提炼：\(label)") {
+                        model.searchFilter.extractionState = nil
+                    }
+                }
+                if let kind = model.searchFilter.knowledgeKind {
+                    removableFilterChip(HistoryPresentation.knowledgeKindTitle(kind)) {
+                        model.searchFilter.knowledgeKind = nil
+                    }
+                }
+                Button("重置") {
+                    model.resetAdvancedFilters()
+                }
+                .buttonStyle(.plain)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(RefineTheme.accent)
+                .padding(.horizontal, 4)
+            }
+            .padding(.vertical, 1)
+        }
+    }
+
+    private var dateRangeChipTitle: String {
+        switch model.searchFilter.dateRange {
+        case .all: return ""
+        case .today: return "今天"
+        case .last7Days: return "近 7 天"
+        case .last30Days: return "近 30 天"
+        case .custom: return "自定义日期"
+        }
+    }
+
+    private func removableFilterChip(_ text: String, onRemove: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(text)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("移除此筛选条件")
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                .fill(RefineTheme.accentSoft(reduceTransparency: reduceTransparency))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                .strokeBorder(RefineTheme.accentBorder(reduceTransparency: reduceTransparency), lineWidth: 0.75)
+        )
     }
 
     @ViewBuilder
@@ -274,6 +673,7 @@ private struct HistoryContent: View {
                 usageEvents: model.selectedRecordUsageEvents,
                 copiedTag: model.copiedTag,
                 isRetrying: model.isRetrying(recordID: record.id),
+                isReextractingBilingual: model.isReextractingBilingual(recordID: record.id),
                 viewState: viewState,
                 initialDiffMode: defaultDiffMode,
                 onCopy: { text, tag in
@@ -283,6 +683,9 @@ private struct HistoryContent: View {
                 },
                 onRetryExtraction: {
                     model.retryExtraction(for: record)
+                },
+                onReextractBilingual: {
+                    model.reextractBilingual(for: record)
                 },
                 onHideRecord: {
                     model.requestHideRecord(id: record.id)
@@ -319,8 +722,43 @@ private struct HistoryContent: View {
     }
 
     private var sidebarSubtitle: String {
-        let trimmed = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "按时间倒序展示已采纳润色" : "全文检索：\(trimmed)"
+        let trimmed = model.searchFilter.trimmedQuery
+        if !trimmed.isEmpty {
+            return "检索（\(model.searchFilter.scope.title)）：\(trimmed)"
+        }
+        if model.searchFilter.activeFilterCount > 0 {
+            return "已启用 \(model.searchFilter.activeFilterCount) 项高级筛选"
+        }
+        return "按日期分组展示已采纳润色"
+    }
+}
+
+private struct TimelineDateSectionHeader: View {
+    var title: String
+    var count: Int
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text("\(count) 条")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+            RefineHairline()
+        }
+        .background(
+            reduceTransparency
+                ? Color(nsColor: .windowBackgroundColor)
+                : Color(nsColor: .windowBackgroundColor).opacity(0.72)
+        )
     }
 }
 
@@ -355,7 +793,7 @@ private struct HistoryRowTile: View {
                                 .lineLimit(1)
                             Text("·")
                         }
-                        Text(HistoryPresentation.shortTimestamp(record.adoptedAt ?? record.createdAt))
+                        Text(TimelineDateGrouper.localTimeHHmm(for: record.adoptedAt ?? record.createdAt))
                             .monospacedDigit()
                     }
                     .font(.system(size: 10.5))
@@ -410,10 +848,12 @@ private struct HistoryDetail: View {
     var usageEvents: [LLMUsageEvent] = []
     var copiedTag: String?
     var isRetrying: Bool
+    var isReextractingBilingual: Bool = false
     @Bindable var viewState: HistoryViewState
     var initialDiffMode: DiffDisplayMode = CandidatePreferences.default.diffMode
     var onCopy: (String, String) -> Void
     var onRetryExtraction: () -> Void
+    var onReextractBilingual: () -> Void = {}
     var onHideRecord: () -> Void
     var onViewPointInArchive: (KnowledgePoint) -> Void
     var onHidePoint: (KnowledgePoint) -> Void
@@ -488,15 +928,34 @@ private struct HistoryDetail: View {
     }
 
     private var knowledgeSection: some View {
-        VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
+        let needsBilingualUpgrade = !points.isEmpty && points.contains { !$0.hasBilingualDetails }
+        return VStack(alignment: .leading, spacing: GlassMetrics.controlSpacing) {
             HStack(spacing: 6) {
-                Text("提炼的知识点")
+                Text("提炼的知识点 · Knowledge Points")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                 if !points.isEmpty {
                     Text("\(points.count) 条")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                if needsBilingualUpgrade {
+                    Button {
+                        onReextractBilingual()
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isReextractingBilingual {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
+                            Text(isReextractingBilingual ? "正在补全双语…" : "重新提炼双语")
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                    .disabled(isReextractingBilingual)
+                    .help("按需重新提炼本条记录的中英双语知识点（失败时保留原英文知识点）")
                 }
             }
             if points.isEmpty {
@@ -649,12 +1108,22 @@ private struct KnowledgePointRowView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                RefinePillTag(text: HistoryPresentation.knowledgeKindTitle(point.kind), style: .neutral)
-                Text(point.title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(RefineTheme.accent)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                RefinePillTag(
+                    text: HistoryPresentation.knowledgeKindBilingualTitle(point.kind),
+                    style: .neutral
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(point.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(RefineTheme.accent)
+                    if let titleZh = point.titleZh?.trimmingCharacters(in: .whitespacesAndNewlines), !titleZh.isEmpty {
+                        Text(titleZh)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary)
+                    }
+                }
                 Spacer(minLength: 4)
                 if let confidence = point.confidence {
                     Text(HistoryPresentation.confidenceText(confidence))
@@ -665,11 +1134,25 @@ private struct KnowledgePointRowView: View {
                 RefineIconChip(title: "隐藏", helpText: "隐藏这条知识点", action: onHidePoint)
             }
 
-            Text(point.preferredText)
-                .font(RefineTheme.Font.expandedToneText)
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Prefer")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(RefineTheme.accent)
+                    Text(point.preferredText)
+                        .font(RefineTheme.Font.expandedToneText)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let preferredZh = point.preferredZh?.trimmingCharacters(in: .whitespacesAndNewlines), !preferredZh.isEmpty {
+                    Text("中文释义：\(preferredZh)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
 
             if let span = point.sourceSpan?.trimmingCharacters(in: .whitespacesAndNewlines), !span.isEmpty {
                 Text("原文片段：\(span)")
@@ -679,15 +1162,29 @@ private struct KnowledgePointRowView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if let rationale = point.rationale?.trimmingCharacters(in: .whitespacesAndNewlines), !rationale.isEmpty {
-                Text(rationale)
-                    .font(RefineTheme.Font.hint)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            let enRationale = point.rationale?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let zhRationale = point.rationaleZh?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (enRationale != nil && !enRationale!.isEmpty) || (zhRationale != nil && !zhRationale!.isEmpty) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let enRationale, !enRationale.isEmpty {
+                        Text("Prefer 解释 (EN)：\(enRationale)")
+                            .font(RefineTheme.Font.hint)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let zhRationale, !zhRationale.isEmpty {
+                        Text("Prefer 解释 (中文)：\(zhRationale)")
+                            .font(RefineTheme.Font.hint)
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
@@ -787,6 +1284,21 @@ enum HistoryPresentation {
             return "语气"
         case "glossary":
             return "词汇对照"
+        default:
+            return kind
+        }
+    }
+
+    static func knowledgeKindBilingualTitle(_ kind: String) -> String {
+        switch kind {
+        case "term":
+            return "术语 · Term"
+        case "phrasing":
+            return "固定说法 · Phrasing"
+        case "tone":
+            return "语气 · Tone"
+        case "glossary":
+            return "词汇对照 · Glossary"
         default:
             return kind
         }

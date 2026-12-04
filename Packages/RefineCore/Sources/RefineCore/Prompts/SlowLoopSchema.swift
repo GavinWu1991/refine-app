@@ -18,16 +18,29 @@ public enum SlowLoopSchema {
                 "items": [
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["kind", "title", "source_span", "preferred_text", "rationale", "confidence"],
+                    "required": [
+                        "kind",
+                        "title",
+                        "title_zh",
+                        "source_span",
+                        "preferred_text",
+                        "preferred_zh",
+                        "rationale",
+                        "rationale_zh",
+                        "confidence",
+                    ],
                     "properties": [
                         "kind": [
                             "type": "string",
                             "enum": ["term", "phrasing", "tone", "glossary"],
                         ],
                         "title": ["type": "string"],
+                        "title_zh": ["type": "string"],
                         "source_span": ["type": "string"],
                         "preferred_text": ["type": "string"],
+                        "preferred_zh": ["type": "string"],
                         "rationale": ["type": "string"],
+                        "rationale_zh": ["type": "string"],
                         "confidence": ["type": "number"],
                     ],
                 ],
@@ -42,8 +55,13 @@ public enum SlowLoopSchema {
     Quote source_span from the draft when you have one; otherwise use an empty string.
     kind is one of: term, phrasing, tone, glossary.
     Use phrasing or glossary for recurring grammar or expression fixes. Use term only for domain terminology, and tone only for register or politeness shifts.
-    Write preferred_text as a short, reusable canonical expression, and reuse the same phrasing for the same recurring fix across messages so the archive can group them.
-    Write rationale as one concise reusable rule, or an empty string if none is needed.
+    Provide bilingual English and Simplified Chinese fields for every knowledge point:
+    - title: concise English title.
+    - title_zh: concise Simplified Chinese title corresponding to title.
+    - preferred_text: short, reusable canonical English expression; reuse the same phrasing for the same recurring fix across messages so the archive can group them.
+    - preferred_zh: concise Simplified Chinese meaning or equivalent of preferred_text, or an empty string if none is needed.
+    - rationale: one concise reusable rule in English explaining why preferred_text is preferred, or an empty string if none is needed.
+    - rationale_zh: one concise Simplified Chinese explanation of why preferred_text is preferred and when to use it, or an empty string if none is needed.
     confidence is a number from 0 to 1.
     """
 
@@ -56,10 +74,13 @@ public enum SlowLoopSchema {
       "knowledge_points": [
         {
           "kind": "term | phrasing | tone | glossary",
-          "title": "short non-empty title",
+          "title": "short non-empty English title",
+          "title_zh": "concise Simplified Chinese title",
           "source_span": "quoted span from Draft, or empty string",
-          "preferred_text": "non-empty preferred expression",
-          "rationale": "brief reason, or empty string",
+          "preferred_text": "non-empty canonical English preferred expression",
+          "preferred_zh": "concise Simplified Chinese meaning of preferred_text, or empty string",
+          "rationale": "brief English reason why preferred_text is preferred, or empty string",
+          "rationale_zh": "brief Simplified Chinese explanation why preferred_text is preferred, or empty string",
           "confidence": 0.8
         }
       ]
@@ -94,24 +115,33 @@ public enum SlowLoopSchema {
 public struct AcceptedKnowledge: Sendable, Equatable {
     public var kind: String
     public var title: String
+    public var titleZh: String?
     public var sourceSpan: String?
     public var preferredText: String
+    public var preferredZh: String?
     public var rationale: String?
+    public var rationaleZh: String?
     public var confidence: Double
 
     public init(
         kind: String,
         title: String,
+        titleZh: String? = nil,
         sourceSpan: String?,
         preferredText: String,
+        preferredZh: String? = nil,
         rationale: String?,
+        rationaleZh: String? = nil,
         confidence: Double
     ) {
         self.kind = kind
         self.title = title
+        self.titleZh = titleZh
         self.sourceSpan = sourceSpan
         self.preferredText = preferredText
+        self.preferredZh = preferredZh
         self.rationale = rationale
+        self.rationaleZh = rationaleZh
         self.confidence = confidence
     }
 }
@@ -147,14 +177,20 @@ public enum SlowLoopValidator {
                   !preferred.isEmpty,
                   let confidence = numericConfidence(object["confidence"])
             else { continue }
+            let titleZh = (object["title_zh"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             let source = (object["source_span"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let preferredZh = (object["preferred_zh"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             let rationale = (object["rationale"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let rationaleZh = (object["rationale_zh"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             accepted.append(AcceptedKnowledge(
                 kind: kind,
                 title: title,
+                titleZh: titleZh,
                 sourceSpan: source,
                 preferredText: preferred,
+                preferredZh: preferredZh,
                 rationale: rationale,
+                rationaleZh: rationaleZh,
                 confidence: confidence
             ))
         }
