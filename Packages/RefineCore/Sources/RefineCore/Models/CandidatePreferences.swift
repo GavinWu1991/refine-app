@@ -1,5 +1,17 @@
 import Foundation
 
+public struct OpeningStyleChoice: Sendable, Equatable {
+    public var styleID: String
+    public var showsRecommendation: Bool
+    public var sceneDisplayName: String?
+
+    public init(styleID: String, showsRecommendation: Bool, sceneDisplayName: String?) {
+        self.styleID = styleID
+        self.showsRecommendation = showsRecommendation
+        self.sceneDisplayName = sceneDisplayName
+    }
+}
+
 public struct CandidatePreferences: Sendable, Equatable, Codable {
     public var defaultTone: TonePreset
     public var defaultStyleID: String
@@ -7,6 +19,9 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
     public var returnCopies: Bool
     public var rememberPerApp: Bool
     public var pinSyntaxFixFirst: Bool
+    public var enableAutoSceneDetection: Bool
+    public var enableSkipDetection: Bool
+    public var sceneToneOverrides: [String: TonePreset]
     public var toneByBundleID: [String: TonePreset]
     public var styleIDByBundleID: [String: String]
 
@@ -19,6 +34,9 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         returnCopies: Bool = true,
         rememberPerApp: Bool = false,
         pinSyntaxFixFirst: Bool = false,
+        enableAutoSceneDetection: Bool = true,
+        enableSkipDetection: Bool = true,
+        sceneToneOverrides: [String: TonePreset] = [:],
         toneByBundleID: [String: TonePreset] = [:],
         styleIDByBundleID: [String: String]? = nil
     ) {
@@ -28,6 +46,9 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.returnCopies = returnCopies
         self.rememberPerApp = rememberPerApp
         self.pinSyntaxFixFirst = pinSyntaxFixFirst
+        self.enableAutoSceneDetection = enableAutoSceneDetection
+        self.enableSkipDetection = enableSkipDetection
+        self.sceneToneOverrides = sceneToneOverrides
         self.toneByBundleID = toneByBundleID
         if let styleIDByBundleID {
             self.styleIDByBundleID = styleIDByBundleID
@@ -81,6 +102,45 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         return quickCandidateIDs.first ?? PolishStyleID.technical
     }
 
+    public func openingStyle(bundleID: String?, quickCandidateIDs: [String]) -> OpeningStyleChoice {
+        let trimmed = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundle = (trimmed?.isEmpty == false) ? trimmed : nil
+        let scene = SceneToneCatalog.match(bundleID: bundle)
+
+        if let scene, let override = sceneToneOverrides[scene.id] {
+            return OpeningStyleChoice(
+                styleID: PolishStyleID.styleID(for: override),
+                showsRecommendation: false,
+                sceneDisplayName: scene.displayName
+            )
+        }
+
+        if rememberPerApp, let bundle, let remembered = styleIDByBundleID[bundle] {
+            let quick = Set(quickCandidateIDs)
+            if PolishStyleID.isBuiltin(remembered) || quick.contains(remembered) {
+                return OpeningStyleChoice(
+                    styleID: remembered,
+                    showsRecommendation: false,
+                    sceneDisplayName: scene?.displayName
+                )
+            }
+        }
+
+        if enableAutoSceneDetection, let scene {
+            return OpeningStyleChoice(
+                styleID: PolishStyleID.styleID(for: scene.recommendedTone),
+                showsRecommendation: true,
+                sceneDisplayName: scene.displayName
+            )
+        }
+
+        return OpeningStyleChoice(
+            styleID: resolvedQuickStyleID(for: nil, quickCandidateIDs: quickCandidateIDs),
+            showsRecommendation: false,
+            sceneDisplayName: nil
+        )
+    }
+
     private enum CodingKeys: String, CodingKey {
         case defaultTone
         case defaultStyleID
@@ -88,8 +148,26 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         case returnCopies
         case rememberPerApp
         case pinSyntaxFixFirst
+        case enableAutoSceneDetection
+        case enableSkipDetection
+        case sceneToneOverrides
         case toneByBundleID
         case styleIDByBundleID
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(defaultTone.rawValue, forKey: .defaultTone)
+        try container.encode(defaultStyleID, forKey: .defaultStyleID)
+        try container.encode(diffMode.rawValue, forKey: .diffMode)
+        try container.encode(returnCopies, forKey: .returnCopies)
+        try container.encode(rememberPerApp, forKey: .rememberPerApp)
+        try container.encode(pinSyntaxFixFirst, forKey: .pinSyntaxFixFirst)
+        try container.encode(enableAutoSceneDetection, forKey: .enableAutoSceneDetection)
+        try container.encode(enableSkipDetection, forKey: .enableSkipDetection)
+        try container.encode(sceneToneOverrides.mapValues(\.rawValue), forKey: .sceneToneOverrides)
+        try container.encode(toneByBundleID.mapValues(\.rawValue), forKey: .toneByBundleID)
+        try container.encode(styleIDByBundleID, forKey: .styleIDByBundleID)
     }
 
     public init(from decoder: Decoder) throws {
@@ -125,6 +203,20 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.returnCopies = (try? container?.decodeIfPresent(Bool.self, forKey: .returnCopies)) ?? defaults.returnCopies
         self.rememberPerApp = (try? container?.decodeIfPresent(Bool.self, forKey: .rememberPerApp)) ?? defaults.rememberPerApp
         self.pinSyntaxFixFirst = (try? container?.decodeIfPresent(Bool.self, forKey: .pinSyntaxFixFirst)) ?? false
+        self.enableAutoSceneDetection = (try? container?.decodeIfPresent(Bool.self, forKey: .enableAutoSceneDetection)) ?? true
+        self.enableSkipDetection = (try? container?.decodeIfPresent(Bool.self, forKey: .enableSkipDetection)) ?? true
+        var cleanedOverrides: [String: TonePreset] = [:]
+        if let rawOverrides = try? container?.decodeIfPresent([String: String].self, forKey: .sceneToneOverrides) {
+            for (appID, rawTone) in rawOverrides {
+                let trimmedID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedID.isEmpty,
+                      SceneToneCatalog.apps.contains(where: { $0.id == trimmedID }),
+                      let tone = TonePreset(rawValue: rawTone)
+                else { continue }
+                cleanedOverrides[trimmedID] = tone
+            }
+        }
+        self.sceneToneOverrides = cleanedOverrides
 
         var cleanedLegacy: [String: TonePreset] = [:]
         if let rawMap = try? container?.decodeIfPresent([String: String].self, forKey: .toneByBundleID) {

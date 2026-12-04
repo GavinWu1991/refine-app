@@ -99,6 +99,73 @@ struct GeneralSettingsView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
             }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "自动场景语气推荐",
+                description: "按前台应用选择开头的内置语气，可被手动选择、应用覆盖和记住的档取代"
+            ) {
+                Toggle("自动场景语气推荐", isOn: Binding(
+                    get: { candidatePreferences.preferences.enableAutoSceneDetection },
+                    set: { next in candidatePreferences.update { $0.enableAutoSceneDetection = next } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "地道表达自动跳过",
+                description: "原文已经通顺时直接提示无需改写，不再生成一版新文本"
+            ) {
+                Toggle("地道表达自动跳过", isOn: Binding(
+                    get: { candidatePreferences.preferences.enableSkipDetection },
+                    set: { next in candidatePreferences.update { $0.enableSkipDetection = next } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
         }
+
+        RefineSettingsGroup(icon: "app.badge", title: "场景语气") {
+            ForEach(SceneToneCatalog.apps) { app in
+                RefineSettingsRow(
+                    title: app.displayName,
+                    description: "推荐 \(app.recommendedTone.title)"
+                ) {
+                    Picker(app.displayName, selection: sceneOverrideBinding(for: app.id)) {
+                        Text("跟随推荐").tag("auto")
+                        Text(TonePreset.casual.title).tag(TonePreset.casual.rawValue)
+                        Text(TonePreset.technical.title).tag(TonePreset.technical.rawValue)
+                        Text(TonePreset.formal.title).tag(TonePreset.formal.rawValue)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 140)
+                }
+                if app.id != SceneToneCatalog.apps.last?.id {
+                    RefineHairline()
+                }
+            }
+        }
+    }
+
+    private func sceneOverrideBinding(for appID: String) -> Binding<String> {
+        Binding(
+            get: {
+                candidatePreferences.preferences.sceneToneOverrides[appID]?.rawValue ?? "auto"
+            },
+            set: { raw in
+                candidatePreferences.update { prefs in
+                    if raw == "auto" {
+                        prefs.sceneToneOverrides.removeValue(forKey: appID)
+                    } else if let tone = TonePreset(rawValue: raw) {
+                        prefs.sceneToneOverrides[appID] = tone
+                    }
+                }
+            }
+        )
     }
 }

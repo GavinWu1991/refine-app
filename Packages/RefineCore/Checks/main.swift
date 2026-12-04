@@ -60,6 +60,7 @@ enum RefineCoreChecks {
         runSyntaxFixChecks()
         await runFastLoopLatencyChecks()
         runSmartModelRoutingChecks()
+        runSceneToneAndSkipChecks()
         print("RefineCore checks passed")
     }
 }

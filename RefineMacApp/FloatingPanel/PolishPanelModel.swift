@@ -56,6 +56,11 @@ final class PolishPanelModel {
     var isRedactionPopoverPresented = false
     private(set) var phase: PanelPhase = .idle
     private(set) var coordinator = StyleSessionCoordinatorState()
+    private(set) var openingChoice: OpeningStyleChoice?
+    private var forceRewriteStyleID: String?
+    private var skipGates: [String: SkipStreamGate] = [:]
+    private var skipEligibleStyleIDs: Set<String> = []
+    private var promptVersionByStyleID: [String: String] = [:]
     private(set) var diffMode: DiffDisplayMode = CandidatePreferences.default.diffMode
     private(set) var anchor: CandidateAnchorKind = .pointer(x: 0, y: 0)
     private(set) var isExpanded = false
@@ -143,6 +148,9 @@ final class PolishPanelModel {
     }
 
     func displayText(for tab: StyleTabSession) -> String {
+        if tab.status == .skipped {
+            return sourceText
+        }
         guard let redaction = sessionRedaction, redaction.hasRedactions else {
             return tab.text
         }
@@ -203,7 +211,19 @@ final class PolishPanelModel {
         return syntaxFixSummaries[selectedStyleID]
     }
 
+    var recommendationBadgeText: String? {
+        guard let openingChoice, openingChoice.showsRecommendation, selectedStyleID == openingChoice.styleID else {
+            return nil
+        }
+        let captured = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let app = (captured?.isEmpty == false) ? captured! : (openingChoice.sceneDisplayName ?? "")
+        guard !app.isEmpty else { return nil }
+        let styleName = coordinator.catalog.style(for: openingChoice.styleID)?.name ?? "推荐"
+        return "\(app) · 推荐 \(styleName)"
+    }
+
     var hidesPrimaryAdopt: Bool {
+        if selectedTab.status == .skipped { return true }
         guard selectedStyleID == PolishStyleID.syntaxFix else { return false }
         if syntaxFixCleanNotice { return true }
         if let summary = syntaxFixSummaries[selectedStyleID], !summary.hasChanges { return true }
@@ -318,12 +338,12 @@ final class PolishPanelModel {
         }
         let nextOrigin: PolishSessionOrigin = selection.isDraft ? .draft : .selection
         let nextExpanded = selection.isDraft
-        let preferredStyleID = preferSyntaxFix
-            ? PolishStyleID.syntaxFix
-            : preferences.resolvedQuickStyleID(
-                for: selection.bundleIdentifier,
-                quickCandidateIDs: catalog.quickStyleIDs
-            )
+        let opening = preferences.openingStyle(
+            bundleID: selection.bundleIdentifier,
+            quickCandidateIDs: catalog.quickStyleIDs
+        )
+        openingChoice = preferSyntaxFix ? nil : opening
+        let preferredStyleID = preferSyntaxFix ? PolishStyleID.syntaxFix : opening.styleID
 
         sourceText = selection.text
         sessionSourceText = selection.text
@@ -375,7 +395,9 @@ final class PolishPanelModel {
 
     /// Starts one session for `selectedStyleID` only. All other tabs remain `.idle`.
     func startSession() {
+        let forcedStyleID = forceRewriteStyleID
         cancelSession()
+        forceRewriteStyleID = forcedStyleID
         if isPartialPreview {
             phase = .partialPreview
             message = "选区过长，不能当作全文润色。"
@@ -390,6 +412,17 @@ final class PolishPanelModel {
             } else if origin == .selection {
                 message = "没有可润色的文本。"
             }
+            return
+        }
+        let openingStyle = coordinator.tabsByStyleID[coordinator.selectedStyleID]?.style
+        let skipEnabled = preferences.enableSkipDetection && openingStyle?.id != PolishStyleID.syntaxFix
+        if let reason = SkipPrecheck.evaluate(
+            source: source,
+            targetLocale: openingStyle?.targetLocale,
+            forceRewrite: forceRewriteStyleID == coordinator.selectedStyleID,
+            enabled: skipEnabled
+        ) {
+            presentLocalSkip(source: source, reason: reason)
             return
         }
         let policy = routingPolicyProvider()
@@ -507,12 +540,22 @@ final class PolishPanelModel {
         usageEventIDsByStyleID.removeValue(forKey: styleID)
         let outboundSource = sessionRedaction?.redactedText ?? source
         let voiceProfileSummary = styleID == PolishStyleID.syntaxFix ? nil : voiceProfileSummaryProvider()
+        let allowsSkip = allowsSkip(for: tab.style)
+        if allowsSkip {
+            skipGates[styleID] = SkipStreamGate()
+            skipEligibleStyleIDs.insert(styleID)
+        } else {
+            skipGates.removeValue(forKey: styleID)
+            skipEligibleStyleIDs.remove(styleID)
+        }
         let composedPrompt = TabPromptComposer.compose(
             style: tab.style,
             source: outboundSource,
             targetLocaleOverride: nil,
-            voiceProfileSummary: voiceProfileSummary
+            voiceProfileSummary: voiceProfileSummary,
+            allowsSkip: allowsSkip
         )
+        promptVersionByStyleID[styleID] = StylePromptComposer.promptVersion(allowsSkip: allowsSkip)
         activeTelemetryByStyleID[styleID] = ActiveTabTelemetry(
             eventID: UUID().uuidString.lowercased(),
             requestID: UUID().uuidString.lowercased(),
@@ -528,6 +571,7 @@ final class PolishPanelModel {
             client: clientFactory(ready.wireProtocol),
             sourceText: outboundSource,
             voiceProfileSummary: voiceProfileSummary,
+            allowsSkip: allowsSkip,
             credentials: ready,
             style: tab.style,
             attempt: attempt
@@ -557,6 +601,7 @@ final class PolishPanelModel {
     /// Switches `selectedStyleID`. Cancels any active streaming on other tabs (discarding half-finished output),
     /// reuses cached `.completed` tabs with 0 requests, and lazily starts `.idle`/`.cancelled` tabs when allowed.
     func selectStyle(_ targetID: String) {
+        forceRewriteStyleID = nil
         let decision = coordinator.selectStyle(targetID)
         message = nil
         syntaxFixCleanNotice = false
@@ -668,6 +713,12 @@ final class PolishPanelModel {
         }
     }
 
+    func forceRewriteSelected() {
+        guard selectedStyleID != PolishStyleID.syntaxFix else { return }
+        forceRewriteStyleID = selectedStyleID
+        startSession()
+    }
+
     func performPrimaryAction() {
         adopt(selectedStyleID, copyOnly: primaryActionCopies)
     }
@@ -686,6 +737,7 @@ final class PolishPanelModel {
         guard adoptTask == nil else { return }
         guard let tab = coordinator.tabsByStyleID[styleID] else { return }
         guard tab.isAdoptable else {
+            if tab.status == .skipped { return }
             message = Self.blockedMessage(for: tab.status)
             return
         }
@@ -847,6 +899,8 @@ final class PolishPanelModel {
                 draft.tone = "syntax_fix"
                 draft.promptVersion = SyntaxFixPrompts.version
                 draft.styleNameSnapshot = PolishStyle.syntaxFix.name
+            } else if let version = self.promptVersionByStyleID[adoptedStyle.id] {
+                draft.promptVersion = version
             }
             do {
                 let adopted = try await AdoptPolish(records: records).execute(
@@ -894,6 +948,10 @@ final class PolishPanelModel {
         }
         styleStreamTasks.values.forEach { $0.task.cancel() }
         styleStreamTasks.removeAll()
+        skipGates.removeAll()
+        skipEligibleStyleIDs.removeAll()
+        promptVersionByStyleID.removeAll()
+        forceRewriteStyleID = nil
         flushTask?.cancel()
         flushTask = nil
         pendingEvents = []
@@ -937,6 +995,7 @@ final class PolishPanelModel {
         case .failed: "这一版没有生成成功，可以先重试。"
         case .empty: "这一版没有结果。"
         case .cancelled: "这一版已取消。"
+        case .skipped: ""
         case .completed: ""
         }
     }
@@ -956,7 +1015,8 @@ final class PolishPanelModel {
     private func receive(_ event: StyleSessionEvent) {
         guard event.sessionID == sessionID else { return }
         recordTelemetrySignal(for: event)
-        pendingEvents.append(event)
+        guard let displayEvent = displayEvent(from: event) else { return }
+        pendingEvents.append(displayEvent)
         if shouldFlushImmediately(event) {
             flushTask?.cancel()
             flushTask = nil
@@ -971,6 +1031,38 @@ final class PolishPanelModel {
                 return
             }
             self?.flush()
+        }
+    }
+
+    /// Holds a possible skip sentinel before the first character reaches the panel.
+    private func displayEvent(from event: StyleSessionEvent) -> StyleSessionEvent? {
+        if case .finished = event.kind, var gate = skipGates.removeValue(forKey: event.styleID) {
+            if gate.finish() == .modelApproved {
+                coordinator.markSkipped(styleID: event.styleID, reason: .modelApproved)
+                phase = .running
+                message = nil
+                if event.styleID == selectedStyleID {
+                    notifyCompactSizeIfNeeded()
+                }
+                return nil
+            }
+            return event
+        }
+        guard case .delta(let piece) = event.kind, var gate = skipGates[event.styleID] else {
+            return event
+        }
+        switch gate.append(piece) {
+        case .hold:
+            skipGates[event.styleID] = gate
+            return nil
+        case .reveal(let text):
+            skipGates.removeValue(forKey: event.styleID)
+            return StyleSessionEvent(
+                sessionID: event.sessionID,
+                styleID: event.styleID,
+                attempt: event.attempt,
+                kind: .delta(text)
+            )
         }
     }
 
@@ -1107,6 +1199,7 @@ final class PolishPanelModel {
         let hasHeavyEdit = selectedSyntaxFixSummary?.heavyEdit == true
         let hasExtra = syntaxFixCleanNotice
             || hasHeavyEdit
+            || tab.status == .skipped
             || (message != nil && !(message?.isEmpty ?? true))
             || !tab.missingSpans.isEmpty
         onCompactContentChanged(displayText, hasExtra)
@@ -1118,7 +1211,7 @@ final class PolishPanelModel {
         let sid = sessionID
         let redaction = sessionRedaction
         let rawSource = redaction?.redactedText ?? sessionSourceText
-        let polished = tab.text
+        let polished = substituteForceRewriteSentinel(tab.text, styleID: styleID, source: rawSource)
         let attempt = tab.attempt
         let engine = redactionEngine
         Task.detached(priority: .utility) { [weak self] in
@@ -1182,6 +1275,13 @@ final class PolishPanelModel {
             diff: diff,
             missing: missing
         )
+        if skipEligibleStyleIDs.contains(styleID), diff.isUnchanged, styleID != PolishStyleID.syntaxFix {
+            coordinator.markSkipped(styleID: styleID, reason: .noSubstantiveDiff)
+            if styleID == selectedStyleID {
+                notifyCompactSizeIfNeeded()
+            }
+            return
+        }
         if coordinator.tabsByStyleID[styleID]?.status == .completed {
             missingPlaceholdersByStyleID[styleID] = missingPlaceholders
             if let syntaxFixSummary {
@@ -1192,6 +1292,32 @@ final class PolishPanelModel {
                 notifyCompactSizeIfNeeded()
             }
         }
+    }
+
+    private func substituteForceRewriteSentinel(_ text: String, styleID: String, source: String) -> String {
+        guard forceRewriteStyleID == styleID, text == SkipStreamGate.sentinel else { return text }
+        return source
+    }
+
+    private func presentLocalSkip(source: String, reason: PolishSkipReason) {
+        let id = UUID()
+        sessionID = id
+        phase = .running
+        message = nil
+        if origin == .selection {
+            _ = coordinator.startSelectionSession(sessionID: id, sourceText: source)
+        } else {
+            _ = coordinator.triggerDraftPolish(sessionID: id, sourceText: source)
+        }
+        coordinator.markSkipped(styleID: coordinator.selectedStyleID, reason: reason)
+        notifyCompactSizeIfNeeded()
+    }
+
+    private func allowsSkip(for style: PolishStyle) -> Bool {
+        guard preferences.enableSkipDetection, style.id != PolishStyleID.syntaxFix else { return false }
+        guard forceRewriteStyleID != style.id else { return false }
+        let locale = style.targetLocale?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return locale.isEmpty || locale == "keep"
     }
 
     private func credentialsForStyle(_ styleID: String, fallback: LLMCredentials) -> LLMCredentials? {
