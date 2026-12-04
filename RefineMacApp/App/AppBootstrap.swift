@@ -146,6 +146,9 @@ final class AppBootstrap {
                 },
                 onRetryExtraction: { record, onFinished in
                     learning.retry(record: record, onFinished: onFinished)
+                },
+                onReextractBilingual: { record, onFinished in
+                    learning.reextractBilingual(record: record, onFinished: onFinished)
                 }
             )
             let keyModel = KeySetupModel(
@@ -317,6 +320,23 @@ final class LearningCoordinator {
             await MainActor.run {
                 onStateChanged()
                 onFinished()
+            }
+        }
+    }
+
+    func reextractBilingual(
+        record: PolishRecord,
+        onFinished: @escaping @MainActor @Sendable (ExtractionFailure?) -> Void
+    ) {
+        let extract = extract
+        let onStateChanged = onStateChanged
+        Task.detached(priority: .utility) {
+            let failure = await extract.reextractBilingual(record: record)
+            await MainActor.run {
+                if failure == nil {
+                    onStateChanged()
+                }
+                onFinished(failure)
             }
         }
     }

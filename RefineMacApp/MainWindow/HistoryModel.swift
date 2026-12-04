@@ -8,6 +8,24 @@ enum HistoryPhase: Equatable {
     case failed(String)
 }
 
+enum HistorySectionGroup: String, CaseIterable, Identifiable, Equatable {
+    case contentAndReview
+    case statsAndManage
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .contentAndReview: "内容与复盘"
+        case .statsAndManage: "统计与管理"
+        }
+    }
+
+    var sections: [HistorySection] {
+        HistorySection.allCases.filter { $0.group == self }
+    }
+}
+
 enum HistorySection: String, CaseIterable, Identifiable {
     case timeline
     case archive
@@ -16,12 +34,39 @@ enum HistorySection: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var group: HistorySectionGroup {
+        switch self {
+        case .timeline, .archive:
+            return .contentAndReview
+        case .usage, .hidden:
+            return .statsAndManage
+        }
+    }
+
     var title: String {
         switch self {
         case .timeline: "时间轴"
         case .archive: "英语提升档案"
         case .usage: "用量统计"
         case .hidden: "已隐藏"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .timeline: "clock"
+        case .archive: "books.vertical"
+        case .usage: "chart.bar"
+        case .hidden: "eye.slash"
+        }
+    }
+
+    var shortcutDigit: String {
+        switch self {
+        case .timeline: "1"
+        case .archive: "2"
+        case .usage: "3"
+        case .hidden: "4"
         }
     }
 }
@@ -94,11 +139,29 @@ final class HistoryModel {
     private(set) var selectedRecordUsageEvents: [LLMUsageEvent] = []
     private(set) var phase: HistoryPhase = .idle
     private(set) var pinnedRecord: PolishRecord?
-    var query = "" {
+    private(set) var filterFacets: HistoryFilterFacets = .empty
+    var isAdvancedFilterExpanded = false
+    var searchFilter = HistorySearchFilter() {
         didSet {
-            if query != oldValue {
+            if searchFilter != oldValue {
                 pinnedRecord = nil
-                reloadTimeline()
+                let queryOnlyChanged =
+                    searchFilter.query != oldValue.query
+                    && searchFilter.scope == oldValue.scope
+                    && searchFilter.dateRange == oldValue.dateRange
+                    && searchFilter.sourceAppBundleID == oldValue.sourceAppBundleID
+                    && searchFilter.styleFilter == oldValue.styleFilter
+                    && searchFilter.extractionState == oldValue.extractionState
+                    && searchFilter.knowledgeKind == oldValue.knowledgeKind
+                reloadTimeline(debounced: queryOnlyChanged)
+            }
+        }
+    }
+    var query: String {
+        get { searchFilter.query }
+        set {
+            if searchFilter.query != newValue {
+                searchFilter.query = newValue
             }
         }
     }
@@ -156,6 +219,7 @@ final class HistoryModel {
     // Shared UI state
     private(set) var copiedTag: String?
     private(set) var retryingIDs: Set<String> = []
+    private(set) var reextractingIDs: Set<String> = []
     private(set) var actionError: String?
     var pendingHide: PendingHideAction?
 
@@ -166,8 +230,10 @@ final class HistoryModel {
     private let usageEvents: (any UsageEventRepository)?
     private let prepareBeforeFirstLoad: @Sendable () async -> Void
     private let onRetryExtraction: @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void
+    private let onReextractBilingual: @MainActor (PolishRecord, @escaping @MainActor @Sendable (ExtractionFailure?) -> Void) -> Void
 
     private var loadTask: Task<Void, Never>?
+    private var facetsTask: Task<Void, Never>?
     private var pointsTask: Task<Void, Never>?
     private var usageTask: Task<Void, Never>?
     private var archiveTask: Task<Void, Never>?
@@ -177,7 +243,7 @@ final class HistoryModel {
     private var mutationTask: Task<Void, Never>?
 
     private var hasLoadedOnce = false
-    private var lastLoadedQuery = ""
+    private var lastLoadedFilter = HistorySearchFilter()
 
     init(
         repository: any PolishRecordRepository,
@@ -185,7 +251,8 @@ final class HistoryModel {
         usageEvents: (any UsageEventRepository)? = nil,
         styleNamesProvider: @escaping @MainActor () -> [String: String] = { [:] },
         prepareBeforeFirstLoad: @escaping @Sendable () async -> Void = {},
-        onRetryExtraction: @escaping @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void = { _, done in done() }
+        onRetryExtraction: @escaping @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void = { _, done in done() },
+        onReextractBilingual: @escaping @MainActor (PolishRecord, @escaping @MainActor @Sendable (ExtractionFailure?) -> Void) -> Void = { _, done in done(nil) }
     ) {
         self.repository = repository
         self.knowledge = knowledge
@@ -196,6 +263,11 @@ final class HistoryModel {
         )
         self.prepareBeforeFirstLoad = prepareBeforeFirstLoad
         self.onRetryExtraction = onRetryExtraction
+        self.onReextractBilingual = onReextractBilingual
+    }
+
+    var timelineSections: [TimelineDateSection] {
+        TimelineDateGrouper.group(records)
     }
 
     var selected: PolishRecord? {
@@ -232,6 +304,10 @@ final class HistoryModel {
         retryingIDs.contains(recordID)
     }
 
+    func isReextractingBilingual(recordID: String) -> Bool {
+        reextractingIDs.contains(recordID)
+    }
+
     func markCopied(_ tag: String) {
         copiedTag = tag
     }
@@ -240,9 +316,18 @@ final class HistoryModel {
         actionError = nil
     }
 
+    func resetAdvancedFilters() {
+        searchFilter.resetAdvancedFilters()
+    }
+
+    func resetAllFilters() {
+        searchFilter.resetAll()
+    }
+
     func onAppear() {
         if case .idle = phase {
             reloadTimeline()
+            reloadFilterFacets()
         }
     }
 
@@ -256,10 +341,28 @@ final class HistoryModel {
         }
     }
 
+    func reextractBilingual(for record: PolishRecord) {
+        guard record.extractionState == ExtractionState.succeeded,
+              !reextractingIDs.contains(record.id)
+        else { return }
+        reextractingIDs.insert(record.id)
+        actionError = nil
+        onReextractBilingual(record) { [weak self] failure in
+            guard let self else { return }
+            self.reextractingIDs.remove(record.id)
+            if let failure {
+                self.actionError = "重新提炼双语失败（原有英文知识点已保留）：\(HistoryPresentation.extractionFailureMessage(failure.rawValue))"
+            } else {
+                self.refreshPointsForSelection()
+            }
+        }
+    }
+
     /// Reloads local data for timeline and archive (and hidden if active).
     /// Triggered by toolbar refresh or background extraction completion; never triggers LLM calls.
     func reload() {
         reloadTimeline()
+        reloadFilterFacets()
         if section == .archive || archivePhase == .loaded {
             reloadArchive()
         }
@@ -276,6 +379,7 @@ final class HistoryModel {
         switch section {
         case .timeline:
             reloadTimeline()
+            reloadFilterFacets()
         case .archive:
             reloadArchive()
         case .usage:
@@ -285,26 +389,46 @@ final class HistoryModel {
         }
     }
 
-    func reloadTimeline() {
+    func reloadFilterFacets() {
+        facetsTask?.cancel()
+        facetsTask = Task { [weak self, repository] in
+            do {
+                let facets = try await repository.availableFilterFacets()
+                guard !Task.isCancelled, let self else { return }
+                self.filterFacets = facets
+            } catch {
+                // Non-fatal: keep previous facets if query fails
+            }
+        }
+    }
+
+    func reloadTimeline(debounced: Bool = false) {
         loadTask?.cancel()
-        let currentQuery = query
-        let trimmedQuery = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentFilter = searchFilter
         if phase != .loaded {
             phase = .loading
         }
         let needsPrepare = !hasLoadedOnce
         loadTask = Task { [weak self, repository, prepareBeforeFirstLoad] in
             do {
+                if debounced {
+                    try await Task.sleep(nanoseconds: 180_000_000)
+                }
                 if needsPrepare {
                     await prepareBeforeFirstLoad()
                 }
                 guard !Task.isCancelled else { return }
-                let loadedRecords = try await repository.search(currentQuery, limit: 1000)
+                let loadedRecords = try await repository.search(
+                    filter: currentFilter,
+                    now: Date(),
+                    calendar: .current,
+                    limit: 1000
+                )
                 guard !Task.isCancelled, let self else { return }
                 let isFirstLoad = !self.hasLoadedOnce
-                let clearedQuery = !self.lastLoadedQuery.isEmpty && trimmedQuery.isEmpty
+                let clearedFilters = self.lastLoadedFilter.hasActiveFilters && !currentFilter.hasActiveFilters
                 self.hasLoadedOnce = true
-                self.lastLoadedQuery = trimmedQuery
+                self.lastLoadedFilter = currentFilter
                 self.records = loadedRecords
                 if let current = self.selectedID {
                     if loadedRecords.contains(where: { $0.id == current }) {
@@ -320,7 +444,7 @@ final class HistoryModel {
                     } else {
                         self.selectedID = nil
                     }
-                } else if (isFirstLoad || clearedQuery) && trimmedQuery.isEmpty {
+                } else if (isFirstLoad || clearedFilters) && !currentFilter.hasActiveFilters {
                     self.selectedID = loadedRecords.first?.id
                 }
                 self.phase = .loaded

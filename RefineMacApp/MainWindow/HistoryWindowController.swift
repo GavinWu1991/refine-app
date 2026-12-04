@@ -6,9 +6,13 @@ import SwiftUI
 /// visible and the frosted-glass backdrop fills the entire window including the titlebar.
 @MainActor
 final class HistoryWindowController {
+    private static let autosaveName = "RefineHistoryWindow"
+    private static let defaultContentSize = NSSize(width: 1200, height: 780)
+    private static let minimumContentSize = NSSize(width: 960, height: 620)
+
     private let bootstrap: AppBootstrap
     private var host: FrostedWindowHost?
-    private var didCenter = false
+    private var didPositionInitially = false
 
     init(bootstrap: AppBootstrap) {
         self.bootstrap = bootstrap
@@ -21,9 +25,15 @@ final class HistoryWindowController {
         }
         NSApp.activate(ignoringOtherApps: true)
         host.applyAppearance()
-        if !didCenter {
-            host.window.center()
-            didCenter = true
+        if !didPositionInitially {
+            let restored = host.window.setFrameUsingName(Self.autosaveName)
+            if !restored {
+                let clamped = Self.clampedInitialSize(for: host.window.screen ?? NSScreen.main ?? NSScreen.screens.first)
+                host.window.setContentSize(clamped)
+                host.window.center()
+            }
+            host.window.setFrameAutosaveName(Self.autosaveName)
+            didPositionInitially = true
         }
         host.window.makeKeyAndOrderFront(nil)
         host.window.orderFrontRegardless()
@@ -34,13 +44,38 @@ final class HistoryWindowController {
             host.applyAppearance()
             return host
         }
+        let initialSize = Self.clampedInitialSize(for: NSScreen.main ?? NSScreen.screens.first)
+        let minSize = Self.clampedMinSize(for: NSScreen.main ?? NSScreen.screens.first)
         let created = FrostedWindowHost(
             title: "历史",
-            contentSize: NSSize(width: 940, height: 620),
-            minSize: NSSize(width: 820, height: 520),
+            contentSize: initialSize,
+            minSize: minSize,
             rootView: HistoryView(bootstrap: bootstrap)
         )
         self.host = created
         return created
+    }
+
+    static func clampedInitialSize(for screen: NSScreen?) -> NSSize {
+        guard let visible = screen?.visibleFrame else {
+            return defaultContentSize
+        }
+        let maxW = max(320, visible.width - 80)
+        let maxH = max(320, visible.height - 80)
+        let width = min(defaultContentSize.width, maxW)
+        let height = min(defaultContentSize.height, maxH)
+        return NSSize(width: floor(width), height: floor(height))
+    }
+
+    static func clampedMinSize(for screen: NSScreen?) -> NSSize {
+        guard let visible = screen?.visibleFrame else {
+            return minimumContentSize
+        }
+        let maxW = max(320, visible.width - 80)
+        let maxH = max(320, visible.height - 80)
+        return NSSize(
+            width: floor(min(minimumContentSize.width, maxW)),
+            height: floor(min(minimumContentSize.height, maxH))
+        )
     }
 }

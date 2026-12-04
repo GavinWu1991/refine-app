@@ -5,9 +5,12 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
     public var polishRecordID: String?
     public var kind: String
     public var title: String
+    public var titleZh: String?
     public var sourceSpan: String?
     public var preferredText: String
+    public var preferredZh: String?
     public var rationale: String?
+    public var rationaleZh: String?
     public var confidence: Double?
     public var schemaVersion: String
     public var extractorProvider: String?
@@ -17,14 +20,27 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
     public var deletedAt: String?
     public var deletionCause: String?
 
+    public var hasBilingualDetails: Bool {
+        let fields = [titleZh, preferredZh, rationaleZh]
+        return fields.contains { value in
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                return false
+            }
+            return !trimmed.isEmpty
+        }
+    }
+
     public init(
         id: String,
         polishRecordID: String?,
         kind: String,
         title: String,
+        titleZh: String? = nil,
         sourceSpan: String?,
         preferredText: String,
+        preferredZh: String? = nil,
         rationale: String?,
+        rationaleZh: String? = nil,
         confidence: Double?,
         schemaVersion: String,
         extractorProvider: String?,
@@ -38,9 +54,12 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
         self.polishRecordID = polishRecordID
         self.kind = kind
         self.title = title
+        self.titleZh = titleZh
         self.sourceSpan = sourceSpan
         self.preferredText = preferredText
+        self.preferredZh = preferredZh
         self.rationale = rationale
+        self.rationaleZh = rationaleZh
         self.confidence = confidence
         self.schemaVersion = schemaVersion
         self.extractorProvider = extractorProvider

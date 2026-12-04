@@ -99,6 +99,200 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
         }
     }
 
+    public func search(
+        filter: HistorySearchFilter,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        limit: Int
+    ) async throws -> [PolishRecord] {
+        var clauses: [String] = [
+            "p.deleted_at IS NULL",
+            "p.adoption_state = ?",
+        ]
+        var args: [DatabaseValueConvertible] = [AdoptionState.adopted]
+
+        if let bounds = filter.dateRange.utcBounds(now: now, calendar: calendar) {
+            clauses.append("COALESCE(p.adopted_at, p.created_at) >= ?")
+            args.append(bounds.start)
+            clauses.append("COALESCE(p.adopted_at, p.created_at) < ?")
+            args.append(bounds.end)
+        }
+
+        if let bundleID = filter.sourceAppBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !bundleID.isEmpty {
+            clauses.append("p.source_app_bundle_id = ?")
+            args.append(bundleID)
+        }
+
+        if let styleFilter = filter.styleFilter?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !styleFilter.isEmpty {
+            clauses.append("(p.style_id = ? OR p.tone = ? OR p.style_name_snapshot = ?)")
+            args.append(styleFilter)
+            args.append(styleFilter)
+            args.append(styleFilter)
+        }
+
+        if let extractionState = filter.extractionState?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !extractionState.isEmpty {
+            if extractionState == "pending_or_running" {
+                clauses.append("p.extraction_state IN (?, ?)")
+                args.append(ExtractionState.notStarted)
+                args.append(ExtractionState.running)
+            } else {
+                clauses.append("p.extraction_state = ?")
+                args.append(extractionState)
+            }
+        }
+
+        if let knowledgeKind = filter.knowledgeKind?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !knowledgeKind.isEmpty {
+            clauses.append("""
+                EXISTS (
+                    SELECT 1 FROM knowledge_points AS kp
+                    WHERE kp.polish_record_id = p.id
+                      AND kp.deleted_at IS NULL
+                      AND kp.kind = ?
+                )
+                """)
+            args.append(knowledgeKind)
+        }
+
+        let trimmedQuery = filter.trimmedQuery
+        if !trimmedQuery.isEmpty {
+            let escaped = Self.escapeLikePattern(trimmedQuery)
+            let pattern = "%\(escaped)%"
+            switch filter.scope {
+            case .sourceText:
+                clauses.append("p.source_text LIKE ? ESCAPE '\\'")
+                args.append(pattern)
+            case .polishedText:
+                clauses.append("COALESCE(p.polished_text, '') LIKE ? ESCAPE '\\'")
+                args.append(pattern)
+            case .knowledgePoints:
+                clauses.append("""
+                    EXISTS (
+                        SELECT 1 FROM knowledge_points AS kp
+                        WHERE kp.polish_record_id = p.id
+                          AND kp.deleted_at IS NULL
+                          AND (
+                              kp.title LIKE ? ESCAPE '\\'
+                              OR COALESCE(kp.title_zh, '') LIKE ? ESCAPE '\\'
+                              OR kp.preferred_text LIKE ? ESCAPE '\\'
+                              OR COALESCE(kp.preferred_zh, '') LIKE ? ESCAPE '\\'
+                              OR COALESCE(kp.rationale, '') LIKE ? ESCAPE '\\'
+                              OR COALESCE(kp.rationale_zh, '') LIKE ? ESCAPE '\\'
+                              OR COALESCE(kp.source_span, '') LIKE ? ESCAPE '\\'
+                          )
+                    )
+                    """)
+                for _ in 0..<7 {
+                    args.append(pattern)
+                }
+            case .all:
+                clauses.append("""
+                    (
+                        p.source_text LIKE ? ESCAPE '\\'
+                        OR COALESCE(p.polished_text, '') LIKE ? ESCAPE '\\'
+                        OR EXISTS (
+                            SELECT 1 FROM knowledge_points AS kp
+                            WHERE kp.polish_record_id = p.id
+                              AND kp.deleted_at IS NULL
+                              AND (
+                                  kp.title LIKE ? ESCAPE '\\'
+                                  OR COALESCE(kp.title_zh, '') LIKE ? ESCAPE '\\'
+                                  OR kp.preferred_text LIKE ? ESCAPE '\\'
+                                  OR COALESCE(kp.preferred_zh, '') LIKE ? ESCAPE '\\'
+                                  OR COALESCE(kp.rationale, '') LIKE ? ESCAPE '\\'
+                                  OR COALESCE(kp.rationale_zh, '') LIKE ? ESCAPE '\\'
+                                  OR COALESCE(kp.source_span, '') LIKE ? ESCAPE '\\'
+                              )
+                        )
+                    )
+                    """)
+                for _ in 0..<9 {
+                    args.append(pattern)
+                }
+            }
+        }
+
+        let sql = """
+            SELECT p.*
+            FROM polish_records AS p
+            WHERE \(clauses.joined(separator: " AND "))
+            ORDER BY COALESCE(p.adopted_at, p.created_at) DESC, p.id DESC
+            LIMIT ?
+            """
+        args.append(limit)
+        let statementArgs = StatementArguments(args) ?? StatementArguments()
+        return try await pool.read { db in
+            try PolishRecordRow.fetchAll(db, sql: sql, arguments: statementArgs)
+                .map { $0.toDomain() }
+        }
+    }
+
+    public func availableFilterFacets() async throws -> HistoryFilterFacets {
+        try await pool.read { db in
+            let appRows = try Row.fetchAll(db, sql: """
+                SELECT source_app_bundle_id, MAX(source_app_name) AS app_name
+                FROM polish_records
+                WHERE deleted_at IS NULL
+                  AND adoption_state = ?
+                  AND source_app_bundle_id IS NOT NULL
+                  AND TRIM(source_app_bundle_id) != ''
+                GROUP BY source_app_bundle_id
+                ORDER BY COALESCE(MAX(source_app_name), source_app_bundle_id) ASC
+                """, arguments: [AdoptionState.adopted])
+            let apps = appRows.compactMap { row -> HistoryFilterFacets.AppFacet? in
+                guard let bundleID: String = row["source_app_bundle_id"], !bundleID.isEmpty else { return nil }
+                let rawName: String? = row["app_name"]
+                let displayName = (rawName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? bundleID
+                return HistoryFilterFacets.AppFacet(bundleID: bundleID, displayName: displayName)
+            }
+
+            let styleRows = try Row.fetchAll(db, sql: """
+                SELECT DISTINCT
+                    COALESCE(NULLIF(TRIM(style_id), ''), NULLIF(TRIM(tone), '')) AS style_key,
+                    NULLIF(TRIM(style_name_snapshot), '') AS style_name
+                FROM polish_records
+                WHERE deleted_at IS NULL
+                  AND adoption_state = ?
+                  AND (
+                      (style_id IS NOT NULL AND TRIM(style_id) != '')
+                      OR (tone IS NOT NULL AND TRIM(tone) != '')
+                  )
+                ORDER BY style_key ASC
+                """, arguments: [AdoptionState.adopted])
+            var seenStyleKeys = Set<String>()
+            var styles: [HistoryFilterFacets.StyleFacet] = []
+            for row in styleRows {
+                guard let key: String = row["style_key"], !key.isEmpty, !seenStyleKeys.contains(key) else {
+                    continue
+                }
+                seenStyleKeys.insert(key)
+                let snapshot: String? = row["style_name"]
+                let title: String
+                if let snapshot, !snapshot.isEmpty {
+                    title = snapshot
+                } else if let builtin = PolishStyleID.builtinTone(for: key) {
+                    title = builtin.title
+                } else if let preset = TonePreset(rawValue: key) {
+                    title = preset.title
+                } else {
+                    title = key
+                }
+                styles.append(HistoryFilterFacets.StyleFacet(key: key, title: title))
+            }
+            return HistoryFilterFacets(apps: apps, styles: styles)
+        }
+    }
+
+    private static func escapeLikePattern(_ input: String) -> String {
+        input
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+    }
+
     public func softDelete(id: String, at timestamp: String) async throws {
         _ = try await hideRecord(id: id, at: timestamp)
     }
@@ -176,6 +370,37 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
                 WHERE id = ? AND deleted_at IS NULL AND extraction_state = ?
                 """,
                 arguments: [ExtractionState.succeeded, timestamp, id, ExtractionState.running]
+            )
+            guard db.changesCount == 1 else {
+                return false
+            }
+            try db.execute(
+                sql: """
+                UPDATE knowledge_points
+                SET deleted_at = ?, updated_at = ?, deletion_cause = ?
+                WHERE polish_record_id = ? AND deleted_at IS NULL
+                """,
+                arguments: [timestamp, timestamp, DeletionCause.replaced, id]
+            )
+            for point in points {
+                var clean = point
+                clean.deletedAt = nil
+                clean.deletionCause = nil
+                try KnowledgePointRow.fromDomain(clean).insert(db)
+            }
+            return true
+        }
+    }
+
+    public func replaceExtractedPoints(id: String, points: [KnowledgePoint], at timestamp: String) async throws -> Bool {
+        try await pool.write { db in
+            try db.execute(
+                sql: """
+                UPDATE polish_records
+                SET extraction_state = ?, extraction_error = NULL, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL
+                """,
+                arguments: [ExtractionState.succeeded, timestamp, id]
             )
             guard db.changesCount == 1 else {
                 return false
