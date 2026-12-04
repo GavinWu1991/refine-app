@@ -11,6 +11,14 @@ struct UserDefaultsProviderPreferences: Sendable {
         UserDefaults.standard.string(forKey: key("model", provider)) ?? provider.defaultModel
     }
 
+    func hasStoredBaseURL(for provider: ProviderPresetID) -> Bool {
+        UserDefaults.standard.object(forKey: key("baseURL", provider)) != nil
+    }
+
+    func hasStoredModel(for provider: ProviderPresetID) -> Bool {
+        UserDefaults.standard.object(forKey: key("model", provider)) != nil
+    }
+
     func save(baseURL: String, model: String, provider: ProviderPresetID) {
         UserDefaults.standard.set(baseURL, forKey: key("baseURL", provider))
         UserDefaults.standard.set(model, forKey: key("model", provider))

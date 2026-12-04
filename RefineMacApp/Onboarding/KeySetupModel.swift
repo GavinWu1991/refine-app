@@ -38,6 +38,8 @@ final class KeySetupModel {
     var syntaxFixFollowsFast = true
     var syntaxFixProviderID: ProviderPresetID?
     var syntaxFixModel = ""
+    var advancedSettingsExpanded = false
+    var confirmedQuickProvider: ProviderPresetID?
 
     private(set) var hasStoredKey = false
     private(set) var maskedKey = ""
@@ -401,6 +403,12 @@ final class KeySetupModel {
 
     func setFastModelOverride(_ value: String) {
         fastModelOverride = value
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            normalizeHybridForFollow()
+        } else {
+            isHybridEnabled = true
+        }
         persistRoutingChanges()
     }
 
@@ -486,15 +494,228 @@ final class KeySetupModel {
         }
     }
 
+    var quickDetection: APIKeyDetectionResult? {
+        APIKeyProviderDetector.detect(from: draftKey)
+    }
+
+    var quickPreviewProvider: ProviderPresetID? {
+        switch quickDetection {
+        case .matched(let providerID):
+            return providerID
+        case .ambiguous(let candidates):
+            guard let confirmedQuickProvider, candidates.contains(confirmedQuickProvider) else { return nil }
+            return confirmedQuickProvider
+        case .unknown:
+            guard let confirmedQuickProvider,
+                  ProviderCatalog.preset(for: confirmedQuickProvider)?.category == .cloud
+            else { return nil }
+            return confirmedQuickProvider
+        case nil:
+            return nil
+        }
+    }
+
+    var quickDisplayProvider: ProviderPresetID {
+        quickPreviewProvider ?? provider
+    }
+
+    func displayedPolishModel(for providerID: ProviderPresetID) -> String {
+        if preferences.hasStoredModel(for: providerID) {
+            return preferences.model(for: providerID)
+        }
+        return ProviderCatalog.preset(for: providerID)?.polishRecommendationID
+            ?? preferences.model(for: providerID)
+    }
+
+    var pendingExtractionRecommendation: String? {
+        guard quickPreviewProvider != nil else { return nil }
+        guard isFactoryRoutingState else { return nil }
+        let providerID = quickDisplayProvider
+        guard !preferences.hasStoredModel(for: providerID) else { return nil }
+        guard let preset = ProviderCatalog.preset(for: providerID) else { return nil }
+        let polish = preset.polishRecommendationID ?? ""
+        let extraction = preset.extractionRecommendationID ?? polish
+        guard !extraction.isEmpty, extraction != polish else { return nil }
+        return extraction
+    }
+
+    var extractionShowsRecommendation: Bool {
+        guard isHybridEnabled, slowLoopMode == .custom, let slowProviderID else { return false }
+        let owner = fastProviderID ?? provider
+        guard slowProviderID == owner else { return false }
+        guard let recommendation = ProviderCatalog.preset(for: owner)?.extractionRecommendationID else { return false }
+        return slowModelOverride.trimmingCharacters(in: .whitespacesAndNewlines) == recommendation
+    }
+
+    var savedPolishMatchesRecommendation: Bool {
+        let providerID = fastProviderID ?? provider
+        guard fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard let recommendation = ProviderCatalog.preset(for: providerID)?.polishRecommendationID else { return false }
+        return preferences.model(for: providerID) == recommendation
+    }
+
+    var polishRouteWarning: String? {
+        guard let specified = fastProviderID else { return nil }
+        guard !state(for: specified).isUsable else { return nil }
+        if let fallback = activeFastTarget?.providerID, fallback != specified {
+            return "将改用\(fallback.displayName)"
+        }
+        return "没有可用平台"
+    }
+
+    var extractionRouteWarning: String? {
+        guard isHybridEnabled, case .custom(let providerID, _) = routingPolicy.slowLoopRoute else { return nil }
+        guard !state(for: providerID).isUsable else { return nil }
+        return "提炼已暂停，不影响润色写回"
+    }
+
+    var syntaxFixRouteWarning: String? {
+        guard case .custom(let providerID, let model) = routingPolicy.syntaxFixRoute else { return nil }
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || !state(for: providerID).isUsable {
+            return "这一次语法纠错不可用"
+        }
+        return nil
+    }
+
+    var ambiguousQuickProviders: [ProviderPreset] {
+        guard case .ambiguous(let ids) = quickDetection else { return [] }
+        return ids.compactMap { ProviderCatalog.preset(for: $0) }
+    }
+
+    var unknownQuickProviders: [ProviderPreset] {
+        guard quickDetection == .unknown else { return [] }
+        return ProviderCatalog.presets(in: .cloud)
+    }
+
+    func noteDraftKeyChanged() {
+        switch quickDetection {
+        case .ambiguous(let ids):
+            if let confirmed = confirmedQuickProvider, !ids.contains(confirmed) {
+                self.confirmedQuickProvider = nil
+            }
+        case .unknown:
+            if let confirmed = confirmedQuickProvider,
+               ProviderCatalog.preset(for: confirmed)?.category != .cloud {
+                self.confirmedQuickProvider = nil
+            }
+        default:
+            self.confirmedQuickProvider = nil
+        }
+    }
+
+    func confirmQuickProvider(_ providerID: ProviderPresetID?) {
+        confirmedQuickProvider = providerID
+    }
+
+    func focusLocalModels() {
+        advancedSettingsExpanded = true
+        selectProvider(.ollama)
+    }
+
+    func useSavedPolishModel() {
+        fastModelOverride = ""
+        normalizeHybridForFollow()
+        persistRoutingChanges()
+    }
+
+    func applyPolishRecommendation() {
+        let providerID = fastProviderID ?? provider
+        guard let preset = ProviderCatalog.preset(for: providerID),
+              let recommendation = preset.polishRecommendationID,
+              !recommendation.isEmpty
+        else { return }
+        let base = preferences.hasStoredBaseURL(for: providerID)
+            ? preferences.baseURL(for: providerID)
+            : preset.defaultBaseURL.absoluteString
+        preferences.save(baseURL: base, model: recommendation, provider: providerID)
+        if provider == providerID {
+            baseURL = base
+            modelName = recommendation
+        }
+        fastProviderID = providerID
+        fastModelOverride = ""
+        normalizeHybridForFollow()
+        persistRoutingChanges()
+        setMessage("润色已改用 \(preset.displayName) 的推荐模型。", tone: .neutral)
+    }
+
+    func beginCustomPolish() {
+        let providerID = fastProviderID ?? provider
+        fastProviderID = providerID
+        if fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            fastModelOverride = preferences.model(for: providerID)
+        }
+        isHybridEnabled = true
+        persistRoutingChanges()
+    }
+
+    func setExtractionFollowPolish() {
+        slowLoopMode = .followFastLoop
+        slowProviderID = nil
+        slowModelOverride = ""
+        isHybridEnabled = !fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        persistRoutingChanges()
+    }
+
+    func setExtractionDisabled() {
+        slowLoopMode = .disabled
+        slowProviderID = nil
+        slowModelOverride = ""
+        isHybridEnabled = true
+        persistRoutingChanges()
+    }
+
+    func applyExtractionRecommendation() {
+        let providerID = fastProviderID ?? provider
+        guard let preset = ProviderCatalog.preset(for: providerID) else { return }
+        let trimmedOverride = fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let polishModel = trimmedOverride.isEmpty ? preferences.model(for: providerID) : trimmedOverride
+        let extraction = preset.extractionRecommendationID ?? polishModel
+        if extraction.isEmpty || extraction == polishModel {
+            setExtractionFollowPolish()
+            return
+        }
+        slowLoopMode = .custom
+        slowProviderID = providerID
+        slowModelOverride = extraction
+        isHybridEnabled = true
+        persistRoutingChanges()
+    }
+
+    func beginCustomExtraction() {
+        if slowProviderID == nil {
+            slowProviderID = fastProviderID ?? usableProviders.first?.id ?? provider
+        }
+        if slowModelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let slowProviderID {
+            slowModelOverride = preferences.model(for: slowProviderID)
+        }
+        slowLoopMode = .custom
+        isHybridEnabled = true
+        persistRoutingChanges()
+    }
+
     func save() async {
         guard !isChecking else { return }
+        let enteredKey = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previousProvider = provider
+        let previousPolicy = routingPolicy
+        if !enteredKey.isEmpty {
+            switch applyQuickSetup(for: enteredKey) {
+            case .rejected(let text):
+                setMessage(text, tone: .warning)
+                return
+            case .applied:
+                break
+            }
+        }
         let targetProvider = provider
         let preset = ProviderCatalog.preset(for: targetProvider) ?? currentPreset
         guard let validated = validateEndpoint(preset: preset, allowBlankLocalModel: preset.category == .local) else {
+            restoreQuickSetup(provider: previousProvider, policy: previousPolicy, draft: enteredKey)
             return
         }
 
-        let enteredKey = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let effectiveKey: String
             if !enteredKey.isEmpty {
@@ -514,6 +735,7 @@ final class KeySetupModel {
                 effectiveAPIKey: effectiveKey,
                 allowUnauthenticatedRemote: allowUnauthenticatedRemote
             ) {
+                restoreQuickSetup(provider: previousProvider, policy: previousPolicy, draft: enteredKey)
                 reportCredentialValidationError(error, preset: preset)
                 return
             }
@@ -522,6 +744,9 @@ final class KeySetupModel {
             modelName = validated.model
             preferences.save(baseURL: validated.baseURLString, model: validated.model, provider: targetProvider)
             preferences.saveAllowUnauthenticatedRemote(allowUnauthenticatedRemote, for: targetProvider)
+            if !enteredKey.isEmpty {
+                preferences.saveRoutingPolicy(routingPolicy)
+            }
             preferences.saveConnectivity(.notChecked, at: Timestamp.string(), provider: targetProvider)
             refreshProviderStates()
             draftKey = ""
@@ -540,6 +765,7 @@ final class KeySetupModel {
                 model: validated.model
             )
         } catch {
+            restoreQuickSetup(provider: previousProvider, policy: previousPolicy, draft: enteredKey)
             setMessage(userMessage(for: error), tone: .negative)
         }
     }
@@ -610,6 +836,124 @@ final class KeySetupModel {
             setMessage("已从登录钥匙串删除 \(targetProvider.displayName) 的密钥。", tone: .neutral)
         } catch {
             setMessage(userMessage(for: error), tone: .negative)
+        }
+    }
+
+    private var isFactoryRoutingState: Bool {
+        !isHybridEnabled
+            && fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && slowLoopMode == .followFastLoop
+            && syntaxFixFollowsFast
+    }
+
+    private enum QuickSetupApplication {
+        case applied
+        case rejected(String)
+    }
+
+    private func applyQuickSetup(for enteredKey: String) -> QuickSetupApplication {
+        guard let detection = APIKeyProviderDetector.detect(from: enteredKey) else {
+            return .applied
+        }
+        let target: ProviderPresetID
+        switch detection {
+        case .matched(let providerID):
+            target = providerID
+        case .ambiguous(let candidates):
+            guard let confirmedQuickProvider, candidates.contains(confirmedQuickProvider) else {
+                return .rejected("请先选定一个平台，再保存并测试。")
+            }
+            target = confirmedQuickProvider
+        case .unknown:
+            guard let confirmedQuickProvider,
+                  ProviderCatalog.preset(for: confirmedQuickProvider)?.category == .cloud
+            else {
+                return .rejected("无法识别这把密钥。请先选择一个云端平台，再保存并测试。")
+            }
+            target = confirmedQuickProvider
+        }
+
+        let preset = ProviderCatalog.preset(for: target) ?? currentPreset
+        let hadModel = preferences.hasStoredModel(for: target)
+        let hadBase = preferences.hasStoredBaseURL(for: target)
+        let factory = isFactoryRoutingState
+        provider = target
+        selectedCategory = preset.category
+        if hadBase {
+            baseURL = preferences.baseURL(for: target)
+        } else {
+            baseURL = preset.defaultBaseURL.absoluteString
+        }
+        if hadModel {
+            modelName = preferences.model(for: target)
+        } else if let polish = preset.polishRecommendationID, !polish.isEmpty {
+            modelName = polish
+        } else {
+            modelName = preferences.model(for: target)
+        }
+        allowUnauthenticatedRemote = preferences.allowUnauthenticatedRemote(for: target)
+        structuredOutputMode = preferences.structuredOutputMode(for: target)
+        discoveredModels = preferences.discoveredModels(for: target)
+        fastProviderID = target
+        if factory && !hadModel {
+            let polish = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let extraction = preset.extractionRecommendationID ?? polish
+            if !extraction.isEmpty, extraction != polish {
+                isHybridEnabled = true
+                slowLoopMode = .custom
+                slowProviderID = target
+                slowModelOverride = extraction
+            }
+        }
+        return .applied
+    }
+
+    private func restoreQuickSetup(provider previous: ProviderPresetID, policy: ModelRoutingPolicy, draft: String) {
+        isHybridEnabled = policy.isHybridEnabled
+        fastProviderID = policy.fastProviderID
+        fastModelOverride = policy.fastModelOverride ?? ""
+        switch policy.slowLoopRoute {
+        case .followFastLoop:
+            slowLoopMode = .followFastLoop
+            slowProviderID = nil
+            slowModelOverride = ""
+        case .disabled:
+            slowLoopMode = .disabled
+            slowProviderID = nil
+            slowModelOverride = ""
+        case .custom(let providerID, let model):
+            slowLoopMode = .custom
+            slowProviderID = providerID
+            slowModelOverride = model ?? ""
+        }
+        switch policy.syntaxFixRoute {
+        case .followFast:
+            syntaxFixFollowsFast = true
+            syntaxFixProviderID = nil
+            syntaxFixModel = ""
+        case .custom(let providerID, let model):
+            syntaxFixFollowsFast = false
+            syntaxFixProviderID = providerID
+            syntaxFixModel = model
+        }
+        if provider != previous {
+            provider = previous
+            selectedCategory = ProviderCatalog.preset(for: previous)?.category ?? selectedCategory
+            baseURL = preferences.baseURL(for: previous)
+            modelName = preferences.model(for: previous)
+            allowUnauthenticatedRemote = preferences.allowUnauthenticatedRemote(for: previous)
+            structuredOutputMode = preferences.structuredOutputMode(for: previous)
+            discoveredModels = preferences.discoveredModels(for: previous)
+        }
+        draftKey = draft
+    }
+
+    private func normalizeHybridForFollow() {
+        if fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && slowLoopMode == .followFastLoop {
+            isHybridEnabled = false
+            slowProviderID = nil
+            slowModelOverride = ""
         }
     }
 

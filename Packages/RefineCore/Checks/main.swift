@@ -59,6 +59,7 @@ enum RefineCoreChecks {
         runHistoryBilingualChecks()
         runSyntaxFixChecks()
         await runFastLoopLatencyChecks()
+        runSmartModelRoutingChecks()
         print("RefineCore checks passed")
     }
 }
