@@ -4,6 +4,8 @@ public enum PolishStyleID {
     public static let casual = "builtin.casual"
     public static let technical = "builtin.technical"
     public static let formal = "builtin.formal"
+    /// Reserved grammar-only action. It is not a polish style and is absent from `allBuiltins`.
+    public static let syntaxFix = "builtin.syntax-fix"
 
     public static let allBuiltins: [String] = [casual, technical, formal]
 
@@ -128,6 +130,20 @@ public struct PolishStyle: Sendable, Equatable, Identifiable, Codable {
         name: TonePreset.formal.title,
         summary: "礼貌稳重，适合跨团队、客户或汇报",
         instruction: "Courteous and professional, for managers, customers, or cross-team announcements. Complete sentences, no contractions, measured wording. Do not become verbose or add pleasantries that were not in the draft.",
+        targetLocale: nil,
+        advancedConfigJSON: nil,
+        createdAt: "1970-01-01T00:00:00Z",
+        updatedAt: "1970-01-01T00:00:00Z",
+        deletedAt: nil
+    )
+
+    /// Grammar-only action. Not included in `builtIns` and not offered as an editable style.
+    public static let syntaxFix = PolishStyle(
+        id: PolishStyleID.syntaxFix,
+        source: .builtin,
+        name: "语法纠错",
+        summary: "只改正语法和拼写",
+        instruction: "Correct grammar and spelling only. Do not rewrite for style.",
         targetLocale: nil,
         advancedConfigJSON: nil,
         createdAt: "1970-01-01T00:00:00Z",
@@ -397,6 +413,26 @@ public struct ResolvedStyleCatalog: Sendable, Equatable {
 
     public func style(for id: String) -> PolishStyle? {
         orderedStyles.first { $0.id == id }
+    }
+
+    /// Puts the grammar-only action first without dropping polish styles.
+    public func insertingSyntaxFixFirst() -> ResolvedStyleCatalog {
+        let style = PolishStyle.syntaxFix
+        var ordered = orderedStyles
+        if !ordered.contains(where: { $0.id == style.id }) {
+            ordered.insert(style, at: 0)
+        }
+        var quick = quickStyles
+        if !quick.contains(where: { $0.id == style.id }) {
+            quick.insert(style, at: 0)
+        }
+        return ResolvedStyleCatalog(
+            orderedStyles: ordered,
+            quickStyles: quick,
+            extendedStyles: extendedStyles,
+            customStyles: customStyles,
+            policy: policy
+        )
     }
 }
 

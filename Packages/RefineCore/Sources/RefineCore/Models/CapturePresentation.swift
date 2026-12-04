@@ -24,6 +24,7 @@ public enum CapturePresentation {
                 isDraft: true,
                 route: .unavailable,
                 isPartialPreview: false,
+                isWhitespaceOnly: !rawText.isEmpty,
                 anchorID: nil
             )
         }

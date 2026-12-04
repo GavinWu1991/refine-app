@@ -405,3 +405,28 @@ public struct StyleSessionCoordinatorState: Sendable, Equatable {
         return visible[nextIndex].id
     }
 }
+
+/// Picks the system prompt for one tab. Grammar correction never uses the rewrite composer or a voice profile.
+public enum TabPromptComposer {
+    public static func compose(
+        style: PolishStyle,
+        source: String,
+        targetLocaleOverride: String? = nil,
+        voiceProfileSummary: String? = nil
+    ) -> ComposedPolishPrompt {
+        if style.id == PolishStyleID.syntaxFix {
+            let userMessage = """
+            Target language: keep
+            Draft:
+            \(source)
+            """
+            return ComposedPolishPrompt(systemPrompt: SyntaxFixPrompts.system, userMessage: userMessage)
+        }
+        return StylePromptComposer.compose(
+            style: style,
+            source: source,
+            targetLocaleOverride: targetLocaleOverride,
+            voiceProfileSummary: voiceProfileSummary
+        )
+    }
+}

@@ -4,7 +4,11 @@ import Foundation
 
 public enum HotkeyManager {
     public static func onPolish(_ handler: @escaping @Sendable () -> Void) {
-        HotkeyCenter.shared.register(handler)
+        HotkeyCenter.shared.setPolishHandler(handler)
+    }
+
+    public static func onSyntaxFix(_ handler: @escaping @Sendable () -> Void) {
+        HotkeyCenter.shared.setSyntaxHandler(handler)
     }
 
     public static func reregister() {
@@ -16,34 +20,48 @@ private final class HotkeyCenter: @unchecked Sendable {
     static let shared = HotkeyCenter()
 
     private let lock = NSLock()
-    private var handler: (@Sendable () -> Void)?
-    private var hotKey: EventHotKeyRef?
+    private var polishHandler: (@Sendable () -> Void)?
+    private var syntaxHandler: (@Sendable () -> Void)?
+    private var polishHotKey: EventHotKeyRef?
+    private var syntaxHotKey: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
     private var globalKeyUp: Any?
     private var localKeyUp: Any?
-    private var isDown = false
+    private var pressedID: UInt32?
     private let signature: OSType = 0x5246_4E45
+    private let polishID: UInt32 = 1
+    private let syntaxID: UInt32 = 2
 
-    func register(_ handler: @escaping @Sendable () -> Void) {
+    func setPolishHandler(_ handler: @escaping @Sendable () -> Void) {
         lock.lock()
-        self.handler = handler
-        let alreadyRegistered = hotKey != nil
+        polishHandler = handler
         lock.unlock()
-        guard !alreadyRegistered else { return }
         installHandlerIfNeeded()
         installKeyUpMonitors()
-        registerCurrentShortcut()
+        registerPolishShortcutIfNeeded()
+    }
+
+    func setSyntaxHandler(_ handler: @escaping @Sendable () -> Void) {
+        lock.lock()
+        syntaxHandler = handler
+        lock.unlock()
+        installHandlerIfNeeded()
+        installKeyUpMonitors()
+        registerSyntaxShortcutIfNeeded()
     }
 
     func reregister() {
         lock.lock()
-        let hotKey = hotKey
-        self.hotKey = nil
+        let polish = polishHotKey
+        let syntax = syntaxHotKey
+        polishHotKey = nil
+        syntaxHotKey = nil
+        pressedID = nil
         lock.unlock()
-        if let hotKey {
-            UnregisterEventHotKey(hotKey)
-        }
-        registerCurrentShortcut()
+        if let polish { UnregisterEventHotKey(polish) }
+        if let syntax { UnregisterEventHotKey(syntax) }
+        registerPolishShortcutIfNeeded()
+        registerSyntaxShortcutIfNeeded()
     }
 
     private func installHandlerIfNeeded() {
@@ -70,20 +88,44 @@ private final class HotkeyCenter: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func registerCurrentShortcut() {
+    private func registerPolishShortcutIfNeeded() {
+        lock.lock()
+        let already = polishHotKey != nil
+        lock.unlock()
+        guard !already else { return }
         let shortcut = GlobalShortcutStore.current
         var registered: EventHotKeyRef?
         let status = RegisterEventHotKey(
             shortcut.keyCode,
             shortcut.modifiers,
-            EventHotKeyID(signature: signature, id: 1),
+            EventHotKeyID(signature: signature, id: polishID),
             GetEventDispatcherTarget(),
             0,
             &registered
         )
         guard status == noErr, let registered else { return }
         lock.lock()
-        hotKey = registered
+        polishHotKey = registered
+        lock.unlock()
+    }
+
+    private func registerSyntaxShortcutIfNeeded() {
+        lock.lock()
+        let already = syntaxHotKey != nil
+        lock.unlock()
+        guard !already, let shortcut = GlobalShortcutStore.syntaxFix else { return }
+        var registered: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            shortcut.keyCode,
+            shortcut.modifiers,
+            EventHotKeyID(signature: signature, id: syntaxID),
+            GetEventDispatcherTarget(),
+            0,
+            &registered
+        )
+        guard status == noErr, let registered else { return }
+        lock.lock()
+        syntaxHotKey = registered
         lock.unlock()
     }
 
@@ -108,11 +150,11 @@ private final class HotkeyCenter: @unchecked Sendable {
         }
         if kind == kEventHotKeyPressed {
             lock.lock()
-            isDown = true
+            pressedID = hotKeyID.id
             lock.unlock()
             return noErr
         }
-        fireIfDown()
+        fireIfPressed(hotKeyID.id)
         return noErr
     }
 
@@ -133,19 +175,29 @@ private final class HotkeyCenter: @unchecked Sendable {
     }
 
     private func noteKeyUp(_ event: NSEvent) {
-        let code = GlobalShortcutStore.current.keyCode
-        guard UInt32(event.keyCode) == code else { return }
-        fireIfDown()
+        lock.lock()
+        let pressed = pressedID
+        lock.unlock()
+        guard let pressed else { return }
+        let code = UInt32(event.keyCode)
+        switch pressed {
+        case polishID where code == GlobalShortcutStore.current.keyCode:
+            fireIfPressed(polishID)
+        case syntaxID where code == GlobalShortcutStore.syntaxFix?.keyCode:
+            fireIfPressed(syntaxID)
+        default:
+            break
+        }
     }
 
-    private func fireIfDown() {
+    private func fireIfPressed(_ id: UInt32) {
         lock.lock()
-        guard isDown else {
+        guard pressedID == id else {
             lock.unlock()
             return
         }
-        isDown = false
-        let handler = handler
+        pressedID = nil
+        let handler = id == syntaxID ? syntaxHandler : polishHandler
         lock.unlock()
         handler?()
     }

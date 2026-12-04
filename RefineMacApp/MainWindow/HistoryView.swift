@@ -1231,6 +1231,9 @@ enum HistoryPresentation {
 
     static func toneTitle(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "未指定风格" }
+        if raw == "syntax_fix" || raw == PolishStyleID.syntaxFix {
+            return "语法纠错"
+        }
         if let preset = TonePreset(rawValue: raw) {
             return preset.title
         }

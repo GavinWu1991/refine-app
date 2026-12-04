@@ -74,7 +74,7 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
         if !trimmedKey.isEmpty {
             urlRequest.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         }
-        let composed = StylePromptComposer.compose(
+        let composed = TabPromptComposer.compose(
             style: request.style,
             source: request.sourceText,
             targetLocaleOverride: request.targetLocale,
@@ -134,7 +134,7 @@ public struct AnthropicClient: PolishStreaming, Sendable {
         urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         urlRequest.setValue(request.credentials.apiKey, forHTTPHeaderField: "x-api-key")
         urlRequest.setValue(LLMHTTP.anthropicVersion, forHTTPHeaderField: "anthropic-version")
-        let composed = StylePromptComposer.compose(
+        let composed = TabPromptComposer.compose(
             style: request.style,
             source: request.sourceText,
             targetLocaleOverride: request.targetLocale,

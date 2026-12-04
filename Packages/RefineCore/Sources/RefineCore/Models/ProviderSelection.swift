@@ -81,6 +81,28 @@ public enum ProviderSelection {
         policy.isHybridEnabled && policy.slowLoopRoute == .disabled
     }
 
+    public static func resolveSyntaxFix(
+        policy: ModelRoutingPolicy,
+        states: [ProviderState]
+    ) -> SyntaxFixResolution {
+        switch policy.syntaxFixRoute {
+        case .followFast:
+            if let target = resolveFast(policy: policy, states: states) {
+                return .ready(target)
+            }
+            return .noProvider
+        case .custom(let providerID, let model):
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let state = states.first(where: { $0.provider == providerID }),
+                  state.isUsable
+            else {
+                return .unavailable
+            }
+            return .ready(ResolvedRouteTarget(providerID: providerID, modelOverride: trimmed))
+        }
+    }
+
     public static func resolveSlow(
         policy: ModelRoutingPolicy,
         fastTarget: ResolvedRouteTarget?,

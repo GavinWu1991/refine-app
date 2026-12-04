@@ -57,6 +57,7 @@ enum RefineCoreChecks {
         await runUsageTelemetryChecks()
         runBoundaryRepairChecks()
         runHistoryBilingualChecks()
+        runSyntaxFixChecks()
         print("RefineCore checks passed")
     }
 }

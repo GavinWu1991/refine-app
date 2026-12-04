@@ -4,12 +4,14 @@ public enum UsageLoopType: String, Codable, Sendable, CaseIterable, Equatable {
     case fast
     case slow
     case probe
+    case syntaxFix = "syntax_fix"
 
     public var title: String {
         switch self {
         case .fast: "快速润色 (Fast Loop)"
         case .slow: "后台提炼 (Slow Loop)"
         case .probe: "连通性测试"
+        case .syntaxFix: "语法纠错"
         }
     }
 }

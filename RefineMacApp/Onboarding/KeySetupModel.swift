@@ -35,6 +35,9 @@ final class KeySetupModel {
     var slowLoopMode: SlowLoopMode = .followFastLoop
     var slowProviderID: ProviderPresetID?
     var slowModelOverride = ""
+    var syntaxFixFollowsFast = true
+    var syntaxFixProviderID: ProviderPresetID?
+    var syntaxFixModel = ""
 
     private(set) var hasStoredKey = false
     private(set) var maskedKey = ""
@@ -55,7 +58,8 @@ final class KeySetupModel {
     private let probe = ConnectivityProbe()
     private var probeTask: Task<ConnectivityProbeResult, Never>?
     private var probeToken: UUID?
-    let shortcuts = ShortcutRecorderModel()
+    let shortcuts = ShortcutRecorderModel(slot: .polish)
+    let syntaxFixShortcuts = ShortcutRecorderModel(slot: .syntaxFix)
 
     var isChecking: Bool {
         checkingProvider != nil
@@ -110,11 +114,23 @@ final class KeySetupModel {
             }
         }
         let trimmedFast = fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let syntaxRoute: SyntaxFixRoute
+        if syntaxFixFollowsFast {
+            syntaxRoute = .followFast
+        } else if let syntaxFixProviderID {
+            syntaxRoute = .custom(
+                providerID: syntaxFixProviderID,
+                model: syntaxFixModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        } else {
+            syntaxRoute = .followFast
+        }
         return ModelRoutingPolicy(
             isHybridEnabled: isHybridEnabled,
             fastProviderID: fastProviderID,
             fastModelOverride: trimmedFast.isEmpty ? nil : trimmedFast,
-            slowLoopRoute: slowRoute
+            slowLoopRoute: slowRoute,
+            syntaxFixRoute: syntaxRoute
         )
     }
 
@@ -404,6 +420,26 @@ final class KeySetupModel {
 
     func setSlowModelOverride(_ value: String) {
         slowModelOverride = value
+        persistRoutingChanges()
+    }
+
+    func setSyntaxFixFollowsFast(_ follows: Bool) {
+        syntaxFixFollowsFast = follows
+        if !follows && syntaxFixProviderID == nil {
+            syntaxFixProviderID = usableProviders.first?.id
+        }
+        persistRoutingChanges()
+    }
+
+    func setSyntaxFixProvider(_ provider: ProviderPresetID?) {
+        syntaxFixProviderID = provider
+        syntaxFixFollowsFast = false
+        persistRoutingChanges()
+    }
+
+    func setSyntaxFixModel(_ value: String) {
+        syntaxFixModel = value
+        syntaxFixFollowsFast = false
         persistRoutingChanges()
     }
 
@@ -706,6 +742,16 @@ final class KeySetupModel {
             slowLoopMode = .custom
             slowProviderID = id
             slowModelOverride = model ?? ""
+        }
+        switch policy.syntaxFixRoute {
+        case .followFast:
+            syntaxFixFollowsFast = true
+            syntaxFixProviderID = nil
+            syntaxFixModel = ""
+        case .custom(let id, let model):
+            syntaxFixFollowsFast = false
+            syntaxFixProviderID = id
+            syntaxFixModel = model
         }
     }
 
