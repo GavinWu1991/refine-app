@@ -66,10 +66,15 @@ struct PolishPanelView: View {
     private var compactSingleRowBar: some View {
         HStack(spacing: 4) {
             RefineStylePillBar(
-                styles: model.quickStyles,
+                styles: model.visibleStyles,
                 selectedStyleID: model.selectedStyleID
             ) { styleID in
                 model.selectStyle(styleID)
+            }
+
+            if let badge = model.recommendationBadgeText {
+                GlassStatusBadge(text: badge, tone: .neutral)
+                    .accessibilityIdentifier("refine.panel.sceneBadge")
             }
 
             if model.selectedStyleID == PolishStyleID.syntaxFix {
@@ -687,6 +692,30 @@ struct PolishPanelView: View {
                 }
                 .buttonStyle(.glass)
                 .controlSize(.mini)
+            }
+        case .skipped:
+            VStack(alignment: .leading, spacing: 8) {
+                GlassNoticeBanner(
+                    "表达已很地道，无需改写",
+                    tone: .positive,
+                    icon: "checkmark.circle"
+                ) {
+                    Button("仍要润色") {
+                        model.forceRewriteSelected()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                    .accessibilityIdentifier("refine.panel.forceRewrite")
+                }
+                Text("未发现语法或语气问题")
+                    .font(RefineTheme.Font.hint)
+                    .foregroundStyle(.secondary)
+                Text(visibleText)
+                    .font(font)
+                    .foregroundStyle(.primary)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("refine.panel.body")
             }
         }
     }

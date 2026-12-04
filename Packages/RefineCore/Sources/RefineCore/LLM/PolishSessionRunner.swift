@@ -53,6 +53,7 @@ public struct PolishSessionRunner: Sendable {
         sourceText: String,
         targetLocale: String? = nil,
         voiceProfileSummary: String? = nil,
+        allowsSkip: Bool = false,
         credentials: LLMCredentials,
         style: PolishStyle,
         attempt: Int = 1
@@ -64,6 +65,7 @@ public struct PolishSessionRunner: Sendable {
                     style: style,
                     targetLocale: targetLocale,
                     voiceProfileSummary: voiceProfileSummary,
+                    allowsSkip: allowsSkip,
                     credentials: credentials
                 )
                 await Self.runSingleStyle(

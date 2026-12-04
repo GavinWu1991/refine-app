@@ -7,6 +7,7 @@ public enum StyleTabStatus: Sendable, Equatable {
     case failed(PolishFailure)
     case empty
     case cancelled
+    case skipped
 }
 
 public struct StyleSessionEvent: Sendable, Equatable {
@@ -40,6 +41,7 @@ public struct StyleTabSession: Sendable, Equatable, Identifiable {
     public private(set) var truncated: Bool
     public var diff: WordDiff?
     public var missingSpans: [ProtectedSpan]
+    public private(set) var skipReason: PolishSkipReason?
 
     public init(style: PolishStyle) {
         self.style = style
@@ -49,6 +51,7 @@ public struct StyleTabSession: Sendable, Equatable, Identifiable {
         self.truncated = false
         self.diff = nil
         self.missingSpans = []
+        self.skipReason = nil
     }
 
     public var isAdoptable: Bool {
@@ -66,7 +69,8 @@ public struct StyleTabSession: Sendable, Equatable, Identifiable {
     public mutating func apply(_ event: StyleSessionEvent) -> Bool {
         guard event.styleID == style.id,
               event.attempt == attempt,
-              status != .cancelled
+              status != .cancelled,
+              status != .skipped
         else {
             return false
         }
@@ -104,6 +108,16 @@ public struct StyleTabSession: Sendable, Equatable, Identifiable {
         truncated = false
         diff = nil
         missingSpans = []
+        skipReason = nil
+    }
+
+    public mutating func markSkipped(_ reason: PolishSkipReason) {
+        status = .skipped
+        skipReason = reason
+        text = ""
+        truncated = false
+        diff = nil
+        missingSpans = []
     }
 
     public mutating func markCancelled() {
@@ -117,7 +131,8 @@ public struct StyleTabSession: Sendable, Equatable, Identifiable {
             truncated = false
             diff = nil
             missingSpans = []
-        case .completed, .failed, .empty, .cancelled:
+            skipReason = nil
+        case .completed, .failed, .empty, .cancelled, .skipped:
             break
         }
     }
@@ -129,6 +144,7 @@ public struct StyleTabSession: Sendable, Equatable, Identifiable {
         truncated = false
         diff = nil
         missingSpans = []
+        skipReason = nil
     }
 
     mutating func replaceCompletedText(_ repaired: String) {
@@ -156,6 +172,7 @@ public struct StyleSessionCoordinatorState: Sendable, Equatable {
     public private(set) var tabsByStyleID: [String: StyleTabSession]
     public private(set) var frozenSourceText: String
     public private(set) var hasTriggeredDraftPolish: Bool
+    public private(set) var sessionPinnedStyleID: String?
 
     public init(
         origin: PolishSessionOrigin = .selection,
@@ -171,13 +188,23 @@ public struct StyleSessionCoordinatorState: Sendable, Equatable {
         self.selectedStyleID = selectedStyleID
         self.frozenSourceText = frozenSourceText
         self.hasTriggeredDraftPolish = false
+        self.sessionPinnedStyleID = nil
         self.tabsByStyleID = Dictionary(
             uniqueKeysWithValues: catalog.orderedStyles.map { ($0.id, StyleTabSession(style: $0)) }
         )
     }
 
     public var visibleStyles: [PolishStyle] {
-        isExpanded ? catalog.orderedStyles : catalog.quickStyles
+        if isExpanded {
+            return catalog.orderedStyles
+        }
+        guard let pinned = sessionPinnedStyleID,
+              let style = catalog.style(for: pinned),
+              !catalog.quickStyles.contains(where: { $0.id == pinned })
+        else {
+            return catalog.quickStyles
+        }
+        return [style] + catalog.quickStyles
     }
 
     public var selectedTab: StyleTabSession {
@@ -204,10 +231,16 @@ public struct StyleSessionCoordinatorState: Sendable, Equatable {
         self.tabsByStyleID = Dictionary(
             uniqueKeysWithValues: catalog.orderedStyles.map { ($0.id, StyleTabSession(style: $0)) }
         )
-        let allowed = isExpanded ? catalog.orderedStyles : catalog.quickStyles
-        if allowed.contains(where: { $0.id == preferredStyleID }) {
+        self.sessionPinnedStyleID = nil
+        let inOrdered = catalog.orderedStyles.contains { $0.id == preferredStyleID }
+        let inQuick = catalog.quickStyles.contains { $0.id == preferredStyleID }
+        if !isExpanded, inOrdered, !inQuick {
+            self.sessionPinnedStyleID = preferredStyleID
+            self.selectedStyleID = preferredStyleID
+        } else if (isExpanded ? catalog.orderedStyles : catalog.quickStyles).contains(where: { $0.id == preferredStyleID }) {
             self.selectedStyleID = preferredStyleID
         } else {
+            let allowed = isExpanded ? catalog.orderedStyles : catalog.quickStyles
             self.selectedStyleID = allowed.first?.id ?? catalog.orderedStyles.first?.id ?? PolishStyleID.technical
         }
     }
@@ -220,7 +253,7 @@ public struct StyleSessionCoordinatorState: Sendable, Equatable {
         for style in catalog.orderedStyles {
             tabsByStyleID[style.id] = StyleTabSession(style: style)
         }
-        if !catalog.quickStyles.contains(where: { $0.id == selectedStyleID }) {
+        if !visibleStyles.contains(where: { $0.id == selectedStyleID }) {
             selectedStyleID = catalog.quickStyles.first?.id ?? catalog.orderedStyles.first?.id ?? PolishStyleID.technical
         }
         tabsByStyleID[selectedStyleID]?.beginAttempt(nextAttempt: 1)
@@ -239,7 +272,7 @@ public struct StyleSessionCoordinatorState: Sendable, Equatable {
     public mutating func collapse(preferredQuickID: String? = nil) -> StyleTabSwitchDecision {
         isExpanded = false
         let quickIDs = catalog.quickStyleIDs
-        guard !quickIDs.contains(selectedStyleID) else {
+        guard !quickIDs.contains(selectedStyleID), selectedStyleID != sessionPinnedStyleID else {
             return StyleTabSwitchDecision()
         }
         let targetID: String
@@ -284,9 +317,20 @@ public struct StyleSessionCoordinatorState: Sendable, Equatable {
             targetTab.beginAttempt()
             tabsByStyleID[targetID] = targetTab
             return StyleTabSwitchDecision(cancelStyleIDs: cancelled, startStyleID: targetID)
-        case .streaming, .completed, .failed, .empty:
+        case .streaming, .completed, .failed, .empty, .skipped:
             return StyleTabSwitchDecision(cancelStyleIDs: cancelled, startStyleID: nil)
         }
+    }
+
+    public mutating func markSkipped(styleID: String, reason: PolishSkipReason) {
+        tabsByStyleID[styleID]?.markSkipped(reason)
+    }
+
+    public mutating func forceRestart(_ styleID: String) -> String? {
+        guard var tab = tabsByStyleID[styleID] else { return nil }
+        tab.beginAttempt()
+        tabsByStyleID[styleID] = tab
+        return styleID
     }
 
     public mutating func retry(_ styleID: String) -> String? {
@@ -412,7 +456,8 @@ public enum TabPromptComposer {
         style: PolishStyle,
         source: String,
         targetLocaleOverride: String? = nil,
-        voiceProfileSummary: String? = nil
+        voiceProfileSummary: String? = nil,
+        allowsSkip: Bool = false
     ) -> ComposedPolishPrompt {
         if style.id == PolishStyleID.syntaxFix {
             let userMessage = """
@@ -426,7 +471,8 @@ public enum TabPromptComposer {
             style: style,
             source: source,
             targetLocaleOverride: targetLocaleOverride,
-            voiceProfileSummary: voiceProfileSummary
+            voiceProfileSummary: voiceProfileSummary,
+            allowsSkip: allowsSkip
         )
     }
 }

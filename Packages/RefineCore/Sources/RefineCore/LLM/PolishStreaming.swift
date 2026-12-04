@@ -5,6 +5,7 @@ public struct PolishRequest: Sendable {
     public var style: PolishStyle
     public var targetLocale: String?
     public var voiceProfileSummary: String?
+    public var allowsSkip: Bool
     public var credentials: LLMCredentials
 
     public var tone: TonePreset {
@@ -16,12 +17,14 @@ public struct PolishRequest: Sendable {
         style: PolishStyle,
         targetLocale: String?,
         voiceProfileSummary: String? = nil,
+        allowsSkip: Bool = false,
         credentials: LLMCredentials
     ) {
         self.sourceText = sourceText
         self.style = style
         self.targetLocale = targetLocale
         self.voiceProfileSummary = voiceProfileSummary
+        self.allowsSkip = allowsSkip
         self.credentials = credentials
     }
 
@@ -78,7 +81,8 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
             style: request.style,
             source: request.sourceText,
             targetLocaleOverride: request.targetLocale,
-            voiceProfileSummary: request.voiceProfileSummary
+            voiceProfileSummary: request.voiceProfileSummary,
+            allowsSkip: request.allowsSkip
         )
         var streamOptions: [String: Any] = ["include_usage": true]
         if request.credentials.supportsStreamObfuscationOption {
@@ -138,7 +142,8 @@ public struct AnthropicClient: PolishStreaming, Sendable {
             style: request.style,
             source: request.sourceText,
             targetLocaleOverride: request.targetLocale,
-            voiceProfileSummary: request.voiceProfileSummary
+            voiceProfileSummary: request.voiceProfileSummary,
+            allowsSkip: request.allowsSkip
         )
         let body: [String: Any] = [
             "model": request.credentials.model,

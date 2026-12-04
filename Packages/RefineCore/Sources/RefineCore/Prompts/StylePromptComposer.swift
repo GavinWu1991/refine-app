@@ -11,11 +11,16 @@ public struct ComposedPolishPrompt: Sendable, Equatable {
 }
 
 public enum StylePromptComposer {
+    public static func promptVersion(allowsSkip: Bool) -> String {
+        allowsSkip ? "fast-loop-v9" : FastLoopPrompts.version
+    }
+
     public static func compose(
         style: PolishStyle,
         source: String,
         targetLocaleOverride: String? = nil,
-        voiceProfileSummary: String? = nil
+        voiceProfileSummary: String? = nil,
+        allowsSkip: Bool = false
     ) -> ComposedPolishPrompt {
         let trimmedDirective = style.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         let styleLabel = style.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -37,6 +42,10 @@ public enum StylePromptComposer {
             When compatible with natural, idiomatic grammar and the active style directive above, lean toward these habitual preferences:
             \(normalizedVoice)
             """
+        }
+
+        if allowsSkip {
+            systemPrompt += "\n\n\(FastLoopPrompts.skipRule)"
         }
 
         let effectiveLocale = normalizedLocale(style.targetLocale)

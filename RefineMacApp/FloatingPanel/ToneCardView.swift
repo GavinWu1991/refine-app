@@ -39,6 +39,10 @@ struct ToneCardView: View {
             Text(placeholder)
                 .font(.body)
                 .foregroundStyle(.secondary)
+        } else if card.text == SkipStreamGate.sentinel {
+            Text("表达已很地道，无需改写")
+                .font(.body)
+                .foregroundStyle(.secondary)
         } else {
             Text(card.text)
                 .font(.body)

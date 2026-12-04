@@ -412,7 +412,7 @@ struct RefineStyleTabBar: View {
             Circle()
                 .fill(RefineTheme.accent)
                 .frame(width: 5.5, height: 5.5)
-        case .completed:
+        case .completed, .skipped:
             Circle()
                 .fill(Color.green.opacity(0.85))
                 .frame(width: 5, height: 5)

@@ -179,8 +179,8 @@ enum RefineAppChecks {
         let persisted = await waitUntil { records1.records.count == 1 && adoptedRecords.count == 1 }
         expect(persisted, "successful replace must persist 1 record")
         expect(replacer1.calls.first?.text == "  Done.\n", "written text preserves frame and single trailing newline")
-        expect(records1.records.first?.promptVersion == FastLoopPrompts.version, "record uses active prompt version")
-        expect(records1.records.first?.promptVersion == "fast-loop-v8", "prompt version is fast-loop-v8")
+        expect(records1.records.first?.promptVersion == StylePromptComposer.promptVersion(allowsSkip: true), "record uses the skip-capable prompt version")
+        expect(records1.records.first?.promptVersion == "fast-loop-v9", "default polish stores fast-loop-v9")
 
         // 2. `.unconfirmed` drift writes 0 records and does not copy.
         let stream2 = FakePolishStream()

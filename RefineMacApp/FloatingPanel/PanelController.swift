@@ -31,7 +31,7 @@ final class PanelController {
             model.origin == .draft
         }
         monitor.maxStyleShortcutCount = {
-            model.isExpanded ? min(8, model.orderedStyles.count) : min(3, model.quickStyles.count)
+            model.isExpanded ? min(8, model.orderedStyles.count) : min(8, model.visibleStyles.count)
         }
         monitor.onDismiss = {
             controller.dismiss()
@@ -56,6 +56,9 @@ final class PanelController {
         }
         monitor.onToggleExpand = {
             model.toggleExpanded()
+        }
+        monitor.onForceRewrite = {
+            model.forceRewriteSelected()
         }
         model.onAdoptedDismiss = { toast, anchor in
             controller.dismissWithToast(toast, at: anchor)

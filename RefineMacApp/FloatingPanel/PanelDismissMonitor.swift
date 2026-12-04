@@ -20,6 +20,7 @@ final class PanelDismissMonitor: NSObject {
     var onDraftCommandReturn: () -> Void = {}
     var onCycleDiffMode: () -> Void = {}
     var onToggleExpand: () -> Void = {}
+    var onForceRewrite: () -> Void = {}
 
     private weak var panel: FloatingPanel?
     private var isActive = false
@@ -138,6 +139,14 @@ final class PanelDismissMonitor: NSObject {
                 }
                 return true
             }
+            if keyCode == Int64(Self.forceRewriteKeyCode) {
+                let isRepeat = swallowedKeyUps.contains(keyCode)
+                swallowedKeyUps.insert(keyCode)
+                if !isRepeat {
+                    onForceRewrite()
+                }
+                return true
+            }
         }
 
         // Cmd+1..8 selects style tab within active slot limit (never adopts).
@@ -237,6 +246,7 @@ final class PanelDismissMonitor: NSObject {
     private static let tabKeyCode: UInt16 = 48
     private static let diffKeyCode: UInt16 = 2
     private static let expandKeyCode: UInt16 = 14
+    private static let forceRewriteKeyCode: UInt16 = 15
     /// ANSI key codes for 1 through 8 in slot order.
     private static let styleKeyCodes: [Int64] = [18, 19, 20, 21, 23, 22, 26, 28]
 }
