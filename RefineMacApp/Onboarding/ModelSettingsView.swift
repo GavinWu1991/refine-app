@@ -7,9 +7,23 @@ struct ModelSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
-            providerSelectorCard
-            modelConnectionCard
-            providerRoutingCard
+            quickSetupCard
+            DisclosureGroup(isExpanded: $model.advancedSettingsExpanded) {
+                VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
+                    taskRoutesCard
+                    providerSelectorCard
+                    modelConnectionCard
+                }
+                .padding(.top, 8)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("高级设置")
+                        .font(.body.weight(.semibold))
+                    Text("分任务指定模型、自定义端点与协议兼容")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -64,7 +78,7 @@ struct ModelSettingsView: View {
 
                 if model.currentPreset.category == .local {
                     GlassNoticeBanner(
-                        "1.5B–3B 本地小模型适合低延迟离线快速润色（Fast Loop）；结构化后台提炼（Slow Loop）稳定性弱于大模型，建议在下方开启「高级混合路由」搭配云端模型或关闭后台提炼。",
+                        "1.5B–3B 本地小模型适合低延迟离线快速润色。结构化后台提炼稳定性弱于大模型，可在「按任务指定模型」里改用云端模型，或关闭后台提炼。",
                         tone: .neutral,
                         icon: "cpu"
                     )
@@ -245,155 +259,311 @@ struct ModelSettingsView: View {
         }
     }
 
-    private var providerRoutingCard: some View {
-        RefineSettingsGroup(icon: "arrow.triangle.branch", title: "模型路由") {
-            RefineSettingsRow(
-                title: model.isHybridEnabled ? "快速润色（Fast Loop）" : "当前主用平台",
-                description: model.isHybridEnabled
-                    ? "控制实时候选框流式润色使用的模型通道"
-                    : "自动选择最近连通可用的平台，或手动指定主用平台"
-            ) {
-                Picker("主用平台", selection: Binding(
-                    get: { model.fastProviderID },
-                    set: { model.setPreferredProvider($0) }
-                )) {
-                    Text("自动").tag(ProviderPresetID?.none)
-                    ForEach(model.routeOptions(including: model.fastProviderID)) { preset in
-                        Text(preset.displayName).tag(ProviderPresetID?.some(preset.id))
-                    }
+    private var quickSetupCard: some View {
+        RefineSettingsGroup(icon: "key", title: "快速配置") {
+            VStack(alignment: .leading, spacing: 10) {
+                LabeledFieldRow(title: "API Key") {
+                    SecureField(apiKeyPlaceholder, text: $model.draftKey)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(model.isChecking)
+                        .onChange(of: model.draftKey) { _, _ in
+                            model.noteDraftKeyChanged()
+                        }
                 }
-                .labelsHidden()
-                .frame(width: 170)
-            }
 
-            RefineHairline()
+                HStack(spacing: 8) {
+                    quickDetectionBadge
+                    if model.quickPreviewProvider != nil || model.quickDetection == nil {
+                        Text(model.quickDisplayProvider.displayName)
+                            .font(.callout.weight(.semibold))
+                    }
+                    Spacer(minLength: 8)
+                    GlassStatusBadge(
+                        text: model.isCheckingCurrentProvider ? "测试中…" : model.statusLabel(for: model.quickDisplayProvider),
+                        tone: model.isCheckingCurrentProvider ? .neutral : model.statusTone(for: model.quickDisplayProvider),
+                        isBusy: model.isCheckingCurrentProvider && model.provider == model.quickDisplayProvider
+                    )
+                }
 
-            RefineSettingsRow(
-                title: "高级混合路由",
-                description: "分别指定快速润色（Fast Loop）与后台复盘提炼（Slow Loop）"
-            ) {
-                Toggle("高级混合路由", isOn: Binding(
-                    get: { model.isHybridEnabled },
-                    set: { model.setHybridEnabled($0) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-            }
+                Text("润色模型：\(model.displayedPolishModel(for: model.quickDisplayProvider))")
+                    .font(.callout)
+                    .foregroundStyle(.primary)
 
-            RefineHairline()
+                if let extraction = model.pendingExtractionRecommendation {
+                    Text("提炼模型：\(extraction)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
 
-            RefineSettingsRow(
-                title: "语法纠错模型",
-                description: "默认跟随快速润色。单独指定只作用于语法纠错"
-            ) {
-                Toggle("跟随快速润色", isOn: Binding(
-                    get: { model.syntaxFixFollowsFast },
-                    set: { model.setSyntaxFixFollowsFast($0) }
-                ))
-                .toggleStyle(.switch)
-            }
-
-            if !model.syntaxFixFollowsFast {
-                RefineHairline()
-
-                RefineSettingsRow(title: "语法纠错平台") {
-                    Picker("语法纠错平台", selection: Binding(
-                        get: { model.syntaxFixProviderID },
-                        set: { model.setSyntaxFixProvider($0) }
+                if !model.ambiguousQuickProviders.isEmpty {
+                    Picker("选择平台", selection: Binding(
+                        get: { model.confirmedQuickProvider },
+                        set: { model.confirmQuickProvider($0) }
                     )) {
-                        Text("请选择已配置平台").tag(ProviderPresetID?.none)
-                        ForEach(model.routeOptions(including: model.syntaxFixProviderID)) { preset in
+                        Text("请选择").tag(ProviderPresetID?.none)
+                        ForEach(model.ambiguousQuickProviders) { preset in
                             Text(preset.displayName).tag(ProviderPresetID?.some(preset.id))
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 180)
                 }
 
-                RefineHairline()
-
-                RefineSettingsRow(
-                    title: "语法纠错模型名",
-                    description: "必须填写。留空则继续跟随快速润色"
-                ) {
-                    TextField(
-                        "模型名",
-                        text: Binding(
-                            get: { model.syntaxFixModel },
-                            set: { model.setSyntaxFixModel($0) }
-                        )
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 180)
-                }
-            }
-
-            if model.isHybridEnabled {
-                RefineHairline()
-
-                RefineSettingsRow(
-                    title: "Fast 模型覆写",
-                    description: "留空则跟随上方主用平台当前配置的模型"
-                ) {
-                    TextField(
-                        "跟随平台配置",
-                        text: Binding(
-                            get: { model.fastModelOverride },
-                            set: { model.setFastModelOverride($0) }
-                        )
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 180)
+                if !model.unknownQuickProviders.isEmpty {
+                    Picker("选择云端平台", selection: Binding(
+                        get: { model.confirmedQuickProvider },
+                        set: { model.confirmQuickProvider($0) }
+                    )) {
+                        Text("请选择云端平台").tag(ProviderPresetID?.none)
+                        ForEach(model.unknownQuickProviders) { preset in
+                            Text(preset.displayName).tag(ProviderPresetID?.some(preset.id))
+                        }
+                    }
+                    .labelsHidden()
                 }
 
-                RefineHairline()
-
-                RefineSettingsRow(
-                    title: "后台提炼（Slow Loop）",
-                    description: "采纳润色后用于提炼英语知识点，失败不阻塞写回"
-                ) {
-                    RefineSegmentedControl(
-                        selection: model.slowLoopMode,
-                        options: SlowLoopMode.allCases.map { .init(value: $0, label: $0.title) },
-                        onSelect: { next in model.setSlowLoopMode(next) }
-                    )
-                }
-
-                if model.slowLoopMode == .custom {
-                    RefineHairline()
-
-                    RefineSettingsRow(title: "Slow 目标平台") {
-                        Picker("Slow 目标平台", selection: Binding(
-                            get: { model.slowProviderID },
-                            set: { model.setSlowProvider($0) }
-                        )) {
-                            Text("请选择已配置平台").tag(ProviderPresetID?.none)
-                            ForEach(model.routeOptions(including: model.slowProviderID)) { preset in
-                                Text(preset.displayName).tag(ProviderPresetID?.some(preset.id))
+                if !model.usableProviders.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(model.usableProviders) { preset in
+                                GlassStatusBadge(text: "\(preset.displayName) 已就绪", tone: .positive)
                             }
                         }
-                        .labelsHidden()
-                        .frame(width: 180)
-                    }
-
-                    RefineHairline()
-
-                    RefineSettingsRow(
-                        title: "Slow 模型覆写",
-                        description: "留空则跟随 Slow 目标平台配置的模型"
-                    ) {
-                        TextField(
-                            "跟随平台配置",
-                            text: Binding(
-                                get: { model.slowModelOverride },
-                                set: { model.setSlowModelOverride($0) }
-                            )
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 180)
                     }
                 }
+
+                HStack(spacing: GlassMetrics.controlSpacing) {
+                    Button(model.isChecking ? "测试中…" : "保存并测试") {
+                        Task { await model.save() }
+                    }
+                    .disabled(model.isChecking)
+
+                    Button("使用本地模型") {
+                        model.focusLocalModels()
+                    }
+                    .disabled(model.isChecking)
+
+                    Spacer()
+                }
+                .buttonStyle(.glass)
+
+                if let message = model.message, !message.isEmpty {
+                    GlassNoticeBanner(message, tone: model.messageTone)
+                }
             }
+            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private var quickDetectionBadge: some View {
+        switch model.quickDetection {
+        case .matched:
+            GlassStatusBadge(text: "已识别", tone: .positive)
+        case .ambiguous:
+            GlassStatusBadge(text: "请选择平台", tone: .warning)
+        case .unknown:
+            GlassStatusBadge(text: "无法识别", tone: .warning)
+        case nil:
+            GlassStatusBadge(text: "当前平台", tone: .neutral)
+        }
+    }
+
+    private var taskRoutesCard: some View {
+        RefineSettingsGroup(icon: "arrow.triangle.branch", title: "按任务指定模型") {
+            RefineSettingsRow(
+                title: "润色",
+                description: "实时改写使用的模型。跟随推荐会写入该平台的快速推荐。"
+            ) {
+                Picker("润色模型", selection: polishChoice) {
+                    ForEach(PolishTaskChoice.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 180)
+            }
+            if let warning = model.polishRouteWarning {
+                taskWarning(warning)
+            }
+            if polishChoice.wrappedValue == .custom {
+                RefineHairline()
+                providerPickerRow(
+                    title: "润色平台",
+                    selection: Binding(
+                        get: { model.fastProviderID },
+                        set: { model.setPreferredProvider($0) }
+                    ),
+                    including: model.fastProviderID
+                )
+                RefineHairline()
+                modelFieldRow(
+                    title: "润色模型名",
+                    text: Binding(
+                        get: { model.fastModelOverride },
+                        set: { model.setFastModelOverride($0) }
+                    )
+                )
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "后台提炼",
+                description: "采纳后整理知识点。关闭或失败都不会改写已经采纳的稿子。"
+            ) {
+                Picker("提炼模型", selection: extractionChoice) {
+                    ForEach(ExtractionTaskChoice.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 180)
+            }
+            if let warning = model.extractionRouteWarning {
+                taskWarning(warning)
+            }
+            if extractionChoice.wrappedValue == .custom {
+                RefineHairline()
+                providerPickerRow(
+                    title: "提炼平台",
+                    selection: Binding(
+                        get: { model.slowProviderID },
+                        set: { model.setSlowProvider($0) }
+                    ),
+                    including: model.slowProviderID
+                )
+                RefineHairline()
+                modelFieldRow(
+                    title: "提炼模型名",
+                    text: Binding(
+                        get: { model.slowModelOverride },
+                        set: { model.setSlowModelOverride($0) }
+                    )
+                )
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "语法纠错",
+                description: "默认跟随润色。单独指定只作用于语法纠错。"
+            ) {
+                Picker("语法纠错模型", selection: Binding(
+                    get: { model.syntaxFixFollowsFast ? SyntaxTaskChoice.followPolish : SyntaxTaskChoice.custom },
+                    set: { choice in
+                        model.setSyntaxFixFollowsFast(choice == .followPolish)
+                    }
+                )) {
+                    ForEach(SyntaxTaskChoice.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 180)
+            }
+            if let warning = model.syntaxFixRouteWarning {
+                taskWarning(warning)
+            }
+            if !model.syntaxFixFollowsFast {
+                RefineHairline()
+                providerPickerRow(
+                    title: "语法纠错平台",
+                    selection: Binding(
+                        get: { model.syntaxFixProviderID },
+                        set: { model.setSyntaxFixProvider($0) }
+                    ),
+                    including: model.syntaxFixProviderID
+                )
+                RefineHairline()
+                modelFieldRow(
+                    title: "语法纠错模型名",
+                    text: Binding(
+                        get: { model.syntaxFixModel },
+                        set: { model.setSyntaxFixModel($0) }
+                    )
+                )
+            }
+        }
+    }
+
+    private var polishChoice: Binding<PolishTaskChoice> {
+        Binding(
+            get: {
+                if !model.fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return .custom
+                }
+                return model.savedPolishMatchesRecommendation ? .recommendation : .saved
+            },
+            set: { choice in
+                switch choice {
+                case .saved:
+                    model.useSavedPolishModel()
+                case .recommendation:
+                    model.applyPolishRecommendation()
+                case .custom:
+                    model.beginCustomPolish()
+                }
+            }
+        )
+    }
+
+    private var extractionChoice: Binding<ExtractionTaskChoice> {
+        Binding(
+            get: {
+                if model.extractionShowsRecommendation {
+                    return .recommendation
+                }
+                if !model.isHybridEnabled || model.slowLoopMode == .followFastLoop {
+                    return .followPolish
+                }
+                if model.slowLoopMode == .disabled {
+                    return .disabled
+                }
+                return .custom
+            },
+            set: { choice in
+                switch choice {
+                case .followPolish:
+                    model.setExtractionFollowPolish()
+                case .recommendation:
+                    model.applyExtractionRecommendation()
+                case .custom:
+                    model.beginCustomExtraction()
+                case .disabled:
+                    model.setExtractionDisabled()
+                }
+            }
+        )
+    }
+
+    private func taskWarning(_ text: String) -> some View {
+        GlassStatusBadge(text: text, tone: .warning)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
+    }
+
+    private func providerPickerRow(
+        title: String,
+        selection: Binding<ProviderPresetID?>,
+        including selected: ProviderPresetID?
+    ) -> some View {
+        RefineSettingsRow(title: title) {
+            Picker(title, selection: selection) {
+                Text("请选择已配置平台").tag(ProviderPresetID?.none)
+                ForEach(model.routeOptions(including: selected)) { preset in
+                    Text(preset.displayName).tag(ProviderPresetID?.some(preset.id))
+                }
+            }
+            .labelsHidden()
+            .frame(width: 180)
+        }
+    }
+
+    private func modelFieldRow(title: String, text: Binding<String>) -> some View {
+        RefineSettingsRow(title: title) {
+            TextField("模型名", text: text)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 180)
         }
     }
 
@@ -418,6 +588,54 @@ struct ModelSettingsView: View {
             return "已确认无密钥访问"
         }
         return "尚未配置"
+    }
+}
+
+private enum PolishTaskChoice: String, CaseIterable, Identifiable {
+    case saved
+    case recommendation
+    case custom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .saved: "使用已保存模型"
+        case .recommendation: "跟随推荐"
+        case .custom: "单独指定"
+        }
+    }
+}
+
+private enum ExtractionTaskChoice: String, CaseIterable, Identifiable {
+    case followPolish
+    case recommendation
+    case custom
+    case disabled
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .followPolish: "跟随润色"
+        case .recommendation: "跟随推荐"
+        case .custom: "单独指定"
+        case .disabled: "关闭"
+        }
+    }
+}
+
+private enum SyntaxTaskChoice: String, CaseIterable, Identifiable {
+    case followPolish
+    case custom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .followPolish: "跟随润色"
+        case .custom: "单独指定"
+        }
     }
 }
 

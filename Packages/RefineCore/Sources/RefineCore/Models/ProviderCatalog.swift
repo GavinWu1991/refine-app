@@ -44,6 +44,20 @@ public struct ProviderPreset: Sendable, Equatable, Identifiable {
         recommendedModels.first?.id ?? ""
     }
 
+    /// First fast-loop recommendation, otherwise the first general-purpose model, otherwise the first entry.
+    public var polishRecommendationID: String? {
+        recommendedModels.first { $0.role == .fastLoop }?.id
+            ?? recommendedModels.first { $0.role == .both }?.id
+            ?? recommendedModels.first?.id
+    }
+
+    /// First slow-loop recommendation, otherwise the first general-purpose model, otherwise the polish recommendation.
+    public var extractionRecommendationID: String? {
+        recommendedModels.first { $0.role == .slowLoop }?.id
+            ?? recommendedModels.first { $0.role == .both }?.id
+            ?? polishRecommendationID
+    }
+
     public init(
         id: ProviderPresetID,
         displayName: String,
