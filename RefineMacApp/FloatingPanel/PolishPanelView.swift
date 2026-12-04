@@ -72,6 +72,13 @@ struct PolishPanelView: View {
                 model.selectStyle(styleID)
             }
 
+            if model.selectedStyleID == PolishStyleID.syntaxFix {
+                Text("语法纠错")
+                    .font(RefineTheme.Font.hint)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("refine.panel.syntaxFixBadge")
+            }
+
             Spacer(minLength: 4)
 
             if model.hasRedactions {
@@ -104,7 +111,7 @@ struct PolishPanelView: View {
                     model.toggleExpanded()
                 }
 
-                if model.phase == .running {
+                if model.phase == .running && !model.hidesPrimaryAdopt {
                     RefineAdoptChip(title: model.primaryActionTitle, keycap: "↩") {
                         model.performPrimaryAction()
                     }
@@ -203,6 +210,11 @@ struct PolishPanelView: View {
         case .running:
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                    syntaxFixNotices
+                    if !model.syntaxFixCleanNotice {
+                        candidateBodyText(for: model.selectedTab)
+                            .accessibilityIdentifier("refine.panel.body")
+                    }
                     if model.hasMissingPlaceholdersForSelectedStyle {
                         GlassNoticeBanner(
                             "部分脱敏标记未完整保留，已阻止自动还原。可选择「以脱敏形式复制」或重试。",
@@ -210,8 +222,6 @@ struct PolishPanelView: View {
                             icon: "exclamationmark.triangle"
                         )
                     }
-                    candidateBodyText(for: model.selectedTab)
-                        .accessibilityIdentifier("refine.panel.body")
                     if model.hasRedactions && model.selectedTab.isAdoptable {
                         HStack(spacing: 6) {
                             Button("以脱敏形式复制") {
@@ -311,13 +321,13 @@ struct PolishPanelView: View {
 
                 Spacer(minLength: 4)
 
-                if model.origin == .draft && !model.isPartialPreview {
+                if model.origin == .draft && !model.isPartialPreview && !model.hidesPrimaryAdopt {
                     let canCopyNow = model.phase == .running && model.selectedTab.isAdoptable
                     RefineAdoptChip(title: canCopyNow ? "复制" : "润色", keycap: "⌘↩") {
                         onNeedsKeyWindow()
                         model.handleDraftCommandReturn()
                     }
-                } else if model.phase == .running {
+                } else if model.phase == .running && !model.hidesPrimaryAdopt {
                     RefineAdoptChip(title: model.primaryActionTitle, keycap: "↩") {
                         model.performPrimaryAction()
                     }
@@ -440,8 +450,12 @@ struct PolishPanelView: View {
                     .foregroundStyle(RefineTheme.accent)
 
                 RefinePillTag(
-                    text: tab.style.isBuiltin ? "内置" : "自定义",
-                    style: tab.style.isBuiltin ? .neutral : .accent
+                    text: tab.style.id == PolishStyleID.syntaxFix
+                        ? "语法纠错"
+                        : (tab.style.isBuiltin ? "内置" : "自定义"),
+                    style: tab.style.id == PolishStyleID.syntaxFix
+                        ? .accent
+                        : (tab.style.isBuiltin ? .neutral : .accent)
                 )
 
                 if let locale = tab.style.targetLocale, !locale.isEmpty {
@@ -459,8 +473,11 @@ struct PolishPanelView: View {
                 }
             }
 
-            candidateBodyText(for: tab, font: RefineTheme.Font.candidateBody)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            syntaxFixNotices
+            if !model.syntaxFixCleanNotice {
+                candidateBodyText(for: tab, font: RefineTheme.Font.candidateBody)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if !model.missingPlaceholders(for: tab.id).isEmpty {
                 GlassNoticeBanner(
@@ -560,6 +577,23 @@ struct PolishPanelView: View {
             .padding(12)
             .frame(minWidth: 250)
             .background(GlassBackground(material: .thinMaterial))
+        }
+    }
+
+    @ViewBuilder
+    private var syntaxFixNotices: some View {
+        if model.syntaxFixCleanNotice {
+            GlassNoticeBanner(
+                PolishPanelModel.syntaxFixCleanMessage,
+                tone: .positive,
+                icon: "checkmark.circle"
+            )
+        } else if model.selectedSyntaxFixSummary?.heavyEdit == true {
+            GlassNoticeBanner(
+                PolishPanelModel.syntaxFixHeavyEditMessage,
+                tone: .warning,
+                icon: "exclamationmark.triangle"
+            )
         }
     }
 

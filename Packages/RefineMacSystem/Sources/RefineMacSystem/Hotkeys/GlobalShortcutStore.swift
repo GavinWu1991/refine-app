@@ -19,6 +19,25 @@ public struct GlobalShortcut: Codable, Equatable, Sendable {
 
 public enum GlobalShortcutStore {
     private static let storageKey = "refine.shortcut.refinePolish"
+    private static let syntaxFixKey = "refine.shortcut.syntaxFix"
+
+    /// Bound grammar-correction shortcut, or `nil` when the user has not set one.
+    public static var syntaxFix: GlobalShortcut? {
+        guard let data = UserDefaults.standard.data(forKey: syntaxFixKey),
+              let shortcut = try? JSONDecoder().decode(GlobalShortcut.self, from: data),
+              shortcut.hasCommand || shortcut.hasControl
+        else { return nil }
+        return shortcut
+    }
+
+    public static func saveSyntaxFix(_ shortcut: GlobalShortcut) {
+        guard let data = try? JSONEncoder().encode(shortcut) else { return }
+        UserDefaults.standard.set(data, forKey: syntaxFixKey)
+    }
+
+    public static func sameBinding(_ lhs: GlobalShortcut, _ rhs: GlobalShortcut) -> Bool {
+        lhs.keyCode == rhs.keyCode && lhs.modifiers == rhs.modifiers
+    }
 
     public static var current: GlobalShortcut {
         guard let data = UserDefaults.standard.data(forKey: storageKey),

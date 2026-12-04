@@ -6,6 +6,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
     public var diffMode: DiffDisplayMode
     public var returnCopies: Bool
     public var rememberPerApp: Bool
+    public var pinSyntaxFixFirst: Bool
     public var toneByBundleID: [String: TonePreset]
     public var styleIDByBundleID: [String: String]
 
@@ -17,6 +18,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         diffMode: DiffDisplayMode = .full,
         returnCopies: Bool = true,
         rememberPerApp: Bool = false,
+        pinSyntaxFixFirst: Bool = false,
         toneByBundleID: [String: TonePreset] = [:],
         styleIDByBundleID: [String: String]? = nil
     ) {
@@ -25,6 +27,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.diffMode = diffMode
         self.returnCopies = returnCopies
         self.rememberPerApp = rememberPerApp
+        self.pinSyntaxFixFirst = pinSyntaxFixFirst
         self.toneByBundleID = toneByBundleID
         if let styleIDByBundleID {
             self.styleIDByBundleID = styleIDByBundleID
@@ -84,6 +87,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         case diffMode
         case returnCopies
         case rememberPerApp
+        case pinSyntaxFixFirst
         case toneByBundleID
         case styleIDByBundleID
     }
@@ -120,6 +124,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
 
         self.returnCopies = (try? container?.decodeIfPresent(Bool.self, forKey: .returnCopies)) ?? defaults.returnCopies
         self.rememberPerApp = (try? container?.decodeIfPresent(Bool.self, forKey: .rememberPerApp)) ?? defaults.rememberPerApp
+        self.pinSyntaxFixFirst = (try? container?.decodeIfPresent(Bool.self, forKey: .pinSyntaxFixFirst)) ?? false
 
         var cleanedLegacy: [String: TonePreset] = [:]
         if let rawMap = try? container?.decodeIfPresent([String: String].self, forKey: .toneByBundleID) {

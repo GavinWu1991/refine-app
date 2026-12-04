@@ -62,6 +62,10 @@ final class PolishPanelModel {
     private(set) var provider: ModelProvider?
     private(set) var origin: PolishSessionOrigin = .selection
     private(set) var message: String?
+    /// Shown when a grammar check found nothing to change. The primary action stays disabled.
+    private(set) var syntaxFixCleanNotice = false
+    private var syntaxFixSummaries: [String: SyntaxFixSummary] = [:]
+    private var credentialsByStyleID: [String: LLMCredentials] = [:]
     private(set) var appName: String?
     private(set) var bundleID: String?
     private(set) var isDraft = true
@@ -168,6 +172,21 @@ final class PolishPanelModel {
         origin == .draft ? true : preferences.returnCopies
     }
 
+    var selectedSyntaxFixSummary: SyntaxFixSummary? {
+        guard selectedStyleID == PolishStyleID.syntaxFix else { return nil }
+        return syntaxFixSummaries[selectedStyleID]
+    }
+
+    var hidesPrimaryAdopt: Bool {
+        guard selectedStyleID == PolishStyleID.syntaxFix else { return false }
+        if syntaxFixCleanNotice { return true }
+        if let summary = syntaxFixSummaries[selectedStyleID], !summary.hasChanges { return true }
+        return false
+    }
+
+    static let syntaxFixCleanMessage = "✓ 未发现语法或拼写错误"
+    static let syntaxFixHeavyEditMessage = "改动较多，建议核对"
+
     var primaryActionTitle: String {
         primaryActionCopies ? "复制" : "替换"
     }
@@ -252,19 +271,31 @@ final class PolishPanelModel {
 
     /// Loads a fresh capture. A selection starts its session immediately for the resolved quick style only;
     /// a draft opens expanded and waits for explicit trigger without sending requests on Tab switches.
-    func apply(_ selection: CapturedSelection, pointerLocation: (Double, Double) = (0, 0)) {
+    func apply(
+        _ selection: CapturedSelection,
+        pointerLocation: (Double, Double) = (0, 0),
+        preferSyntaxFix: Bool = false
+    ) {
         cancelSession()
         adoptTask?.cancel()
         adoptTask = nil
         activeAdoptToken = nil
+        syntaxFixCleanNotice = false
+        syntaxFixSummaries = [:]
+        credentialsByStyleID = [:]
 
-        let catalog = styleCatalogProvider()
+        var catalog = styleCatalogProvider()
+        if preferSyntaxFix || preferences.pinSyntaxFixFirst {
+            catalog = catalog.insertingSyntaxFixFirst()
+        }
         let nextOrigin: PolishSessionOrigin = selection.isDraft ? .draft : .selection
         let nextExpanded = selection.isDraft
-        let preferredStyleID = preferences.resolvedQuickStyleID(
-            for: selection.bundleIdentifier,
-            quickCandidateIDs: catalog.quickStyleIDs
-        )
+        let preferredStyleID = preferSyntaxFix
+            ? PolishStyleID.syntaxFix
+            : preferences.resolvedQuickStyleID(
+                for: selection.bundleIdentifier,
+                quickCandidateIDs: catalog.quickStyleIDs
+            )
 
         sourceText = selection.text
         sessionSourceText = selection.text
@@ -295,7 +326,11 @@ final class PolishPanelModel {
         message = nil
         phase = .idle
 
-        if selection.isPartialPreview {
+        if preferSyntaxFix && selection.isWhitespaceOnly {
+            phase = .running
+            syntaxFixCleanNotice = true
+            message = Self.syntaxFixCleanMessage
+        } else if selection.isPartialPreview {
             phase = .partialPreview
             message = "选区过长，请缩短后再试（这里只显示开头，不是全文）。"
         } else if selection.isDraft {
@@ -320,23 +355,47 @@ final class PolishPanelModel {
         }
         let source = sourceText
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            if origin == .selection {
+            if coordinator.selectedStyleID == PolishStyleID.syntaxFix {
+                syntaxFixCleanNotice = true
+                phase = .running
+                message = Self.syntaxFixCleanMessage
+            } else if origin == .selection {
                 message = "没有可润色的文本。"
             }
             return
         }
         let policy = routingPolicyProvider()
-        guard let fastTarget = ProviderSelection.resolveFast(
-            policy: policy,
-            states: providers.providerStates()
-        ),
+        let states = providers.providerStates()
+        let openingSyntaxFix = coordinator.selectedStyleID == PolishStyleID.syntaxFix
+        let fastTarget = ProviderSelection.resolveFast(policy: policy, states: states)
+        let openingTarget: ResolvedRouteTarget?
+        if openingSyntaxFix {
+            switch ProviderSelection.resolveSyntaxFix(policy: policy, states: states) {
+            case .ready(let target):
+                openingTarget = target
+            case .unavailable:
+                message = "语法纠错所选模型当前不可用。"
+                return
+            case .noProvider:
+                phase = .noProvider
+                message = nil
+                return
+            }
+        } else {
+            openingTarget = fastTarget
+        }
+        guard let openingTarget,
               let ready = try? credentials.credentials(
-                  for: fastTarget.providerID,
-                  modelOverride: fastTarget.modelOverride
+                  for: openingTarget.providerID,
+                  modelOverride: openingTarget.modelOverride
               )
         else {
-            phase = .noProvider
-            message = nil
+            if openingSyntaxFix {
+                message = "语法纠错所选模型当前不可用。"
+            } else {
+                phase = .noProvider
+                message = nil
+            }
             return
         }
 
@@ -362,7 +421,8 @@ final class PolishPanelModel {
         missingPlaceholdersByStyleID = [:]
         tabUsageReadouts = [:]
         usageEventIDsByStyleID = [:]
-        provider = fastTarget.providerID
+        credentialsByStyleID = [:]
+        provider = openingTarget.providerID
         activeCredentials = ready
         phase = .running
         message = nil
@@ -386,9 +446,25 @@ final class PolishPanelModel {
         for styleID: String,
         sessionID id: UUID,
         source: String,
-        credentials ready: LLMCredentials
+        credentials fallbackCredentials: LLMCredentials
     ) {
         guard let tab = coordinator.tabsByStyleID[styleID] else { return }
+        syntaxFixSummaries.removeValue(forKey: styleID)
+        if selectedStyleID == styleID {
+            syntaxFixCleanNotice = false
+        }
+        guard let ready = credentialsForStyle(styleID, fallback: fallbackCredentials) else {
+            let attempt = tab.attempt
+            _ = coordinator.apply(
+                StyleSessionEvent(
+                    sessionID: id,
+                    styleID: styleID,
+                    attempt: attempt,
+                    kind: .failed(.provider(message: message ?? "语法纠错所选模型当前不可用。"))
+                )
+            )
+            return
+        }
         let attempt = tab.attempt
         styleStreamTasks[styleID]?.task.cancel()
         if let map = sessionRedaction?.map, !map.isEmpty {
@@ -401,8 +477,8 @@ final class PolishPanelModel {
         tabUsageReadouts.removeValue(forKey: styleID)
         usageEventIDsByStyleID.removeValue(forKey: styleID)
         let outboundSource = sessionRedaction?.redactedText ?? source
-        let voiceProfileSummary = voiceProfileSummaryProvider()
-        let composedPrompt = StylePromptComposer.compose(
+        let voiceProfileSummary = styleID == PolishStyleID.syntaxFix ? nil : voiceProfileSummaryProvider()
+        let composedPrompt = TabPromptComposer.compose(
             style: tab.style,
             source: outboundSource,
             targetLocaleOverride: nil,
@@ -454,6 +530,7 @@ final class PolishPanelModel {
     func selectStyle(_ targetID: String) {
         let decision = coordinator.selectStyle(targetID)
         message = nil
+        syntaxFixCleanNotice = false
 
         for cancelledID in decision.cancelStyleIDs {
             cancelTaskAndClearBuffers(for: cancelledID)
@@ -470,6 +547,7 @@ final class PolishPanelModel {
         if let startID = decision.startStyleID {
             startStream(for: startID, sessionID: id, source: sessionSourceText, credentials: ready)
         }
+        refreshSyntaxFixNotice()
         notifyCompactSizeIfNeeded()
     }
 
@@ -581,15 +659,17 @@ final class PolishPanelModel {
             message = Self.blockedMessage(for: tab.status)
             return
         }
+        guard !hidesPrimaryAdopt else { return }
         let rawBody = tab.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawBody.isEmpty else {
             message = "这一版没有可采纳的文字。"
             return
         }
-        guard let chosen = provider, let ready = activeCredentials else {
+        guard let ready = credentialsByStyleID[styleID] ?? activeCredentials else {
             message = "这一版已经不能采纳，请重新获取。"
             return
         }
+        let chosen = ready.provider
 
         let redaction = sessionRedaction
         let finalUserText: String
@@ -723,7 +803,7 @@ final class PolishPanelModel {
                 self.refreshAccessibility()
             }
 
-            let draft = PolishRecord.pendingDraft(
+            var draft = PolishRecord.pendingDraft(
                 sourceText: historySourceText,
                 polishedText: recordedText,
                 style: adoptedStyle,
@@ -733,6 +813,11 @@ final class PolishPanelModel {
                 sourceAppBundleID: bundle,
                 sourceAppName: appName
             )
+            if adoptedStyle.id == PolishStyleID.syntaxFix {
+                draft.tone = "syntax_fix"
+                draft.promptVersion = SyntaxFixPrompts.version
+                draft.styleNameSnapshot = PolishStyle.syntaxFix.name
+            }
             do {
                 let adopted = try await AdoptPolish(records: records).execute(
                     draft,
@@ -784,6 +869,7 @@ final class PolishPanelModel {
         pendingEvents = []
         sessionID = nil
         activeCredentials = nil
+        credentialsByStyleID = [:]
         clearRedactionSession()
         coordinator.cancelAll()
     }
@@ -895,7 +981,7 @@ final class PolishPanelModel {
             requestID: active.requestID,
             serverRequestID: nil,
             polishRecordID: nil,
-            loopType: .fast,
+            loopType: active.styleID == PolishStyleID.syntaxFix ? .syntaxFix : .fast,
             provider: active.credentials.provider.rawValue,
             model: active.credentials.model,
             styleID: active.styleID,
@@ -966,7 +1052,11 @@ final class PolishPanelModel {
         } else {
             displayText = message ?? ""
         }
-        let hasExtra = (message != nil && !(message?.isEmpty ?? true)) || !tab.missingSpans.isEmpty
+        let hasHeavyEdit = selectedSyntaxFixSummary?.heavyEdit == true
+        let hasExtra = syntaxFixCleanNotice
+            || hasHeavyEdit
+            || (message != nil && !(message?.isEmpty ?? true))
+            || !tab.missingSpans.isEmpty
         onCompactContentChanged(displayText, hasExtra)
     }
 
@@ -998,6 +1088,9 @@ final class PolishPanelModel {
                 missingPlaceholders = []
             }
             let diff = WordDiffEngine.diff(original: diffSource, polished: diffPolished)
+            let summary = styleID == PolishStyleID.syntaxFix
+                ? SyntaxFixSummary.make(original: diffSource, corrected: diffPolished)
+                : nil
             let missing = ProtectedSpanLexer.missing(source: rawSource, polished: repairedPolished)
                 .filter { $0.kind != .redactionPlaceholder }
             await MainActor.run {
@@ -1009,7 +1102,8 @@ final class PolishPanelModel {
                     repairedPolished: repairedPolished,
                     diff: diff,
                     missing: missing,
-                    missingPlaceholders: missingPlaceholders
+                    missingPlaceholders: missingPlaceholders,
+                    syntaxFixSummary: summary
                 )
             }
         }
@@ -1023,7 +1117,8 @@ final class PolishPanelModel {
         repairedPolished: String,
         diff: WordDiff,
         missing: [ProtectedSpan],
-        missingPlaceholders: [String]
+        missingPlaceholders: [String],
+        syntaxFixSummary: SyntaxFixSummary?
     ) {
         guard sid != nil, sid == sessionID else { return }
         coordinator.updateAnalysis(
@@ -1037,9 +1132,67 @@ final class PolishPanelModel {
         )
         if coordinator.tabsByStyleID[styleID]?.status == .completed {
             missingPlaceholdersByStyleID[styleID] = missingPlaceholders
+            if let syntaxFixSummary {
+                syntaxFixSummaries[styleID] = syntaxFixSummary
+            }
+            refreshSyntaxFixNotice()
             if styleID == selectedStyleID {
                 notifyCompactSizeIfNeeded()
             }
+        }
+    }
+
+    private func credentialsForStyle(_ styleID: String, fallback: LLMCredentials) -> LLMCredentials? {
+        if let cached = credentialsByStyleID[styleID] {
+            return cached
+        }
+        if styleID != PolishStyleID.syntaxFix {
+            let policy = routingPolicyProvider()
+            let states = providers.providerStates()
+            if let target = ProviderSelection.resolveFast(policy: policy, states: states),
+               let resolved = try? credentials.credentials(
+                   for: target.providerID,
+                   modelOverride: target.modelOverride
+               ) {
+                credentialsByStyleID[styleID] = resolved
+                return resolved
+            }
+            credentialsByStyleID[styleID] = fallback
+            return fallback
+        }
+        switch ProviderSelection.resolveSyntaxFix(
+            policy: routingPolicyProvider(),
+            states: providers.providerStates()
+        ) {
+        case .ready(let target):
+            guard let resolved = try? credentials.credentials(
+                for: target.providerID,
+                modelOverride: target.modelOverride
+            ) else {
+                message = "语法纠错所选模型当前不可用。"
+                return nil
+            }
+            credentialsByStyleID[styleID] = resolved
+            activeCredentials = resolved
+            provider = resolved.provider
+            return resolved
+        case .unavailable:
+            message = "语法纠错所选模型当前不可用。"
+            return nil
+        case .noProvider:
+            phase = .noProvider
+            message = nil
+            return nil
+        }
+    }
+
+    private func refreshSyntaxFixNotice() {
+        guard selectedStyleID == PolishStyleID.syntaxFix,
+              let summary = syntaxFixSummaries[selectedStyleID]
+        else { return }
+        syntaxFixCleanNotice = !summary.hasChanges
+        if syntaxFixCleanNotice {
+            message = Self.syntaxFixCleanMessage
         }
     }
 

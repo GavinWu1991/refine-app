@@ -205,6 +205,11 @@ final class AppBootstrap {
                     await panel?.recapture()
                 }
             }
+            HotkeyManager.onSyntaxFix {
+                Task { @MainActor in
+                    await panel?.recapture(preferSyntaxFix: true)
+                }
+            }
         } catch {
             launchError = userMessage(for: error)
         }

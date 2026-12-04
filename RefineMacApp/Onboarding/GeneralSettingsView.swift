@@ -75,6 +75,20 @@ struct GeneralSettingsView: View {
             RefineHairline()
 
             RefineSettingsRow(
+                title: "纠错作为候选框常驻首档",
+                description: "用润色快捷键唤起时，语法纠错排在第一个档位"
+            ) {
+                Toggle("纠错作为候选框常驻首档", isOn: Binding(
+                    get: { candidatePreferences.preferences.pinSyntaxFixFirst },
+                    set: { next in candidatePreferences.update { $0.pinSyntaxFixFirst = next } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
                 title: "按应用记住档",
                 description: "采纳后记住当前应用偏好，下次唤起自动选中"
             ) {

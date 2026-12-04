@@ -1,5 +1,18 @@
 import Foundation
 
+public enum SyntaxFixRoute: Sendable, Equatable {
+    /// Use the same provider and model as a normal polish.
+    case followFast
+    /// Use this pair only. An unusable provider fails the request instead of falling back.
+    case custom(providerID: ProviderPresetID, model: String)
+}
+
+public enum SyntaxFixResolution: Sendable, Equatable {
+    case ready(ResolvedRouteTarget)
+    case unavailable
+    case noProvider
+}
+
 public enum SlowLoopRoute: Sendable, Equatable {
     case followFastLoop
     case custom(providerID: ProviderPresetID, model: String?)
@@ -11,17 +24,20 @@ public struct ModelRoutingPolicy: Sendable, Equatable {
     public var fastProviderID: ProviderPresetID?
     public var fastModelOverride: String?
     public var slowLoopRoute: SlowLoopRoute
+    public var syntaxFixRoute: SyntaxFixRoute
 
     public init(
         isHybridEnabled: Bool = false,
         fastProviderID: ProviderPresetID? = nil,
         fastModelOverride: String? = nil,
-        slowLoopRoute: SlowLoopRoute = .followFastLoop
+        slowLoopRoute: SlowLoopRoute = .followFastLoop,
+        syntaxFixRoute: SyntaxFixRoute = .followFast
     ) {
         self.isHybridEnabled = isHybridEnabled
         self.fastProviderID = fastProviderID
         self.fastModelOverride = fastModelOverride
         self.slowLoopRoute = slowLoopRoute
+        self.syntaxFixRoute = syntaxFixRoute
     }
 }
 

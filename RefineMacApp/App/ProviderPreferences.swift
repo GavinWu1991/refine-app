@@ -115,11 +115,25 @@ struct UserDefaultsProviderPreferences: Sendable {
         default:
             slowRoute = .followFastLoop
         }
+        let syntaxMode = UserDefaults.standard.string(forKey: "refine.routing.syntaxFixMode") ?? "followFast"
+        let syntaxRoute: SyntaxFixRoute
+        if syntaxMode == "custom",
+           let raw = UserDefaults.standard.string(forKey: "refine.routing.syntaxFixProviderID")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty,
+           let model = UserDefaults.standard.string(forKey: "refine.routing.syntaxFixModel")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !model.isEmpty {
+            syntaxRoute = .custom(providerID: ProviderPresetID(rawValue: raw), model: model)
+        } else {
+            syntaxRoute = .followFast
+        }
         return ModelRoutingPolicy(
             isHybridEnabled: isHybrid,
             fastProviderID: fastProvider,
             fastModelOverride: (fastOverride?.isEmpty ?? true) ? nil : fastOverride,
-            slowLoopRoute: slowRoute
+            slowLoopRoute: slowRoute,
+            syntaxFixRoute: syntaxRoute
         )
     }
 
@@ -150,6 +164,23 @@ struct UserDefaultsProviderPreferences: Sendable {
             } else {
                 UserDefaults.standard.set(trimmed, forKey: "refine.routing.slowModelOverride")
             }
+        }
+        switch policy.syntaxFixRoute {
+        case .followFast:
+            UserDefaults.standard.set("followFast", forKey: "refine.routing.syntaxFixMode")
+            UserDefaults.standard.removeObject(forKey: "refine.routing.syntaxFixProviderID")
+            UserDefaults.standard.removeObject(forKey: "refine.routing.syntaxFixModel")
+        case .custom(let providerID, let model):
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                UserDefaults.standard.set("followFast", forKey: "refine.routing.syntaxFixMode")
+                UserDefaults.standard.removeObject(forKey: "refine.routing.syntaxFixProviderID")
+                UserDefaults.standard.removeObject(forKey: "refine.routing.syntaxFixModel")
+                return
+            }
+            UserDefaults.standard.set("custom", forKey: "refine.routing.syntaxFixMode")
+            UserDefaults.standard.set(providerID.rawValue, forKey: "refine.routing.syntaxFixProviderID")
+            UserDefaults.standard.set(trimmed, forKey: "refine.routing.syntaxFixModel")
         }
     }
 

@@ -280,6 +280,54 @@ struct ModelSettingsView: View {
                 .toggleStyle(.switch)
             }
 
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "语法纠错模型",
+                description: "默认跟随快速润色。单独指定只作用于语法纠错"
+            ) {
+                Toggle("跟随快速润色", isOn: Binding(
+                    get: { model.syntaxFixFollowsFast },
+                    set: { model.setSyntaxFixFollowsFast($0) }
+                ))
+                .toggleStyle(.switch)
+            }
+
+            if !model.syntaxFixFollowsFast {
+                RefineHairline()
+
+                RefineSettingsRow(title: "语法纠错平台") {
+                    Picker("语法纠错平台", selection: Binding(
+                        get: { model.syntaxFixProviderID },
+                        set: { model.setSyntaxFixProvider($0) }
+                    )) {
+                        Text("请选择已配置平台").tag(ProviderPresetID?.none)
+                        ForEach(model.routeOptions(including: model.syntaxFixProviderID)) { preset in
+                            Text(preset.displayName).tag(ProviderPresetID?.some(preset.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 180)
+                }
+
+                RefineHairline()
+
+                RefineSettingsRow(
+                    title: "语法纠错模型名",
+                    description: "必须填写。留空则继续跟随快速润色"
+                ) {
+                    TextField(
+                        "模型名",
+                        text: Binding(
+                            get: { model.syntaxFixModel },
+                            set: { model.setSyntaxFixModel($0) }
+                        )
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
+                }
+            }
+
             if model.isHybridEnabled {
                 RefineHairline()
 

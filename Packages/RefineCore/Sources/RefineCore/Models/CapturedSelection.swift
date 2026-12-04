@@ -29,6 +29,8 @@ public struct CapturedSelection: Sendable, Equatable {
     public var isDraft: Bool
     public var route: CaptureRoute
     public var isPartialPreview: Bool
+    /// True when the capture was only whitespace. Empty selections stay drafts and leave this false.
+    public var isWhitespaceOnly: Bool
     /// Points at the capture-side anchor (focused element and selected text). `nil` for drafts.
     public var anchorID: String?
 
@@ -41,6 +43,7 @@ public struct CapturedSelection: Sendable, Equatable {
         isDraft: Bool,
         route: CaptureRoute,
         isPartialPreview: Bool,
+        isWhitespaceOnly: Bool = false,
         anchorID: String? = nil
     ) {
         self.text = text
@@ -51,6 +54,7 @@ public struct CapturedSelection: Sendable, Equatable {
         self.isDraft = isDraft
         self.route = route
         self.isPartialPreview = isPartialPreview
+        self.isWhitespaceOnly = isWhitespaceOnly
         self.anchorID = anchorID
     }
 

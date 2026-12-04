@@ -21,6 +21,7 @@ enum RefineStorageChecks {
             try await v6UserVoiceProfileMuteAntiResurrectionAndReset()
             try await v7UsageTelemetryAndPerformance()
             try await v8BilingualKnowledgeAndAdvancedSearch()
+            try await syntaxFixRecordIsSearchable()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -1380,4 +1381,36 @@ private func v8BilingualKnowledgeAndAdvancedSearch() async throws {
         limit: 20
     )
     expect(afterHide.isEmpty, "hidden record excluded from advanced search")
+}
+
+private func syntaxFixRecordIsSearchable() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-syntax-fix-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let records = GRDBPolishRecordRepository(pool: manager.pool)
+    var draft = PolishRecord.pendingDraft(
+        sourceText: "syntaxfixneedle source",
+        polishedText: "syntaxfixneedle fixed",
+        style: PolishStyle.syntaxFix,
+        targetLocale: nil,
+        provider: .openai,
+        model: "test-model",
+        sourceAppBundleID: "com.example.host",
+        sourceAppName: "Host"
+    )
+    draft.tone = "syntax_fix"
+    draft.promptVersion = SyntaxFixPrompts.version
+    draft.styleNameSnapshot = "语法纠错"
+    let adopted = try await AdoptPolish(records: records).execute(draft, startExtraction: false)
+    expect(adopted.tone == "syntax_fix", "syntax fix tone is stored")
+    expect(adopted.styleID == PolishStyleID.syntaxFix, "syntax fix style id is stored")
+    expect(adopted.styleNameSnapshot == "语法纠错", "syntax fix snapshot is stored")
+    expect(adopted.promptVersion == SyntaxFixPrompts.version, "syntax fix prompt version is stored")
+    expect(adopted.adoptionState == AdoptionState.adopted, "syntax fix adoption uses the existing state")
+
+    let hits = try await records.search("syntaxfixneedle", limit: 10)
+    expect(hits.map(\.id) == [adopted.id], "syntax fix record is searchable without a new migration")
 }

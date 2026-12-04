@@ -77,7 +77,7 @@ final class PanelController {
         controller.owner = self
     }
 
-    func recapture() async {
+    func recapture(preferSyntaxFix: Bool = false) async {
         guard !isCapturing else { return }
         if panel.isVisible && model.hasNonEmptyDraft {
             return
@@ -88,14 +88,14 @@ final class PanelController {
         model.cancelAndDismiss()
         let target = tracker.refineIsFrontmost ? tracker.lastExternalPID : nil
         let selection = await capture.captureSelection(targeting: target)
-        show(selection)
+        show(selection, preferSyntaxFix: preferSyntaxFix)
     }
 
-    private func show(_ selection: CapturedSelection) {
+    private func show(_ selection: CapturedSelection, preferSyntaxFix: Bool = false) {
         toastPanel.hideImmediately()
         let mouse = NSEvent.mouseLocation
         // `apply` cancels the previous session and any adoption still in flight.
-        model.apply(selection, pointerLocation: (Double(mouse.x), Double(mouse.y)))
+        model.apply(selection, pointerLocation: (Double(mouse.x), Double(mouse.y)), preferSyntaxFix: preferSyntaxFix)
         panel.configureLayout(
             isExpanded: model.isExpanded,
             anchor: model.anchor,

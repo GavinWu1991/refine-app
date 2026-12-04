@@ -2,13 +2,29 @@ import AppKit
 import RefineCore
 import RefineMacSystem
 
+enum GlobalShortcutSlot {
+    case polish
+    case syntaxFix
+}
+
 @MainActor
 @Observable
 final class ShortcutRecorderModel {
-    private(set) var display = GlobalShortcutStore.current.display
+    let slot: GlobalShortcutSlot
+    private(set) var display: String
     private(set) var isRecording = false
     private(set) var message: String?
     private var monitor: Any?
+
+    init(slot: GlobalShortcutSlot = .polish) {
+        self.slot = slot
+        switch slot {
+        case .polish:
+            display = GlobalShortcutStore.current.display
+        case .syntaxFix:
+            display = GlobalShortcutStore.syntaxFix?.display ?? "未设置"
+        }
+    }
 
     func begin() {
         guard !isRecording else {
@@ -53,7 +69,19 @@ final class ShortcutRecorderModel {
             message = "需要带上 Command 或 Control。"
             return true
         }
-        GlobalShortcutStore.save(shortcut)
+        switch slot {
+        case .syntaxFix where GlobalShortcutStore.sameBinding(shortcut, GlobalShortcutStore.current):
+            message = "这个组合已经用于唤起润色，请另选一个。"
+            return true
+        case .polish:
+            if let syntax = GlobalShortcutStore.syntaxFix, GlobalShortcutStore.sameBinding(shortcut, syntax) {
+                message = "这个组合已经用于语法纠错，请另选一个。"
+                return true
+            }
+            GlobalShortcutStore.save(shortcut)
+        case .syntaxFix:
+            GlobalShortcutStore.saveSyntaxFix(shortcut)
+        }
         HotkeyManager.reregister()
         display = shortcut.display
         message = nil
