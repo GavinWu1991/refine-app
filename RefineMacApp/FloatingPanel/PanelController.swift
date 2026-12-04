@@ -12,6 +12,7 @@ final class PanelController {
     private let tracker = FrontAppTracker()
     private let dismissMonitor: PanelDismissMonitor
     private var isCapturing = false
+    private var connectionWarmup: PolishTransport.Warmup?
 
     init(
         model: PolishPanelModel,
@@ -86,6 +87,10 @@ final class PanelController {
         defer { isCapturing = false }
         // Cancel any in-flight streams or adoption immediately before capturing the new selection.
         model.cancelAndDismiss()
+        cancelConnectionWarmup()
+        if let baseURL = model.warmupBaseURL(preferSyntaxFix: preferSyntaxFix) {
+            connectionWarmup = PolishTransport.warm(baseURL: baseURL)
+        }
         let target = tracker.refineIsFrontmost ? tracker.lastExternalPID : nil
         let selection = await capture.captureSelection(targeting: target)
         show(selection, preferSyntaxFix: preferSyntaxFix)
@@ -104,6 +109,11 @@ final class PanelController {
         panel.becomesKeyOnlyIfNeeded = !selection.isDraft
         panel.presentWithMotion(orderKey: selection.isDraft)
         dismissMonitor.setEnabled(true)
+    }
+
+    func cancelConnectionWarmup() {
+        connectionWarmup?.cancel()
+        connectionWarmup = nil
     }
 }
 
@@ -125,6 +135,7 @@ private final class UnownedBox {
 
     /// Esc and the close button end here. The session is cancelled first; no toast is shown.
     func dismiss() {
+        owner?.cancelConnectionWarmup()
         model.cancelAndDismiss()
         panel.orderOut(nil)
         monitor.setEnabled(false)
@@ -132,6 +143,7 @@ private final class UnownedBox {
 
     /// Successful adoption ends here: hide candidate panel first, then show the 1s micro toast at the anchor.
     func dismissWithToast(_ toast: MicroToastMessage, at anchor: CandidateAnchorKind) {
+        owner?.cancelConnectionWarmup()
         panel.orderOut(nil)
         monitor.setEnabled(false)
         model.cancelAndDismiss()

@@ -168,6 +168,32 @@ final class PolishPanelModel {
         origin == .draft && !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Base URL for a connection warmup, or nil when this entry has no usable provider.
+    func warmupBaseURL(preferSyntaxFix: Bool) -> URL? {
+        let policy = routingPolicyProvider()
+        let states = providers.providerStates()
+        let target: ResolvedRouteTarget?
+        if preferSyntaxFix {
+            switch ProviderSelection.resolveSyntaxFix(policy: policy, states: states) {
+            case .ready(let ready):
+                target = ready
+            case .unavailable, .noProvider:
+                return nil
+            }
+        } else {
+            target = ProviderSelection.resolveFast(policy: policy, states: states)
+        }
+        guard let target,
+              let ready = try? credentials.credentials(
+                  for: target.providerID,
+                  modelOverride: target.modelOverride
+              )
+        else {
+            return nil
+        }
+        return ready.baseURL
+    }
+
     var primaryActionCopies: Bool {
         origin == .draft ? true : preferences.returnCopies
     }
@@ -224,6 +250,8 @@ final class PolishPanelModel {
     private var sessionSourceText = ""
     private var styleStreamTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     private var pendingEvents: [StyleSessionEvent] = []
+    /// Styles that have already painted a non-whitespace delta in the current attempt.
+    private var hasShownVisibleText: Set<String> = []
     private var flushTask: Task<Void, Never>?
     private var adoptTask: Task<Void, Never>?
     private var activeAdoptToken: UUID?
@@ -449,6 +477,7 @@ final class PolishPanelModel {
         credentials fallbackCredentials: LLMCredentials
     ) {
         guard let tab = coordinator.tabsByStyleID[styleID] else { return }
+        hasShownVisibleText.remove(styleID)
         syntaxFixSummaries.removeValue(forKey: styleID)
         if selectedStyleID == styleID {
             syntaxFixCleanNotice = false
@@ -607,6 +636,7 @@ final class PolishPanelModel {
         flushTask?.cancel()
         flushTask = nil
         pendingEvents = []
+        hasShownVisibleText.removeAll()
         sessionID = nil
         activeCredentials = nil
         clearRedactionSession()
@@ -867,6 +897,7 @@ final class PolishPanelModel {
         flushTask?.cancel()
         flushTask = nil
         pendingEvents = []
+        hasShownVisibleText.removeAll()
         sessionID = nil
         activeCredentials = nil
         credentialsByStyleID = [:]
@@ -877,6 +908,7 @@ final class PolishPanelModel {
     private func cancelTaskAndClearBuffers(for styleID: String) {
         finalizeCancelledTelemetry(for: styleID)
         styleStreamTasks.removeValue(forKey: styleID)?.task.cancel()
+        hasShownVisibleText.remove(styleID)
         streamingDisplayBuffers.removeValue(forKey: styleID)
         maskedStreamingText.removeValue(forKey: styleID)
         missingPlaceholdersByStyleID.removeValue(forKey: styleID)
@@ -920,19 +952,36 @@ final class PolishPanelModel {
         }
     }
 
-    /// Queues an event and flushes at most every 33 ms, so token bursts do not re-render per token.
+    /// Queues an event. The first visible characters paint immediately; later bursts wait at most one frame.
     private func receive(_ event: StyleSessionEvent) {
         guard event.sessionID == sessionID else { return }
         recordTelemetrySignal(for: event)
         pendingEvents.append(event)
+        if shouldFlushImmediately(event) {
+            flushTask?.cancel()
+            flushTask = nil
+            flush()
+            return
+        }
         guard flushTask == nil else { return }
         flushTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: .milliseconds(33))
+                try await Task.sleep(for: .milliseconds(16))
             } catch {
                 return
             }
             self?.flush()
+        }
+    }
+
+    private func shouldFlushImmediately(_ event: StyleSessionEvent) -> Bool {
+        switch event.kind {
+        case .finished, .failed:
+            return true
+        case .delta(let piece):
+            return !hasShownVisibleText.contains(event.styleID) && piece.contains { !$0.isWhitespace }
+        case .started, .usage:
+            return false
         }
     }
 
@@ -1017,6 +1066,9 @@ final class PolishPanelModel {
             guard coordinator.apply(event) else { continue }
             switch event.kind {
             case .delta(let piece):
+                if piece.contains(where: { !$0.isWhitespace }) {
+                    hasShownVisibleText.insert(event.styleID)
+                }
                 if var buffer = streamingDisplayBuffers[event.styleID] {
                     let emitted = buffer.append(piece)
                     streamingDisplayBuffers[event.styleID] = buffer

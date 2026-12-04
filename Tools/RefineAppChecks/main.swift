@@ -11,6 +11,7 @@ enum RefineAppChecks {
         await frozenSourceTextDuringStreaming()
         await adoptionAndDatabaseGating()
         await boundaryModesPartialNoProviderAndDraft()
+        await firstVisibleDeltaPaintsAndTailIsKept()
         print("RefineApp checks passed")
     }
 
@@ -157,7 +158,7 @@ enum RefineAppChecks {
     }
 
     private static func adoptionAndDatabaseGating() async {
-        // 1. Successful replace writes 1 record with framed text and fast-loop-v7.
+        // 1. Successful replace writes 1 record with framed text and fast-loop-v8.
         let stream1 = FakePolishStream()
         stream1.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Done.\n\n"]))
         let replacer1 = FakeTextReplacer()
@@ -179,7 +180,7 @@ enum RefineAppChecks {
         expect(persisted, "successful replace must persist 1 record")
         expect(replacer1.calls.first?.text == "  Done.\n", "written text preserves frame and single trailing newline")
         expect(records1.records.first?.promptVersion == FastLoopPrompts.version, "record uses active prompt version")
-        expect(records1.records.first?.promptVersion == "fast-loop-v7", "prompt version is fast-loop-v7")
+        expect(records1.records.first?.promptVersion == "fast-loop-v8", "prompt version is fast-loop-v8")
 
         // 2. `.unconfirmed` drift writes 0 records and does not copy.
         let stream2 = FakePolishStream()
@@ -249,5 +250,54 @@ enum RefineAppChecks {
         model3.performPrimaryAction()
         let draftAdopted = await waitUntil { copied == ["Draft polished."] && records3.records.count == 1 }
         expect(draftAdopted, "draft adoption copies text and records 1 adoption")
+    }
+
+    private static func firstVisibleDeltaPaintsAndTailIsKept() async {
+        let hanging = FakePolishStream()
+        hanging.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "Hi"))
+        let hangingModel = makeModel(stream: hanging)
+        hangingModel.apply(CapturePresentation.make(
+            rawText: "hello",
+            route: .direct,
+            bundleIdentifier: nil,
+            appName: nil,
+            frame: nil,
+            anchorID: "paint"
+        ))
+        let sawFirst = await waitUntil(timeoutMs: 80) { hangingModel.selectedTab.text == "Hi" }
+        expect(sawFirst, "first visible delta paints without waiting out a batch")
+        let replacer = FakeTextReplacer()
+        let cancelStream = FakePolishStream()
+        cancelStream.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "Hi"))
+        let cancelled = makeModel(stream: cancelStream, replacer: replacer)
+        cancelled.apply(CapturePresentation.make(
+            rawText: "hello",
+            route: .direct,
+            bundleIdentifier: nil,
+            appName: nil,
+            frame: nil,
+            anchorID: "cancel-paint"
+        ))
+        let sawCancelledFirst = await waitUntil(timeoutMs: 80) { cancelled.selectedTab.text == "Hi" }
+        expect(sawCancelledFirst, "text is visible before cancel")
+        cancelled.cancelAndDismiss()
+        expect(replacer.calls.isEmpty, "cancel does not write the partial text")
+        expect(cancelled.selectedTab.text.isEmpty || cancelled.selectedTab.status == .cancelled, "dismiss drops the in-flight tab")
+
+        let finished = FakePolishStream()
+        finished.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Hello", " end."], chunkDelayMs: 0))
+        let finishedModel = makeModel(stream: finished)
+        finishedModel.apply(CapturePresentation.make(
+            rawText: "hello",
+            route: .direct,
+            bundleIdentifier: nil,
+            appName: nil,
+            frame: nil,
+            anchorID: "tail"
+        ))
+        let done = await waitUntil {
+            finishedModel.selectedTab.status == .completed && finishedModel.selectedTab.text.contains("end.")
+        }
+        expect(done, "finishing flushes the tail into the visible text")
     }
 }
