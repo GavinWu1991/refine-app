@@ -1,5 +1,6 @@
 import Foundation
 import RefineCore
+import RefineMacSystem
 @testable import RefineMacAppLib
 
 @main
@@ -13,6 +14,7 @@ enum RefineAppChecks {
         await boundaryModesPartialNoProviderAndDraft()
         await firstVisibleDeltaPaintsAndTailIsKept()
         await urlAndMetadataRedactionEndToEnd()
+        await onDeviceThreeMechanismRecognitionAndFallback()
         print("RefineApp checks passed")
     }
 
@@ -368,5 +370,50 @@ enum RefineAppChecks {
         let copiedDone = await waitUntil { copiedRedacted.count == 1 }
         expect(copiedDone, "redacted copy writes to clipboard")
         expect(!copiedRedacted[0].contains("secret999") && !copiedRedacted[0].contains("spec.md"), "redacted copy never leaks raw URL or path")
+    }
+
+    private static func onDeviceThreeMechanismRecognitionAndFallback() async {
+        // 1. Real SystemNERRecognizer + LocalPIIModelManager (disabled/notInstalled fallback)
+        let ner = SystemNERRecognizer()
+        let sample = "Ask Matt and Angie at Kingland Systems to rotate the key sk-proj-1234567890abcdef1234."
+        let nerSpans = ner.detect(in: sample)
+        expect(nerSpans.contains(where: { $0.category == .personName }), "SystemNER detects person names in English draft")
+
+        let engine = RedactionEngine()
+        let redacted = engine.redact(sample, preferences: .default, externalSpans: nerSpans)
+        expect(!redacted.redactedText.contains("sk-proj-1234567890abcdef1234"), "M1 redacts API key")
+        expect(!redacted.redactedText.contains("Matt") && !redacted.redactedText.contains("Angie"), "M2 redacts person names")
+        expect(engine.restore(redacted.redactedText, using: redacted.map) == .restored(sample), "restores Matt/Angie/API key verbatim")
+
+        let historySafe = engine.historySafeText(from: redacted.redactedText, using: redacted.map, preferences: .default)
+        expect(!historySafe.contains("Matt") && !historySafe.contains("Angie") && !historySafe.contains("sk-proj-"), "history masks replaced names and API key")
+
+        // 2. LocalPIIModelManager rejects forbidden cloud paths & tampered SHA-256 digests and falls back cleanly
+        let forbiddenURL = URL(fileURLWithPath: "/Users/test/Library/Mobile Documents/com~apple~CloudDocs/pii-models")
+        var rejectedCloud = false
+        do {
+            try LocalPIIModelManager.validateStorageURL(forbiddenURL)
+        } catch {
+            rejectedCloud = true
+        }
+        expect(rejectedCloud, "LocalPIIModelManager rejects iCloud path")
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("refine-pii-test-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let modelFile = tempDir.appendingPathComponent("model.mlmodelc")
+        try? Data("mock-weights".utf8).write(to: modelFile)
+        let badManifest = LocalPIIModelManifest(modelID: "test-pii", fileName: "model.mlmodelc", sha256: String(repeating: "0", count: 64))
+        if let manifestData = try? JSONEncoder().encode(badManifest) {
+            try? manifestData.write(to: tempDir.appendingPathComponent("manifest.json"))
+        }
+        let manager = LocalPIIModelManager(directoryURL: tempDir)
+        if case .verificationFailed = manager.currentState() {
+            expect(true, "tampered SHA-256 enters verificationFailed")
+        } else {
+            expect(false, "tampered SHA-256 must fail verification")
+        }
+        expect(manager.detectIfReady(in: sample).isEmpty, "failed digest model returns empty spans without blocking")
     }
 }

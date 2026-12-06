@@ -14,6 +14,7 @@ func runRedactionChecks() {
     logDescriptionsNeverExposeSecrets()
     urlAndMetadataRedactionAndHistoryGuard()
     urlMetadataBoundariesAndBackwardCompat()
+    entropyAndFourLayerMergePrecedence()
     performanceBenchmarkUnder50ms()
 }
 
@@ -330,4 +331,60 @@ private func urlMetadataBoundariesAndBackwardCompat() {
     let decoded = try! JSONDecoder().decode(RedactionPreferences.self, from: Data(legacyJSON.utf8))
     expect(decoded.emailMode == .redact && !decoded.enablePhone, "legacy JSON preserves existing fields")
     expect(decoded.enableURLAndPaths == true && decoded.allowPlainURLInHistory == false, "legacy JSON defaults new URL fields safely")
+    expect(decoded.enableSystemNER == true && decoded.enableLocalPIIModel == false, "legacy JSON defaults new NER/localModel fields safely")
+}
+
+private func entropyAndFourLayerMergePrecedence() {
+    let engine = RedactionEngine()
+
+    // 1. High-entropy random token detected; ordinary prose & camelCase identifiers untouched
+    let randomToken = "9xK2mP7qL4vR8wZ3nB6cF1dG5hJ0tY"
+    let proseAndToken = "Please check UserProfileServiceManager and internationalization with token \(randomToken) in staging."
+    let tokenResult = engine.redact(proseAndToken, preferences: .default)
+    expect(tokenResult.matches.count == 1 && tokenResult.matches[0].category == .highEntropyToken, "high-entropy token detected without camelCase or prose false positives")
+    expect(!tokenResult.redactedText.contains(randomToken), "high-entropy token hidden")
+    expect(tokenResult.redactedText.contains("UserProfileServiceManager") && tokenResult.redactedText.contains("internationalization"), "camelCase and long English words untouched")
+    expect(engine.restore(tokenResult.redactedText, using: tokenResult.map) == .restored(proseAndToken), "high-entropy token restores verbatim")
+
+    // 2. Four-layer priority: custom > M1 (email/cred) > M2 (systemNER) > M3 (localModel), plus excluded words guard
+    let sample = "Ask Matt at Kingland Systems via matt@kingland.example for acme_secret_99."
+    let mattRange = sample.range(of: "Matt")!
+    let kinglandRange = sample.range(of: "Kingland Systems")!
+    let overlapEmailRange = sample.range(of: "matt@kingland.example")!
+    let excludedWordRange = sample.range(of: "acme_secret_99")!
+
+    let externalSpans: [ExternalRedactionSpan] = [
+        ExternalRedactionSpan(range: mattRange, category: .personName, source: .systemNER),
+        ExternalRedactionSpan(range: kinglandRange, category: .organizationName, source: .systemNER),
+        ExternalRedactionSpan(range: overlapEmailRange, category: .personName, source: .systemNER),
+        ExternalRedactionSpan(range: excludedWordRange, category: .personName, source: .localModel),
+    ]
+
+    let customDisabledRule = CustomRedactionRule(
+        pattern: "acme_secret_99",
+        matchMode: .literal,
+        semanticTag: .project,
+        isEnabled: false
+    )
+    let compiled = CompiledCustomRules.compile([customDisabledRule])
+
+    var prefs = RedactionPreferences.default
+    prefs.emailMode = .redact
+    prefs.enableLocalPIIModel = true
+
+    let merged = engine.redact(sample, preferences: prefs, customRules: compiled, externalSpans: externalSpans)
+    expect(!merged.redactedText.contains("Matt") && !merged.redactedText.contains("Kingland Systems"), "M2 person & org redacted")
+    expect(merged.redactedText.contains("{{PII_EMAIL_1}}"), "M1 email beats overlapping M2 personName")
+    expect(merged.redactedText.contains("acme_secret_99"), "disabled custom exclusion word blocks M3 re-flagging")
+
+    // History masks personName, organizationName, and highEntropyToken
+    let historySafe = engine.historySafeText(from: merged.redactedText, using: merged.map, preferences: prefs)
+    expect(!historySafe.contains("Matt") && !historySafe.contains("Kingland Systems"), "historySafeText masks M2 person & org")
+
+    // Turning off enableSystemNER lets M2 names pass while M1 remains active
+    var noNER = prefs
+    noNER.enableSystemNER = false
+    let noNERResult = engine.redact(sample, preferences: noNER, customRules: compiled, externalSpans: externalSpans)
+    expect(noNERResult.redactedText.contains("Matt") && noNERResult.redactedText.contains("Kingland Systems"), "enableSystemNER=false passes names")
+    expect(!noNERResult.redactedText.contains("matt@kingland.example"), "M1 email stays redacted when M2 is off")
 }

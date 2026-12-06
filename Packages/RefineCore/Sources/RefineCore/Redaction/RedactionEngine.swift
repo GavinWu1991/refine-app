@@ -12,7 +12,8 @@ public struct RedactionEngine: Sendable {
     public func redact(
         _ text: String,
         preferences: RedactionPreferences,
-        customRules: CompiledCustomRules = .empty
+        customRules: CompiledCustomRules = .empty,
+        externalSpans: [ExternalRedactionSpan] = []
     ) -> RedactionResult {
         guard preferences.isEnabled, !text.isEmpty else {
             return .unchanged(text)
@@ -26,6 +27,41 @@ public struct RedactionEngine: Sendable {
         )
         if preferences.enableCustomLibrary {
             candidates.append(contentsOf: customRules.detect(in: text, highRiskOnly: false))
+        }
+
+        if !externalSpans.isEmpty {
+            let excluded = customRules.excludedRanges(in: text)
+            for span in externalSpans {
+                guard span.range.lowerBound >= text.startIndex,
+                      span.range.upperBound <= text.endIndex,
+                      span.range.lowerBound < span.range.upperBound
+                else { continue }
+                if excluded.contains(where: { $0.overlaps(span.range) }) {
+                    continue
+                }
+                switch span.source {
+                case .systemNER:
+                    guard preferences.enableSystemNER else { continue }
+                    candidates.append(RawRedactionCandidate(
+                        range: span.range,
+                        category: span.category,
+                        source: .systemNER,
+                        priority: 150,
+                        isHighRisk: false
+                    ))
+                case .localModel:
+                    guard preferences.enableLocalPIIModel else { continue }
+                    candidates.append(RawRedactionCandidate(
+                        range: span.range,
+                        category: span.category,
+                        source: .localModel,
+                        priority: 120,
+                        isHighRisk: false
+                    ))
+                case .builtIn, .custom:
+                    break
+                }
+            }
         }
 
         return buildResult(from: text, candidates: candidates)
@@ -82,6 +118,8 @@ public struct RedactionEngine: Sendable {
         for (placeholder, entry) in map.entries {
             let replacement: String
             if entry.isHighRisk {
+                replacement = entry.maskedDisplay
+            } else if entry.category == .personName || entry.category == .organizationName || entry.category == .placeName {
                 replacement = entry.maskedDisplay
             } else if entry.category == .url || entry.category == .filePath {
                 replacement = preferences.allowPlainURLInHistory ? entry.originalText : entry.maskedDisplay
@@ -237,7 +275,7 @@ public struct RedactionEngine: Sendable {
         var summaryMap: [String: RedactionCategorySummary] = [:]
         var summaryOrder: [String] = []
         for match in matches {
-            let key = "\(match.category.placeholderPrefix)-\(match.source.isCustom)"
+            let key = "\(match.category.placeholderPrefix)-\(match.source.originLabel)"
             if var existing = summaryMap[key] {
                 existing.count += 1
                 summaryMap[key] = existing
@@ -246,6 +284,7 @@ public struct RedactionEngine: Sendable {
                 summaryMap[key] = RedactionCategorySummary(
                     category: match.category,
                     isCustom: match.source.isCustom,
+                    sourceOrigin: match.source.originLabel,
                     count: 1
                 )
             }
@@ -273,14 +312,14 @@ public struct RedactionEngine: Sendable {
             return isHighRisk ? "[高危链接 #\(index)]" : "[链接 #\(index)]"
         case .filePath:
             return "[路径 #\(index)]"
-        case .apiKey, .jwt:
+        case .apiKey, .jwt, .highEntropyToken:
             let trimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.count >= 10 {
                 let prefix = String(trimmed.prefix(3))
                 let suffix = String(trimmed.suffix(4))
                 return "\(prefix)****\(suffix)"
             }
-            return "[已脱敏：密钥 #\(index)]"
+            return "[已脱敏：\(category.displayName) #\(index)]"
         case .bankCard:
             let digits = original.filter(\.isNumber)
             if digits.count >= 8 {

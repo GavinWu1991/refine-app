@@ -10,18 +10,44 @@ public struct CompiledCustomRules: Sendable {
         let regex: NSRegularExpression
     }
 
-    public static let empty = CompiledCustomRules(entries: [], invalidRuleIDs: [], disabledDomainPatterns: [])
+    public static let empty = CompiledCustomRules(
+        entries: [],
+        invalidRuleIDs: [],
+        disabledDomainPatterns: [],
+        disabledLiteralRegexes: []
+    )
 
     let entries: [Entry]
     public let invalidRuleIDs: Set<String>
     let disabledDomainPatterns: Set<String>
+    let disabledLiteralRegexes: [NSRegularExpression]
 
     public var activeCount: Int { entries.count }
 
-    private init(entries: [Entry], invalidRuleIDs: Set<String>, disabledDomainPatterns: Set<String>) {
+    private init(
+        entries: [Entry],
+        invalidRuleIDs: Set<String>,
+        disabledDomainPatterns: Set<String>,
+        disabledLiteralRegexes: [NSRegularExpression]
+    ) {
         self.entries = entries
         self.invalidRuleIDs = invalidRuleIDs
         self.disabledDomainPatterns = disabledDomainPatterns
+        self.disabledLiteralRegexes = disabledLiteralRegexes
+    }
+
+    public func excludedRanges(in text: String) -> [Range<String.Index>] {
+        guard !text.isEmpty, !disabledLiteralRegexes.isEmpty else { return [] }
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        var ranges: [Range<String.Index>] = []
+        for regex in disabledLiteralRegexes {
+            for match in regex.matches(in: text, options: [], range: nsRange) {
+                if match.range.length > 0, let range = Range(match.range, in: text) {
+                    ranges.append(range)
+                }
+            }
+        }
+        return ranges
     }
 
     public func isHostExcluded(_ host: String) -> Bool {
@@ -41,6 +67,7 @@ public struct CompiledCustomRules: Sendable {
         var compiled: [Entry] = []
         var invalid: Set<String> = []
         var disabledDomains: Set<String> = []
+        var disabledLiterals: [NSRegularExpression] = []
 
         for rule in rules {
             guard rule.deletedAt == nil else { continue }
@@ -56,6 +83,14 @@ public struct CompiledCustomRules: Sendable {
                     }
                     if normalized.contains(".") || normalized == "localhost" {
                         disabledDomains.insert(normalized)
+                    }
+                    let escaped = NSRegularExpression.escapedPattern(for: trimmed)
+                    let pattern = (rule.wholeWord && !CustomRedactionRule.containsCJK(trimmed))
+                        ? "(?<![A-Za-z0-9_])\(escaped)(?![A-Za-z0-9_])"
+                        : escaped
+                    let opts: NSRegularExpression.Options = rule.caseInsensitive ? [.caseInsensitive] : []
+                    if let regex = try? NSRegularExpression(pattern: pattern, options: opts) {
+                        disabledLiterals.append(regex)
                     }
                 }
                 continue
@@ -100,7 +135,7 @@ public struct CompiledCustomRules: Sendable {
                 continue
             }
 
-            let priority = rule.semanticTag == .secret ? 250 : 100
+            let priority = rule.semanticTag == .secret ? 400 : 350
             compiled.append(Entry(
                 ruleID: rule.id,
                 semanticTag: rule.semanticTag,
@@ -110,7 +145,12 @@ public struct CompiledCustomRules: Sendable {
             ))
         }
 
-        return CompiledCustomRules(entries: compiled, invalidRuleIDs: invalid, disabledDomainPatterns: disabledDomains)
+        return CompiledCustomRules(
+            entries: compiled,
+            invalidRuleIDs: invalid,
+            disabledDomainPatterns: disabledDomains,
+            disabledLiteralRegexes: disabledLiterals
+        )
     }
 
     func detect(in text: String, highRiskOnly: Bool = false) -> [RawRedactionCandidate] {

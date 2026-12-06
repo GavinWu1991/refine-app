@@ -36,6 +36,7 @@ enum BuiltInRedactionDetectors {
     private static let uncPathRegex = compile(#"(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+(?:\\[^\s<>"'`|*?]+)*"#)
     private static let windowsPathRegex = compile(#"(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s<>"'`|*?]+"#)
     private static let posixPathRegex = compile(#"(?<![A-Za-z0-9_./~:-])(?:~/(?:[^\s<>"'`()\[\]{},;:!?]+)|/(?:Users|home|var|tmp|etc|opt|usr|Volumes|Applications|Library|System|private|mnt|srv|root|data|workspace|projects)/[^\s<>"'`()\[\]{},;:!?]+|/(?:[A-Za-z0-9._-]+/){2,}[^\s<>"'`()\[\]{},;:!?]+)"#)
+    private static let highEntropyCandidateRegex = compile(#"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/=_-]{20,}(?![A-Za-z0-9+/=_-])"#)
 
     private static let sensitiveQueryKeys: Set<String> = [
         "token", "sig", "signature", "access_key", "access_token",
@@ -81,6 +82,8 @@ enum BuiltInRedactionDetectors {
                     isHighRisk: true
                 ))
             }
+
+            detectHighEntropyTokens(in: text, nsRange: nsRange, into: &candidates)
         }
 
         if highRiskOnly || preferences.enableIDAndBankCard {
@@ -265,6 +268,74 @@ enum BuiltInRedactionDetectors {
         }
         let host = String(authority).lowercased()
         return host.isEmpty ? nil : host
+    }
+
+    private static func detectHighEntropyTokens(
+        in text: String,
+        nsRange: NSRange,
+        into candidates: inout [RawRedactionCandidate]
+    ) {
+        for match in highEntropyCandidateRegex.matches(in: text, options: [], range: nsRange) {
+            guard let range = Range(match.range, in: text) else { continue }
+            let token = String(text[range])
+            guard isHighEntropySecretToken(token) else { continue }
+            candidates.append(RawRedactionCandidate(
+                range: range,
+                category: .highEntropyToken,
+                source: .builtIn,
+                priority: tier1Priority - 5,
+                isHighRisk: true
+            ))
+        }
+    }
+
+    static func isHighEntropySecretToken(_ token: String) -> Bool {
+        guard token.count >= 20 else { return false }
+        if token.hasPrefix("{{") && token.hasSuffix("}}") { return false }
+
+        var hasLower = false
+        var hasUpper = false
+        var hasDigit = false
+        var hasSymbol = false
+        for scalar in token.unicodeScalars {
+            switch scalar.value {
+            case 97...122: hasLower = true
+            case 65...90: hasUpper = true
+            case 48...57: hasDigit = true
+            default: hasSymbol = true
+            }
+        }
+        let classCount = (hasLower ? 1 : 0) + (hasUpper ? 1 : 0) + (hasDigit ? 1 : 0) + (hasSymbol ? 1 : 0)
+
+        // Exclude pure alphabetic / camelCase / PascalCase / snake_case identifiers without digits.
+        if !hasDigit && !hasSymbol {
+            return false
+        }
+        if !hasDigit && token.count < 32 {
+            return false
+        }
+        guard classCount >= 3 || (token.count >= 32 && hasDigit && (hasLower || hasUpper)) else {
+            return false
+        }
+
+        return shannonEntropy(of: token) >= 4.0
+    }
+
+    static func shannonEntropy(of string: String) -> Double {
+        guard !string.isEmpty else { return 0 }
+        var counts: [Character: Int] = [:]
+        var total = 0
+        for ch in string {
+            counts[ch, default: 0] += 1
+            total += 1
+        }
+        let length = Double(total)
+        var entropy = 0.0
+        for count in counts.values {
+            let p = Double(count) / length
+            entropy -= p * log2(p)
+        }
+        return entropy
     }
 
     private static func appendMatches(
