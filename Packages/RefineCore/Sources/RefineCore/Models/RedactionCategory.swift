@@ -24,6 +24,7 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
     case jwt
     case connectionURI
     case password
+    case highEntropyToken
     case idCard
     case passport
     case ssn
@@ -32,13 +33,18 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
     case email
     case ipAddress
     case macAddress
+    case url
+    case filePath
+    case personName
+    case organizationName
+    case placeName
     case custom(CustomRedactionTag)
 
     public var tier: RedactionTier {
         switch self {
-        case .apiKey, .privateKey, .jwt, .connectionURI, .password:
+        case .apiKey, .privateKey, .jwt, .connectionURI, .password, .highEntropyToken:
             return .tier1Secrets
-        case .idCard, .passport, .ssn, .bankCard, .phone, .email, .ipAddress, .macAddress:
+        case .idCard, .passport, .ssn, .bankCard, .phone, .email, .ipAddress, .macAddress, .url, .filePath, .personName, .organizationName, .placeName:
             return .tier2PII
         case .custom:
             return .tier3Custom
@@ -52,6 +58,7 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
         case .jwt: return "SECRET_JWT"
         case .connectionURI: return "SECRET_CONN_URI"
         case .password: return "SECRET_PASSWORD"
+        case .highEntropyToken: return "SECRET_TOKEN"
         case .idCard: return "PII_ID_CARD"
         case .passport: return "PII_PASSPORT"
         case .ssn: return "PII_SSN"
@@ -60,6 +67,11 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
         case .email: return "PII_EMAIL"
         case .ipAddress: return "PII_IP"
         case .macAddress: return "PII_MAC"
+        case .url: return "META_URL"
+        case .filePath: return "META_PATH"
+        case .personName: return "PII_PERSON"
+        case .organizationName: return "PII_ORG"
+        case .placeName: return "PII_PLACE"
         case .custom(let tag): return "CUSTOM_\(tag.placeholderSegment)"
         }
     }
@@ -71,6 +83,7 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
         case .jwt: return "访问令牌"
         case .connectionURI: return "数据库连接串"
         case .password: return "明文密码"
+        case .highEntropyToken: return "高熵令牌"
         case .idCard: return "身份证号"
         case .passport: return "护照号"
         case .ssn: return "社保号"
@@ -79,17 +92,22 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
         case .email: return "邮箱"
         case .ipAddress: return "内网 IP"
         case .macAddress: return "MAC 地址"
+        case .url: return "链接"
+        case .filePath: return "文件路径"
+        case .personName: return "人名"
+        case .organizationName: return "组织名"
+        case .placeName: return "地名"
         case .custom(let tag): return "自定义·\(tag.displayName)"
         }
     }
 
     public var isBuiltInHighRisk: Bool {
         switch self {
-        case .apiKey, .privateKey, .jwt, .connectionURI, .password, .bankCard:
+        case .apiKey, .privateKey, .jwt, .connectionURI, .password, .bankCard, .highEntropyToken:
             return true
         case .custom(let tag):
             return tag == .secret
-        case .idCard, .passport, .ssn, .phone, .email, .ipAddress, .macAddress:
+        case .idCard, .passport, .ssn, .phone, .email, .ipAddress, .macAddress, .url, .filePath, .personName, .organizationName, .placeName:
             return false
         }
     }
@@ -97,11 +115,34 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
 
 public enum RedactionSource: Sendable, Equatable, Hashable {
     case builtIn
+    case systemNER
+    case localModel
     case custom(ruleID: String)
 
     public var isCustom: Bool {
         if case .custom = self { return true }
         return false
+    }
+
+    public var originLabel: String {
+        switch self {
+        case .builtIn: return "规则与高熵"
+        case .systemNER: return "系统命名实体"
+        case .localModel: return "端侧小模型"
+        case .custom: return "自定义"
+        }
+    }
+}
+
+public struct ExternalRedactionSpan: Sendable, Equatable {
+    public var range: Range<String.Index>
+    public var category: RedactionCategory
+    public var source: RedactionSource
+
+    public init(range: Range<String.Index>, category: RedactionCategory, source: RedactionSource) {
+        self.range = range
+        self.category = category
+        self.source = source
     }
 }
 
@@ -113,6 +154,10 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
     public var enablePhone: Bool
     public var emailMode: EmailRedactionMode
     public var enableNetworkIdentifiers: Bool
+    public var enableURLAndPaths: Bool
+    public var allowPlainURLInHistory: Bool
+    public var enableSystemNER: Bool
+    public var enableLocalPIIModel: Bool
     public var enableCustomLibrary: Bool
     public var maskCustomLibraryByDefault: Bool
 
@@ -124,6 +169,10 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         enablePhone: true,
         emailMode: .preserveOnly,
         enableNetworkIdentifiers: false,
+        enableURLAndPaths: true,
+        allowPlainURLInHistory: false,
+        enableSystemNER: true,
+        enableLocalPIIModel: false,
         enableCustomLibrary: true,
         maskCustomLibraryByDefault: false
     )
@@ -136,6 +185,10 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         enablePhone: Bool = true,
         emailMode: EmailRedactionMode = .preserveOnly,
         enableNetworkIdentifiers: Bool = false,
+        enableURLAndPaths: Bool = true,
+        allowPlainURLInHistory: Bool = false,
+        enableSystemNER: Bool = true,
+        enableLocalPIIModel: Bool = false,
         enableCustomLibrary: Bool = true,
         maskCustomLibraryByDefault: Bool = false
     ) {
@@ -146,8 +199,46 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         self.enablePhone = enablePhone
         self.emailMode = emailMode
         self.enableNetworkIdentifiers = enableNetworkIdentifiers
+        self.enableURLAndPaths = enableURLAndPaths
+        self.allowPlainURLInHistory = allowPlainURLInHistory
+        self.enableSystemNER = enableSystemNER
+        self.enableLocalPIIModel = enableLocalPIIModel
         self.enableCustomLibrary = enableCustomLibrary
         self.maskCustomLibraryByDefault = maskCustomLibraryByDefault
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case protectSecretsInHistoryWhenDisabled
+        case enableTier1Secrets
+        case enableIDAndBankCard
+        case enablePhone
+        case emailMode
+        case enableNetworkIdentifiers
+        case enableURLAndPaths
+        case allowPlainURLInHistory
+        case enableSystemNER
+        case enableLocalPIIModel
+        case enableCustomLibrary
+        case maskCustomLibraryByDefault
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Self.default
+        self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? d.isEnabled
+        self.protectSecretsInHistoryWhenDisabled = try container.decodeIfPresent(Bool.self, forKey: .protectSecretsInHistoryWhenDisabled) ?? d.protectSecretsInHistoryWhenDisabled
+        self.enableTier1Secrets = try container.decodeIfPresent(Bool.self, forKey: .enableTier1Secrets) ?? d.enableTier1Secrets
+        self.enableIDAndBankCard = try container.decodeIfPresent(Bool.self, forKey: .enableIDAndBankCard) ?? d.enableIDAndBankCard
+        self.enablePhone = try container.decodeIfPresent(Bool.self, forKey: .enablePhone) ?? d.enablePhone
+        self.emailMode = try container.decodeIfPresent(EmailRedactionMode.self, forKey: .emailMode) ?? d.emailMode
+        self.enableNetworkIdentifiers = try container.decodeIfPresent(Bool.self, forKey: .enableNetworkIdentifiers) ?? d.enableNetworkIdentifiers
+        self.enableURLAndPaths = try container.decodeIfPresent(Bool.self, forKey: .enableURLAndPaths) ?? d.enableURLAndPaths
+        self.allowPlainURLInHistory = try container.decodeIfPresent(Bool.self, forKey: .allowPlainURLInHistory) ?? d.allowPlainURLInHistory
+        self.enableSystemNER = try container.decodeIfPresent(Bool.self, forKey: .enableSystemNER) ?? d.enableSystemNER
+        self.enableLocalPIIModel = try container.decodeIfPresent(Bool.self, forKey: .enableLocalPIIModel) ?? d.enableLocalPIIModel
+        self.enableCustomLibrary = try container.decodeIfPresent(Bool.self, forKey: .enableCustomLibrary) ?? d.enableCustomLibrary
+        self.maskCustomLibraryByDefault = try container.decodeIfPresent(Bool.self, forKey: .maskCustomLibraryByDefault) ?? d.maskCustomLibraryByDefault
     }
 }
 
@@ -180,14 +271,21 @@ public struct RedactionMatch: Sendable, Equatable {
 }
 
 public struct RedactionCategorySummary: Sendable, Equatable, Identifiable {
-    public var id: String { "\(category.placeholderPrefix)-\(isCustom)" }
+    public var id: String { "\(category.placeholderPrefix)-\(sourceOrigin)" }
     public var category: RedactionCategory
     public var isCustom: Bool
+    public var sourceOrigin: String
     public var count: Int
 
-    public init(category: RedactionCategory, isCustom: Bool, count: Int) {
+    public init(
+        category: RedactionCategory,
+        isCustom: Bool,
+        sourceOrigin: String? = nil,
+        count: Int
+    ) {
         self.category = category
         self.isCustom = isCustom
+        self.sourceOrigin = sourceOrigin ?? (isCustom ? "自定义" : "规则与高熵")
         self.count = count
     }
 }

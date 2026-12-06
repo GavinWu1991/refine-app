@@ -1,5 +1,6 @@
 import SwiftUI
 import RefineCore
+import RefineMacSystem
 
 struct PrivacySettingsView: View {
     var privacyPreferences: PrivacyPreferenceStore
@@ -10,6 +11,7 @@ struct PrivacySettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
             masterSwitchCard
+            recognitionMechanismsCard
             builtInCategoriesCard
             customLibrarySummaryCard
             if let customLibrary {
@@ -135,6 +137,89 @@ struct PrivacySettingsView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
             }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "第二梯队：链接与路径",
+                description: "http/https 链接（含查询串与账号密码）、mailto、file://、绝对文件路径与 UNC 路径"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.enableURLAndPaths },
+                    set: { value in privacyPreferences.update { $0.enableURLAndPaths = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            if privacyPreferences.preferences.enableURLAndPaths {
+                RefineHairline()
+
+                RefineSettingsRow(
+                    title: "历史记录中保留普通链接明文",
+                    description: "默认关闭（与高危链接一样仅留掩码）；含账号密码或敏感参数的链接始终强制掩码"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { privacyPreferences.preferences.allowPlainURLInHistory },
+                        set: { value in privacyPreferences.update { $0.allowPlainURLInHistory = value } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+            }
+        }
+        .opacity(privacyPreferences.preferences.isEnabled ? 1 : 0.6)
+    }
+
+    // MARK: - 1.5. Three-Mechanism On-Device Recognition Card
+
+    private var recognitionMechanismsCard: some View {
+        let modelState = LocalPIIModelManager().currentState()
+        return RefineSettingsGroup(icon: "cpu", title: "端侧三种识别机制（100% 本地离线）") {
+            RefineSettingsRow(
+                title: "机制 1：规则引擎与 Shannon 高熵检测",
+                description: "始终在线底座：高精度正则覆盖凭据、证件、邮箱、URL/路径，结合 Shannon 熵捕获随机令牌"
+            ) {
+                GlassStatusBadge(text: "始终启用", tone: .positive)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "机制 2：系统命名实体识别（推荐默认）",
+                description: "调用 macOS 内置语义识别人名、组织名与地名；0 KB 包体增量、毫秒级离线完成"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.enableSystemNER },
+                    set: { value in privacyPreferences.update { $0.enableSystemNER = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "机制 3：可选端侧隐私小模型",
+                description: "补充中英混杂文本漏检；仅存于应用支持目录并校验 SHA-256 摘要，未就绪时自动退回机制 1 + 2"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.enableLocalPIIModel },
+                    set: { value in privacyPreferences.update { $0.enableLocalPIIModel = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            if privacyPreferences.preferences.enableLocalPIIModel {
+                GlassNoticeBanner(
+                    "模型状态：\(modelState.statusText)",
+                    tone: modelState.isReady ? .positive : .neutral,
+                    icon: modelState.isReady ? "checkmark.seal" : "arrow.uturn.backward.circle"
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+            }
         }
         .opacity(privacyPreferences.preferences.isEnabled ? 1 : 0.6)
     }
@@ -250,7 +335,13 @@ final class OfflineRedactionSandboxModel {
                 return
             }
             let computed = await Task.detached(priority: .userInitiated) {
-                RedactionEngine().redact(text, preferences: preferences, customRules: compiledCustomRules)
+                let external = OnDevicePIIRecognizer().detect(in: text, preferences: preferences)
+                return RedactionEngine().redact(
+                    text,
+                    preferences: preferences,
+                    customRules: compiledCustomRules,
+                    externalSpans: external
+                )
             }.value
             guard !Task.isCancelled else { return }
             self?.result = computed
@@ -304,7 +395,7 @@ struct OfflineRedactionSandboxCard: View {
                             )
                             ForEach(result.categoryCounts) { summary in
                                 GlassStatusBadge(
-                                    text: "\(summary.isCustom ? "自定义" : "内置")·\(summary.category.displayName) ×\(summary.count)",
+                                    text: "\(summary.sourceOrigin)·\(summary.category.displayName) ×\(summary.count)",
                                     tone: summary.isCustom ? .warning : .neutral
                                 )
                             }
@@ -344,7 +435,7 @@ struct OfflineRedactionSandboxCard: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Spacer(minLength: 8)
-                                Text(entry.source.isCustom ? "自定义词库" : "内置规则")
+                                Text(entry.source.originLabel)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }

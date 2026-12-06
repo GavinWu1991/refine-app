@@ -82,6 +82,7 @@ final class PolishPanelModel {
     private let preferenceStore: CandidatePreferenceStore
     private let privacyPreferenceStore: PrivacyPreferenceStore
     private let compiledCustomRules: @MainActor () -> CompiledCustomRules
+    private let externalPIIDetector: @Sendable (String, RedactionPreferences) -> [ExternalRedactionSpan]
     private let styleCatalogProvider: @MainActor () -> ResolvedStyleCatalog
     private let voiceProfileSummaryProvider: @MainActor () -> String?
     private let redactionEngine = RedactionEngine()
@@ -273,6 +274,7 @@ final class PolishPanelModel {
     /// Styles that have already painted a non-whitespace delta in the current attempt.
     private var hasShownVisibleText: Set<String> = []
     private var flushTask: Task<Void, Never>?
+    private var preflightTask: Task<Void, Never>?
     private var adoptTask: Task<Void, Never>?
     private var activeAdoptToken: UUID?
 
@@ -294,6 +296,7 @@ final class PolishPanelModel {
         routingPolicyProvider: @escaping @Sendable () -> ModelRoutingPolicy = { ModelRoutingPolicy() },
         slowCredentialsProvider: @escaping @Sendable () -> LLMCredentials? = { nil },
         compiledCustomRules: @escaping @MainActor () -> CompiledCustomRules = { .empty },
+        externalPIIDetector: @escaping @Sendable (String, RedactionPreferences) -> [ExternalRedactionSpan] = { _, _ in [] },
         clientFactory: @escaping @Sendable (ProviderProtocol) -> any PolishStreaming = { AnthropicClient.make(wireProtocol: $0) },
         clearAnchor: @escaping @MainActor () -> Void = { CaptureAnchorStore.shared.clear() },
         copyText: @escaping @MainActor (String) -> Void,
@@ -311,6 +314,7 @@ final class PolishPanelModel {
         self.routingPolicyProvider = routingPolicyProvider
         self.slowCredentialsProvider = slowCredentialsProvider
         self.compiledCustomRules = compiledCustomRules
+        self.externalPIIDetector = externalPIIDetector
         self.clientFactory = clientFactory
         self.clearAnchor = clearAnchor
         self.copyText = copyText
@@ -461,22 +465,13 @@ final class PolishPanelModel {
         }
 
         let id = UUID()
+        preflightTask?.cancel()
+        preflightTask = nil
         sessionID = id
         sessionSourceText = source
         let isFastLoopLocalLoopback = EndpointPolicy.isLoopbackHost(ready.baseURL)
-        let outboundSource: String
-        if isFastLoopLocalLoopback {
-            sessionRedaction = nil
-            outboundSource = source
-        } else {
-            let redaction = redactionEngine.redact(
-                source,
-                preferences: privacyPreferenceStore.preferences,
-                customRules: compiledCustomRules()
-            )
-            sessionRedaction = redaction
-            outboundSource = redaction.redactedText
-        }
+        let privacyPrefs = privacyPreferenceStore.preferences
+        let compiled = compiledCustomRules()
         streamingDisplayBuffers = [:]
         maskedStreamingText = [:]
         missingPlaceholdersByStyleID = [:]
@@ -495,12 +490,52 @@ final class PolishPanelModel {
             targetStyleID = coordinator.startSelectionSession(sessionID: id, sourceText: source)
         }
 
-        startStream(
-            for: targetStyleID,
-            sessionID: id,
-            source: outboundSource,
-            credentials: ready
-        )
+        if isFastLoopLocalLoopback || !privacyPrefs.isEnabled {
+            sessionRedaction = nil
+            startStream(
+                for: targetStyleID,
+                sessionID: id,
+                source: source,
+                credentials: ready
+            )
+        } else if privacyPrefs.enableSystemNER || privacyPrefs.enableLocalPIIModel {
+            sessionRedaction = nil
+            let detector = externalPIIDetector
+            let engine = redactionEngine
+            preflightTask = Task { [weak self] in
+                let redaction = await Task.detached(priority: .userInitiated) {
+                    let external = detector(source, privacyPrefs)
+                    return engine.redact(
+                        source,
+                        preferences: privacyPrefs,
+                        customRules: compiled,
+                        externalSpans: external
+                    )
+                }.value
+                guard !Task.isCancelled, let self, self.sessionID == id else { return }
+                self.sessionRedaction = redaction
+                self.preflightTask = nil
+                self.startStream(
+                    for: targetStyleID,
+                    sessionID: id,
+                    source: redaction.redactedText,
+                    credentials: ready
+                )
+            }
+        } else {
+            let redaction = redactionEngine.redact(
+                source,
+                preferences: privacyPrefs,
+                customRules: compiled
+            )
+            sessionRedaction = redaction
+            startStream(
+                for: targetStyleID,
+                sessionID: id,
+                source: redaction.redactedText,
+                credentials: ready
+            )
+        }
     }
 
     private func startStream(
@@ -785,8 +820,8 @@ final class PolishPanelModel {
         let slowLoopPolishedText: String
 
         if let redaction, redaction.hasRedactions {
-            historySourceText = redactionEngine.historySafeText(from: redaction.redactedText, using: redaction.map)
-            historyPolishedText = redactionEngine.historySafeText(from: rawBody, using: redaction.map)
+            historySourceText = redactionEngine.historySafeText(from: redaction.redactedText, using: redaction.map, preferences: privacyPrefs)
+            historyPolishedText = redactionEngine.historySafeText(from: rawBody, using: redaction.map, preferences: privacyPrefs)
             slowLoopSourceText = redaction.redactedText
             slowLoopPolishedText = rawBody
         } else if privacyPrefs.isEnabled {
@@ -973,6 +1008,8 @@ final class PolishPanelModel {
     }
 
     private func clearRedactionSession() {
+        preflightTask?.cancel()
+        preflightTask = nil
         sessionRedaction = nil
         streamingDisplayBuffers = [:]
         maskedStreamingText = [:]

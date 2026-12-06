@@ -183,6 +183,9 @@ final class AppBootstrap {
                     compiledCustomRules: { [weak redactionLibrary] in
                         redactionLibrary?.compiledRules ?? .empty
                     },
+                    externalPIIDetector: { text, prefs in
+                        OnDevicePIIRecognizer().detect(in: text, preferences: prefs)
+                    },
                     copyText: { text in
                         PasteboardClipboard().copy(text)
                     },

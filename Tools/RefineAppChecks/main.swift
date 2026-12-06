@@ -1,5 +1,6 @@
 import Foundation
 import RefineCore
+import RefineMacSystem
 @testable import RefineMacAppLib
 
 @main
@@ -12,6 +13,8 @@ enum RefineAppChecks {
         await adoptionAndDatabaseGating()
         await boundaryModesPartialNoProviderAndDraft()
         await firstVisibleDeltaPaintsAndTailIsKept()
+        await urlAndMetadataRedactionEndToEnd()
+        await onDeviceThreeMechanismRecognitionAndFallback()
         print("RefineApp checks passed")
     }
 
@@ -299,5 +302,118 @@ enum RefineAppChecks {
             finishedModel.selectedTab.status == .completed && finishedModel.selectedTab.text.contains("end.")
         }
         expect(done, "finishing flushes the tail into the visible text")
+    }
+
+    private static func urlAndMetadataRedactionEndToEnd() async {
+        let cloudCreds = LLMCredentials(
+            provider: .openai,
+            apiKey: "sk-test-token",
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4o-mini"
+        )
+        let stream = FakePolishStream()
+        let replacer = FakeTextReplacer()
+        replacer.mode = .outcome(.replaced(method: .accessibility))
+        let records = InMemoryPolishRecordRepository()
+        var copied: [String] = []
+        let model = makeModel(
+            stream: stream,
+            replacer: replacer,
+            records: records,
+            credentials: StubCredentialsProvider(cloudCreds),
+            copiedOut: { copied.append($0) }
+        )
+
+        let rawURL = "https://s3.example.com/file.pdf?token=secret999"
+        let rawPath = "/Users/alice/Documents/spec.md"
+        let rawText = "Check \(rawURL) and \(rawPath)."
+        let previewRedacted = RedactionEngine().redact(rawText, preferences: .default).redactedText
+        stream.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Please review \(previewRedacted)"], chunkDelayMs: 0))
+
+        model.apply(CapturePresentation.make(
+            rawText: rawText,
+            route: .direct,
+            bundleIdentifier: "com.apple.TextEdit",
+            appName: "TextEdit",
+            frame: nil,
+            anchorID: "url-redaction"
+        ))
+        let completed = await waitUntil { model.selectedTab.status == .completed }
+        expect(completed, "URL redaction polish completes")
+        expect(!model.selectedTab.text.contains("secret999") && !model.selectedTab.text.contains("spec.md"), "candidate panel displays masked URL and path")
+
+        // Adopt write-back restores verbatim URL & path, while history stores masked forms
+        model.adopt(PolishStyleID.technical, copyOnly: false)
+        let adopted = await waitUntil { replacer.calls.count == 1 && records.records.count == 1 }
+        expect(adopted, "write-back and history record succeed")
+        expect(replacer.calls[0].text.contains(rawURL) && replacer.calls[0].text.contains(rawPath), "write-back restores original URL and path verbatim")
+        let saved = records.records[0]
+        expect(!saved.sourceText.contains("secret999") && !(saved.polishedText ?? "").contains("secret999"), "history hides presigned token")
+        expect(!saved.sourceText.contains("spec.md") && !(saved.polishedText ?? "").contains("spec.md"), "history hides file path by default")
+
+        // Redacted copy mode preserves masks/placeholders on clipboard
+        let stream2 = FakePolishStream()
+        var copiedRedacted: [String] = []
+        let model2 = makeModel(
+            stream: stream2,
+            records: InMemoryPolishRecordRepository(),
+            credentials: StubCredentialsProvider(cloudCreds),
+            copiedOut: { copiedRedacted.append($0) }
+        )
+        stream2.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Please review \(previewRedacted)"], chunkDelayMs: 0))
+        model2.apply(.emptyDraft)
+        model2.sourceText = rawText
+        model2.handleDraftCommandReturn()
+        let completed2 = await waitUntil { model2.selectedTab.status == .completed }
+        expect(completed2, "redacted copy draft completes")
+        model2.copySelectedRedacted()
+        let copiedDone = await waitUntil { copiedRedacted.count == 1 }
+        expect(copiedDone, "redacted copy writes to clipboard")
+        expect(!copiedRedacted[0].contains("secret999") && !copiedRedacted[0].contains("spec.md"), "redacted copy never leaks raw URL or path")
+    }
+
+    private static func onDeviceThreeMechanismRecognitionAndFallback() async {
+        // 1. Real SystemNERRecognizer + LocalPIIModelManager (disabled/notInstalled fallback)
+        let ner = SystemNERRecognizer()
+        let sample = "Ask Matt and Angie at Kingland Systems to rotate the key sk-proj-1234567890abcdef1234."
+        let nerSpans = ner.detect(in: sample)
+        expect(nerSpans.contains(where: { $0.category == .personName }), "SystemNER detects person names in English draft")
+
+        let engine = RedactionEngine()
+        let redacted = engine.redact(sample, preferences: .default, externalSpans: nerSpans)
+        expect(!redacted.redactedText.contains("sk-proj-1234567890abcdef1234"), "M1 redacts API key")
+        expect(!redacted.redactedText.contains("Matt") && !redacted.redactedText.contains("Angie"), "M2 redacts person names")
+        expect(engine.restore(redacted.redactedText, using: redacted.map) == .restored(sample), "restores Matt/Angie/API key verbatim")
+
+        let historySafe = engine.historySafeText(from: redacted.redactedText, using: redacted.map, preferences: .default)
+        expect(!historySafe.contains("Matt") && !historySafe.contains("Angie") && !historySafe.contains("sk-proj-"), "history masks replaced names and API key")
+
+        // 2. LocalPIIModelManager rejects forbidden cloud paths & tampered SHA-256 digests and falls back cleanly
+        let forbiddenURL = URL(fileURLWithPath: "/Users/test/Library/Mobile Documents/com~apple~CloudDocs/pii-models")
+        var rejectedCloud = false
+        do {
+            try LocalPIIModelManager.validateStorageURL(forbiddenURL)
+        } catch {
+            rejectedCloud = true
+        }
+        expect(rejectedCloud, "LocalPIIModelManager rejects iCloud path")
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("refine-pii-test-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let modelFile = tempDir.appendingPathComponent("model.mlmodelc")
+        try? Data("mock-weights".utf8).write(to: modelFile)
+        let badManifest = LocalPIIModelManifest(modelID: "test-pii", fileName: "model.mlmodelc", sha256: String(repeating: "0", count: 64))
+        if let manifestData = try? JSONEncoder().encode(badManifest) {
+            try? manifestData.write(to: tempDir.appendingPathComponent("manifest.json"))
+        }
+        let manager = LocalPIIModelManager(directoryURL: tempDir)
+        if case .verificationFailed = manager.currentState() {
+            expect(true, "tampered SHA-256 enters verificationFailed")
+        } else {
+            expect(false, "tampered SHA-256 must fail verification")
+        }
+        expect(manager.detectIfReady(in: sample).isEmpty, "failed digest model returns empty spans without blocking")
     }
 }

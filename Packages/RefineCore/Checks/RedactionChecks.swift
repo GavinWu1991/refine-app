@@ -12,6 +12,9 @@ func runRedactionChecks() {
     ruleValidatorGuardsErrorsWarningsAndReDoS()
     importExportMergeAndExcludeSecrets()
     logDescriptionsNeverExposeSecrets()
+    urlAndMetadataRedactionAndHistoryGuard()
+    urlMetadataBoundariesAndBackwardCompat()
+    entropyAndFourLayerMergePrecedence()
     performanceBenchmarkUnder50ms()
 }
 
@@ -215,4 +218,173 @@ private func performanceBenchmarkUnder50ms() {
         _ = engine.redact(text, preferences: .default, customRules: compiled)
     }
     expect(elapsed < .milliseconds(50), "2000 chars + 200 custom rules redaction took \(elapsed), expected < 50ms")
+}
+
+private func urlAndMetadataRedactionAndHistoryGuard() {
+    let engine = RedactionEngine()
+    let presigned = "https://s3.example.com/bucket/report.pdf?X-Amz-Signature=deadbeef&token=secret123"
+    let credURL = "https://alice:hunter2@intranet.corp.local/ticket/42"
+    let plainURL = "https://example.com/docs/guide"
+    let idnURL = "https://例子.测试/路径"
+    let mailto = "mailto:support@example.com?subject=Help"
+    let fileURL = "file:///Users/alice/Desktop/secret.txt"
+    let posixPath = "/Users/alice/Documents/q4-plan.md"
+    let uncPath = #"\\fileserver\shared\roadmap.xlsx"#
+
+    let draft = """
+    Download \(presigned) or visit \(credURL).
+    Docs: \(plainURL), IDN: \(idnURL), contact \(mailto).
+    Local: \(fileURL), \(posixPath), and \(uncPath).
+    """
+
+    let result = engine.redact(draft, preferences: .default)
+    expect(result.hasRedactions, "url & path metadata redacted")
+    expect(!result.redactedText.contains("deadbeef"), "presigned sig hidden")
+    expect(!result.redactedText.contains("secret123"), "token param hidden")
+    expect(!result.redactedText.contains("hunter2"), "userinfo password hidden")
+    expect(!result.redactedText.contains("intranet.corp.local"), "internal host hidden")
+    expect(!result.redactedText.contains("example.com"), "plain URL host hidden")
+    expect(!result.redactedText.contains("例子.测试"), "IDN host hidden")
+    expect(!result.redactedText.contains("support@example.com"), "mailto hidden")
+    expect(!result.redactedText.contains("q4-plan.md"), "posix path hidden")
+    expect(!result.redactedText.contains("fileserver"), "UNC path hidden")
+
+    let masked = engine.maskedDisplayText(from: result.redactedText, using: result.map)
+    expect(masked.contains("[高危链接 #"), "high-risk URL uses high-risk mask")
+    expect(masked.contains("[链接 #"), "ordinary URL uses link mask")
+    expect(masked.contains("[路径 #"), "file path uses path mask")
+    expect(!masked.contains("example.com") && !masked.contains("fileserver"), "mask exposes zero host or path")
+
+    // Atomic protected span in lexer & word diff
+    if let firstPlaceholder = result.matches.first?.placeholder {
+        let spans = ProtectedSpanLexer.spans(in: result.redactedText)
+        expect(spans.contains(where: { $0.kind == .redactionPlaceholder && $0.text == firstPlaceholder }), "URL placeholder is atomic protected span")
+        expect(WordDiffEngine.tokenize(result.redactedText).contains(firstPlaceholder), "WordDiffEngine keeps URL placeholder whole")
+    }
+
+    // Verbatim restore
+    let restored = engine.restore(result.redactedText, using: result.map)
+    expect(restored == .restored(draft), "all URLs and paths restore verbatim")
+
+    // Missing placeholder warning
+    let broken = engine.restore("Download broken link.", using: result.map)
+    if case .incompletePlaceholders(let missing, _) = broken {
+        expect(!missing.isEmpty, "missing URL placeholder rejected")
+    } else {
+        expect(false, "dropped URL placeholder must fail restore")
+    }
+
+    // Default historySafeText masks both high-risk and ordinary URLs/paths
+    let defaultHistory = engine.historySafeText(from: result.redactedText, using: result.map, preferences: .default)
+    expect(!defaultHistory.contains("secret123") && !defaultHistory.contains("hunter2"), "default history masks high-risk URLs")
+    expect(!defaultHistory.contains(plainURL) && !defaultHistory.contains(posixPath), "default history masks ordinary URLs and paths")
+
+    // With allowPlainURLInHistory = true: ordinary URLs/paths allowed, high-risk still forced masked
+    var plainHistoryPrefs = RedactionPreferences.default
+    plainHistoryPrefs.allowPlainURLInHistory = true
+    let plainHistory = engine.historySafeText(from: result.redactedText, using: result.map, preferences: plainHistoryPrefs)
+    expect(plainHistory.contains(plainURL) && plainHistory.contains(posixPath), "allowPlainURLInHistory restores ordinary URL and path")
+    expect(!plainHistory.contains("secret123") && !plainHistory.contains("hunter2"), "high-risk URLs stay forced masked even when allowPlainURLInHistory is true")
+
+    // With enableURLAndPaths = false: ordinary URLs pass outbound, high-risk URLs still masked by maskHighRiskForHistory
+    var noURLPrefs = RedactionPreferences.default
+    noURLPrefs.enableURLAndPaths = false
+    let noURLResult = engine.redact("Visit \(plainURL) and \(credURL)", preferences: noURLPrefs)
+    expect(noURLResult.redactedText.contains(plainURL), "ordinary URL passes when enableURLAndPaths is false")
+    let standaloneHistory = engine.maskHighRiskForHistory("Visit \(plainURL) and \(credURL)")
+    expect(standaloneHistory.contains(plainURL) && !standaloneHistory.contains("hunter2"), "maskHighRiskForHistory catches credential URL even when category is off")
+}
+
+private func urlMetadataBoundariesAndBackwardCompat() {
+    let engine = RedactionEngine()
+
+    // Ordinary prose, versions, bare hostnames must not trigger URL placeholders
+    let prose = "Please upgrade to v2.1.0 and test against localhost or api.internal before release."
+    let proseResult = engine.redact(prose, preferences: .default)
+    expect(!proseResult.hasRedactions, "ordinary prose, version, and bare hostnames produce zero redactions")
+
+    // Trailing punctuation and balanced parentheses
+    let wiki = "See (https://en.wikipedia.org/wiki/Swift_(programming_language))."
+    let wikiResult = engine.redact(wiki, preferences: .default)
+    expect(wikiResult.matches.count == 1, "single URL matched inside parens")
+    expect(wikiResult.matches.first.map { String(wiki[$0.sourceRange]) } == "https://en.wikipedia.org/wiki/Swift_(programming_language)", "preserves balanced parens and trims trailing ).")
+    expect(engine.restore(wikiResult.redactedText, using: wikiResult.map) == .restored(wiki), "balanced paren URL restores cleanly")
+
+    // Disabled custom internal domain rule excludes matching URL host
+    let disabledDomainRule = CustomRedactionRule(
+        pattern: "docs.internal.local",
+        matchMode: .literal,
+        semanticTag: .project,
+        isEnabled: false
+    )
+    let compiled = CompiledCustomRules.compile([disabledDomainRule])
+    let excludedResult = engine.redact("Check https://docs.internal.local/guide for details.", preferences: .default, customRules: compiled)
+    expect(!excludedResult.hasRedactions, "disabled custom domain literal excludes matching non-high-risk URL")
+
+    // Tier-1 database connectionURI takes precedence without duplicate placeholder
+    let dbText = "Connect via postgres://admin:SecretPass1@db.internal:5432/prod"
+    let dbResult = engine.redact(dbText, preferences: .default)
+    expect(dbResult.matches.count == 1 && dbResult.matches[0].category == .connectionURI, "postgres URI stays single connectionURI placeholder")
+
+    // Legacy RedactionPreferences JSON without new keys decodes cleanly preserving existing toggles
+    let legacyJSON = #"{"isEnabled":true,"protectSecretsInHistoryWhenDisabled":true,"enableTier1Secrets":true,"enableIDAndBankCard":false,"enablePhone":false,"emailMode":"redact","enableNetworkIdentifiers":true,"enableCustomLibrary":true,"maskCustomLibraryByDefault":false}"#
+    let decoded = try! JSONDecoder().decode(RedactionPreferences.self, from: Data(legacyJSON.utf8))
+    expect(decoded.emailMode == .redact && !decoded.enablePhone, "legacy JSON preserves existing fields")
+    expect(decoded.enableURLAndPaths == true && decoded.allowPlainURLInHistory == false, "legacy JSON defaults new URL fields safely")
+    expect(decoded.enableSystemNER == true && decoded.enableLocalPIIModel == false, "legacy JSON defaults new NER/localModel fields safely")
+}
+
+private func entropyAndFourLayerMergePrecedence() {
+    let engine = RedactionEngine()
+
+    // 1. High-entropy random token detected; ordinary prose & camelCase identifiers untouched
+    let randomToken = "9xK2mP7qL4vR8wZ3nB6cF1dG5hJ0tY"
+    let proseAndToken = "Please check UserProfileServiceManager and internationalization with token \(randomToken) in staging."
+    let tokenResult = engine.redact(proseAndToken, preferences: .default)
+    expect(tokenResult.matches.count == 1 && tokenResult.matches[0].category == .highEntropyToken, "high-entropy token detected without camelCase or prose false positives")
+    expect(!tokenResult.redactedText.contains(randomToken), "high-entropy token hidden")
+    expect(tokenResult.redactedText.contains("UserProfileServiceManager") && tokenResult.redactedText.contains("internationalization"), "camelCase and long English words untouched")
+    expect(engine.restore(tokenResult.redactedText, using: tokenResult.map) == .restored(proseAndToken), "high-entropy token restores verbatim")
+
+    // 2. Four-layer priority: custom > M1 (email/cred) > M2 (systemNER) > M3 (localModel), plus excluded words guard
+    let sample = "Ask Matt at Kingland Systems via matt@kingland.example for acme_secret_99."
+    let mattRange = sample.range(of: "Matt")!
+    let kinglandRange = sample.range(of: "Kingland Systems")!
+    let overlapEmailRange = sample.range(of: "matt@kingland.example")!
+    let excludedWordRange = sample.range(of: "acme_secret_99")!
+
+    let externalSpans: [ExternalRedactionSpan] = [
+        ExternalRedactionSpan(range: mattRange, category: .personName, source: .systemNER),
+        ExternalRedactionSpan(range: kinglandRange, category: .organizationName, source: .systemNER),
+        ExternalRedactionSpan(range: overlapEmailRange, category: .personName, source: .systemNER),
+        ExternalRedactionSpan(range: excludedWordRange, category: .personName, source: .localModel),
+    ]
+
+    let customDisabledRule = CustomRedactionRule(
+        pattern: "acme_secret_99",
+        matchMode: .literal,
+        semanticTag: .project,
+        isEnabled: false
+    )
+    let compiled = CompiledCustomRules.compile([customDisabledRule])
+
+    var prefs = RedactionPreferences.default
+    prefs.emailMode = .redact
+    prefs.enableLocalPIIModel = true
+
+    let merged = engine.redact(sample, preferences: prefs, customRules: compiled, externalSpans: externalSpans)
+    expect(!merged.redactedText.contains("Matt") && !merged.redactedText.contains("Kingland Systems"), "M2 person & org redacted")
+    expect(merged.redactedText.contains("{{PII_EMAIL_1}}"), "M1 email beats overlapping M2 personName")
+    expect(merged.redactedText.contains("acme_secret_99"), "disabled custom exclusion word blocks M3 re-flagging")
+
+    // History masks personName, organizationName, and highEntropyToken
+    let historySafe = engine.historySafeText(from: merged.redactedText, using: merged.map, preferences: prefs)
+    expect(!historySafe.contains("Matt") && !historySafe.contains("Kingland Systems"), "historySafeText masks M2 person & org")
+
+    // Turning off enableSystemNER lets M2 names pass while M1 remains active
+    var noNER = prefs
+    noNER.enableSystemNER = false
+    let noNERResult = engine.redact(sample, preferences: noNER, customRules: compiled, externalSpans: externalSpans)
+    expect(noNERResult.redactedText.contains("Matt") && noNERResult.redactedText.contains("Kingland Systems"), "enableSystemNER=false passes names")
+    expect(!noNERResult.redactedText.contains("matt@kingland.example"), "M1 email stays redacted when M2 is off")
 }
