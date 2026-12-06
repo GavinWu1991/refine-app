@@ -22,6 +22,11 @@ struct HistoryView: View {
                 defaultDiffMode: bootstrap.candidatePreferences.preferences.diffMode,
                 onOpenSettings: { bootstrap.openSettings() }
             )
+            .environment(\.historyTextLens, HistoryTextLens(
+                mode: bootstrap.privacyPreferences.preferences.historyTextDisplay,
+                preferences: bootstrap.privacyPreferences.preferences,
+                rules: bootstrap.customRedactionLibrary?.compiledRules ?? .empty
+            ))
         } else if let error = bootstrap.launchError {
             VStack {
                 GlassCard {
@@ -768,13 +773,14 @@ private struct HistoryRowTile: View {
     var isHovered: Bool
     var onHoverChanged: (Bool) -> Void
     var onSelect: () -> Void
+    @Environment(\.historyTextLens) private var historyText
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(record.polishedText ?? record.sourceText)
+                Text(historyText.show(record.polishedText ?? record.sourceText))
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineSpacing(2)
@@ -857,6 +863,7 @@ private struct HistoryDetail: View {
     var onHideRecord: () -> Void
     var onViewPointInArchive: (KnowledgePoint) -> Void
     var onHidePoint: (KnowledgePoint) -> Void
+    @Environment(\.historyTextLens) private var historyText
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -1004,18 +1011,22 @@ private struct HistoryDetail: View {
                         isActive: copiedTag == "polished",
                         helpText: "复制采纳后的纯文本"
                     ) {
-                        onCopy(record.polishedText ?? "", "polished")
+                        onCopy(historyText.show(record.polishedText ?? ""), "polished")
                     }
                     .disabled((record.polishedText ?? "").isEmpty)
                 }
                 RefineHairline()
                 DiffReadout(
                     diff: WordDiffEngine.diff(
-                        original: record.sourceText,
-                        polished: record.polishedText ?? ""
+                        original: historyText.show(record.sourceText),
+                        polished: historyText.show(record.polishedText ?? "")
                     ),
-                    fallback: record.polishedText ?? "",
-                    mode: viewState.detailDiffMode
+                    fallback: historyText.show(record.polishedText ?? ""),
+                    mode: viewState.detailDiffMode,
+                    polishedText: historyText.show(record.polishedText ?? ""),
+                    polishedMarks: [],
+                    originalText: historyText.show(record.sourceText),
+                    originalMarks: []
                 )
                 .font(RefineTheme.Font.candidateBody)
                 .lineSpacing(4)
@@ -1036,11 +1047,11 @@ private struct HistoryDetail: View {
                         isActive: copiedTag == "source",
                         helpText: "复制原文"
                     ) {
-                        onCopy(record.sourceText, "source")
+                        onCopy(historyText.show(record.sourceText), "source")
                     }
                 }
 
-                Text(record.sourceText)
+                Text(historyText.show(record.sourceText))
                     .font(RefineTheme.Font.expandedToneText)
                     .foregroundStyle(.secondary)
                     .lineSpacing(3)
@@ -1104,6 +1115,7 @@ private struct KnowledgePointRowView: View {
     var point: KnowledgePoint
     var onViewInArchive: () -> Void
     var onHidePoint: () -> Void
+    @Environment(\.historyTextLens) private var historyText
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -1139,14 +1151,14 @@ private struct KnowledgePointRowView: View {
                     Text("Prefer")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(RefineTheme.accent)
-                    Text(point.preferredText)
+                    Text(historyText.show(point.preferredText))
                         .font(RefineTheme.Font.expandedToneText)
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let preferredZh = point.preferredZh?.trimmingCharacters(in: .whitespacesAndNewlines), !preferredZh.isEmpty {
-                    Text("中文释义：\(preferredZh)")
+                    Text("中文释义：\(historyText.show(preferredZh))")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -1155,7 +1167,7 @@ private struct KnowledgePointRowView: View {
             }
 
             if let span = point.sourceSpan?.trimmingCharacters(in: .whitespacesAndNewlines), !span.isEmpty {
-                Text("原文片段：\(span)")
+                Text("原文片段：\(historyText.show(span))")
                     .font(RefineTheme.Font.hint)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -1167,14 +1179,14 @@ private struct KnowledgePointRowView: View {
             if (enRationale != nil && !enRationale!.isEmpty) || (zhRationale != nil && !zhRationale!.isEmpty) {
                 VStack(alignment: .leading, spacing: 3) {
                     if let enRationale, !enRationale.isEmpty {
-                        Text("Prefer 解释 (EN)：\(enRationale)")
+                        Text("Prefer 解释 (EN)：\(historyText.show(enRationale))")
                             .font(RefineTheme.Font.hint)
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let zhRationale, !zhRationale.isEmpty {
-                        Text("Prefer 解释 (中文)：\(zhRationale)")
+                        Text("Prefer 解释 (中文)：\(historyText.show(zhRationale))")
                             .font(RefineTheme.Font.hint)
                             .foregroundStyle(.primary)
                             .textSelection(.enabled)

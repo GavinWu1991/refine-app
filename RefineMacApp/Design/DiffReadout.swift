@@ -6,13 +6,106 @@ struct DiffReadout: View {
     var diff: WordDiff
     var fallback: String
     var mode: DiffDisplayMode = .full
+    var polishedText: String = ""
+    var polishedMarks: [Range<Int>] = []
+    var originalText: String = ""
+    var originalMarks: [Range<Int>] = []
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var hasAliasMarks: Bool {
+        !polishedMarks.isEmpty || !originalMarks.isEmpty
+    }
+
     var body: some View {
-        Text(attributed)
-            .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if hasAliasMarks {
+            markedBody
+        } else {
+            Text(attributed)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+        }
+    }
+
+    private var markedBody: some View {
+        let filtered = mode.apply(to: diff)
+        return Group {
+            if filtered.changes.isEmpty {
+                AliasMarkedText(text: fallback, markUTF16Ranges: polishedMarks)
+            } else {
+                RunWrapLayout(lineSpacing: 4) {
+                    ForEach(Array(filtered.changes.enumerated()), id: \.offset) { _, change in
+                        tokenText(change)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func tokenText(_ change: WordChange) -> some View {
+        let marked = tokenIsAlias(change.text)
+        let wash = GlassMetrics.washOpacity(reduceTransparency: reduceTransparency)
+        return Text(tokenAttributed(change, marked: marked))
+            .background(tokenBackground(change, wash: wash))
             .textSelection(.enabled)
+            .focusable(marked)
+            .help(marked ? AliasMarkCopy.tooltip : "")
+            .accessibilityLabel(marked ? "\(change.text)，\(AliasMarkCopy.tooltip)" : change.text)
+    }
+
+    private func tokenAttributed(_ change: WordChange, marked: Bool) -> AttributedString {
+        var piece = AttributedString(change.text)
+        piece.foregroundColor = .primary
+        if marked {
+            piece.appKit.underlineStyle = [.single, .patternDot]
+            piece.appKit.underlineColor = NSColor(RefineTheme.accent)
+        } else {
+            switch change {
+            case .insert:
+                piece.underlineStyle = .single
+            case .delete:
+                piece.strikethroughStyle = .single
+            case .move:
+                piece.appKit.underlineStyle = [.single, .patternDash]
+            case .equal:
+                break
+            }
+        }
+        return piece
+    }
+
+    private func tokenBackground(_ change: WordChange, wash: Double) -> Color {
+        switch change {
+        case .insert:
+            return Color.green.opacity(wash)
+        case .delete:
+            return Color.red.opacity(wash)
+        case .move:
+            return Color.orange.opacity(wash)
+        case .equal:
+            return Color.clear
+        }
+    }
+
+    private func tokenIsAlias(_ token: String) -> Bool {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return false }
+        return sliceContains(trimmed, text: polishedText, marks: polishedMarks)
+            || sliceContains(trimmed, text: originalText, marks: originalMarks)
+    }
+
+    private func sliceContains(_ token: String, text: String, marks: [Range<Int>]) -> Bool {
+        let utf16 = text.utf16
+        for mark in marks {
+            guard mark.lowerBound >= 0, mark.upperBound <= utf16.count, mark.lowerBound < mark.upperBound else { continue }
+            let start = utf16.index(utf16.startIndex, offsetBy: mark.lowerBound)
+            let end = utf16.index(utf16.startIndex, offsetBy: mark.upperBound)
+            let slice = String(decoding: utf16[start..<end], as: UTF16.self)
+            if slice.contains(token) { return true }
+        }
+        return false
     }
 
     private var attributed: AttributedString {

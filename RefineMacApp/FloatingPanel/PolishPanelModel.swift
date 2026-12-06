@@ -53,7 +53,24 @@ private struct ActiveTabTelemetry {
 final class PolishPanelModel {
     /// The text shown in the editor and sent for polishing. In draft mode the user types here.
     var sourceText = ""
-    var isRedactionPopoverPresented = false
+    private var polishDisplayMode: RedactionDisplayMode {
+        privacyPreferenceStore.preferences.polishTextDisplay
+    }
+
+    var redactionShieldIsOn: Bool {
+        privacyPreferenceStore.preferences.isEnabled
+    }
+
+    var redactionShieldHelp: String {
+        guard redactionShieldIsOn else {
+            return "脱敏未开启。原文会发往当前模型。"
+        }
+        let count = sessionRedaction?.totalRedactedCount ?? 0
+        if count == 0 {
+            return "脱敏已开启。这次没有发现需要托名的内容。"
+        }
+        return "脱敏已开启。这次有 \(count) 处已托名后发送。"
+    }
     private(set) var phase: PanelPhase = .idle
     private(set) var coordinator = StyleSessionCoordinatorState()
     private(set) var openingChoice: OpeningStyleChoice?
@@ -90,7 +107,7 @@ final class PolishPanelModel {
     /// Active in-memory redaction state for the current session; destroyed immediately on cancel/dismiss/adopt.
     private(set) var sessionRedaction: RedactionResult?
     private var streamingDisplayBuffers: [String: RedactionStreamDisplayBuffer] = [:]
-    private(set) var maskedStreamingText: [String: String] = [:]
+    private var streamingDisplay: [String: RedactionDisplayText] = [:]
     private(set) var missingPlaceholdersByStyleID: [String: [String]] = [:]
 
     private var activeTelemetryByStyleID: [String: ActiveTabTelemetry] = [:]
@@ -141,24 +158,36 @@ final class PolishPanelModel {
         sessionRedaction?.categoryCounts ?? []
     }
 
-    var maskedSourcePreview: String {
+    var sourceDisplay: RedactionDisplayText {
         guard let redaction = sessionRedaction, redaction.hasRedactions else {
-            return sourceText
+            return RedactionDisplayText(text: sourceText, markUTF16Ranges: [])
         }
-        return redactionEngine.maskedDisplayText(from: redaction.redactedText, using: redaction.map)
+        return redactionEngine.displayText(
+            from: redaction.redactedText,
+            using: redaction.map,
+            mode: polishDisplayMode
+        )
+    }
+
+    var maskedSourcePreview: String {
+        sourceDisplay.text
+    }
+
+    func candidateDisplay(for tab: StyleTabSession) -> RedactionDisplayText {
+        if tab.status == .skipped {
+            return sourceDisplay
+        }
+        guard let redaction = sessionRedaction, redaction.hasRedactions else {
+            return RedactionDisplayText(text: tab.text, markUTF16Ranges: [])
+        }
+        if tab.status == .streaming {
+            return streamingDisplay[tab.id] ?? .empty
+        }
+        return redactionEngine.displayText(from: tab.text, using: redaction.map, mode: polishDisplayMode)
     }
 
     func displayText(for tab: StyleTabSession) -> String {
-        if tab.status == .skipped {
-            return sourceText
-        }
-        guard let redaction = sessionRedaction, redaction.hasRedactions else {
-            return tab.text
-        }
-        if tab.status == .streaming {
-            return maskedStreamingText[tab.id] ?? ""
-        }
-        return redactionEngine.maskedDisplayText(from: tab.text, using: redaction.map)
+        candidateDisplay(for: tab).text
     }
 
     func missingPlaceholders(for styleID: String) -> [String] {
@@ -473,7 +502,7 @@ final class PolishPanelModel {
         let privacyPrefs = privacyPreferenceStore.preferences
         let compiled = compiledCustomRules()
         streamingDisplayBuffers = [:]
-        maskedStreamingText = [:]
+        streamingDisplay = [:]
         missingPlaceholdersByStyleID = [:]
         tabUsageReadouts = [:]
         usageEventIDsByStyleID = [:]
@@ -565,11 +594,11 @@ final class PolishPanelModel {
         let attempt = tab.attempt
         styleStreamTasks[styleID]?.task.cancel()
         if let map = sessionRedaction?.map, !map.isEmpty {
-            streamingDisplayBuffers[styleID] = RedactionStreamDisplayBuffer(map: map)
+            streamingDisplayBuffers[styleID] = RedactionStreamDisplayBuffer(map: map, mode: polishDisplayMode)
         } else {
             streamingDisplayBuffers.removeValue(forKey: styleID)
         }
-        maskedStreamingText[styleID] = ""
+        streamingDisplay[styleID] = .empty
         missingPlaceholdersByStyleID.removeValue(forKey: styleID)
         tabUsageReadouts.removeValue(forKey: styleID)
         usageEventIDsByStyleID.removeValue(forKey: styleID)
@@ -1003,7 +1032,7 @@ final class PolishPanelModel {
         styleStreamTasks.removeValue(forKey: styleID)?.task.cancel()
         hasShownVisibleText.remove(styleID)
         streamingDisplayBuffers.removeValue(forKey: styleID)
-        maskedStreamingText.removeValue(forKey: styleID)
+        streamingDisplay.removeValue(forKey: styleID)
         missingPlaceholdersByStyleID.removeValue(forKey: styleID)
     }
 
@@ -1012,7 +1041,7 @@ final class PolishPanelModel {
         preflightTask = nil
         sessionRedaction = nil
         streamingDisplayBuffers = [:]
-        maskedStreamingText = [:]
+        streamingDisplay = [:]
         missingPlaceholdersByStyleID = [:]
     }
 
@@ -1201,13 +1230,17 @@ final class PolishPanelModel {
                 if var buffer = streamingDisplayBuffers[event.styleID] {
                     let emitted = buffer.append(piece)
                     streamingDisplayBuffers[event.styleID] = buffer
-                    maskedStreamingText[event.styleID, default: ""].append(emitted)
+                    var current = streamingDisplay[event.styleID] ?? .empty
+                    current.append(emitted)
+                    streamingDisplay[event.styleID] = current
                 }
             case .finished:
                 if var buffer = streamingDisplayBuffers[event.styleID] {
                     let tail = buffer.finish()
                     streamingDisplayBuffers[event.styleID] = buffer
-                    maskedStreamingText[event.styleID, default: ""].append(tail)
+                    var current = streamingDisplay[event.styleID] ?? .empty
+                    current.append(tail)
+                    streamingDisplay[event.styleID] = current
                 }
             case .started, .usage, .failed:
                 break
@@ -1222,14 +1255,15 @@ final class PolishPanelModel {
     private func notifyCompactSizeIfNeeded() {
         guard !isExpanded else { return }
         let tab = selectedTab
+        let visible = candidateDisplay(for: tab).text
         let displayText: String
         if tab.status == .completed, let diff = tab.diff {
             let rendered = diffMode.apply(to: diff).changes.map(\.text).joined()
-            displayText = rendered.isEmpty ? tab.text : rendered
-        } else if !tab.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            displayText = tab.text
-        } else if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            displayText = sourceText
+            displayText = rendered.isEmpty ? visible : rendered
+        } else if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            displayText = visible
+        } else if !sourceDisplay.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            displayText = sourceDisplay.text
         } else {
             displayText = message ?? ""
         }
@@ -1247,6 +1281,7 @@ final class PolishPanelModel {
         guard let tab = coordinator.tabsByStyleID[styleID] else { return }
         let sid = sessionID
         let redaction = sessionRedaction
+        let displayMode = polishDisplayMode
         let rawSource = redaction?.redactedText ?? sessionSourceText
         let polished = substituteForceRewriteSentinel(tab.text, styleID: styleID, source: rawSource)
         let attempt = tab.attempt
@@ -1257,8 +1292,8 @@ final class PolishPanelModel {
             let diffPolished: String
             let missingPlaceholders: [String]
             if let redaction, redaction.hasRedactions {
-                diffSource = engine.maskedDisplayText(from: redaction.redactedText, using: redaction.map)
-                diffPolished = engine.maskedDisplayText(from: repairedPolished, using: redaction.map)
+                diffSource = engine.displayText(from: redaction.redactedText, using: redaction.map, mode: displayMode).text
+                diffPolished = engine.displayText(from: repairedPolished, using: redaction.map, mode: displayMode).text
                 if case .incompletePlaceholders(let missing, _) = engine.restore(repairedPolished, using: redaction.map) {
                     missingPlaceholders = missing
                 } else {

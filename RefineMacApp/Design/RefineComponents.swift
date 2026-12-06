@@ -110,35 +110,43 @@ struct RefineIconChip: View {
     var systemImage: String? = nil
     var isActive: Bool = false
     var helpText: String = ""
-    var action: () -> Void
+    var action: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 11, weight: .medium))
-                }
-                if let title {
-                    Text(title)
-                        .font(.system(size: 11, weight: .medium))
-                }
-            }
-            .foregroundStyle(isActive ? RefineTheme.accent : .secondary)
-            .frame(minWidth: 24, minHeight: 24)
-            .padding(.horizontal, title == nil ? 4 : 7)
-            .background(
-                RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
-                    .fill(isActive
-                          ? RefineTheme.accentSoft(reduceTransparency: reduceTransparency)
-                          : .clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous))
+        if let action {
+            Button(action: action) { label }
+                .buttonStyle(.plain)
+                .help(helpText)
+        } else {
+            label
+                .help(helpText)
+                .accessibilityLabel(helpText)
         }
-        .buttonStyle(.plain)
-        .help(helpText)
+    }
+
+    private var label: some View {
+        HStack(spacing: 4) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .medium))
+            }
+            if let title {
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+            }
+        }
+        .foregroundStyle(isActive ? RefineTheme.accent : .secondary)
+        .frame(minWidth: 24, minHeight: 24)
+        .padding(.horizontal, title == nil ? 4 : 7)
+        .background(
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                .fill(isActive
+                      ? RefineTheme.accentSoft(reduceTransparency: reduceTransparency)
+                      : .clear)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous))
     }
 }
 

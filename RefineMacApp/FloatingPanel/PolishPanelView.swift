@@ -8,7 +8,6 @@ struct PolishPanelView: View {
     var onClose: () -> Void
     var onNeedsKeyWindow: () -> Void
     var onOpenSettings: () -> Void
-    var onOpenRedactionLibrary: (String?) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -73,8 +72,11 @@ struct PolishPanelView: View {
             }
 
             if let badge = model.recommendationBadgeText {
-                GlassStatusBadge(text: badge, tone: .neutral)
-                    .accessibilityIdentifier("refine.panel.sceneBadge")
+                RefineIconChip(
+                    systemImage: "sparkles",
+                    helpText: badge
+                )
+                .accessibilityIdentifier("refine.panel.sceneBadge")
             }
 
             if model.selectedStyleID == PolishStyleID.syntaxFix {
@@ -86,10 +88,8 @@ struct PolishPanelView: View {
 
             Spacer(minLength: 4)
 
-            if model.hasRedactions {
-                redactionBadgeButton
-                    .padding(.trailing, 2)
-            }
+            redactionShield
+                .padding(.trailing, 2)
 
             HStack(spacing: 3) {
                 if !model.accessibilityTrusted {
@@ -149,10 +149,16 @@ struct PolishPanelView: View {
 
             Spacer(minLength: 4)
 
-            if model.hasRedactions {
-                redactionBadgeButton
-                    .padding(.trailing, 2)
+            if let badge = model.recommendationBadgeText {
+                RefineIconChip(
+                    systemImage: "sparkles",
+                    helpText: badge
+                )
+                .accessibilityIdentifier("refine.panel.sceneBadge")
             }
+
+            redactionShield
+                .padding(.trailing, 2)
 
             HStack(spacing: 3) {
                 RefineIconChip(
@@ -429,11 +435,13 @@ struct PolishPanelView: View {
                         }
                     }
             } else {
-                Text(model.maskedSourcePreview)
+                AliasMarkedText(
+                    text: model.sourceDisplay.text,
+                    markUTF16Ranges: model.sourceDisplay.markUTF16Ranges
+                )
                     .font(RefineTheme.Font.expandedToneText)
                     .foregroundStyle(.secondary)
                     .lineSpacing(3)
-                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 8)
@@ -524,65 +532,13 @@ struct PolishPanelView: View {
         )
     }
 
-    // MARK: - Redaction Badge & Popover
-
-    private var redactionBadgeButton: some View {
-        Button {
-            model.isRedactionPopoverPresented.toggle()
-        } label: {
-            GlassStatusBadge(
-                text: "已离线脱敏 \(model.totalRedactedCount) 项",
-                tone: .positive,
-                monospaced: true
-            )
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $model.isRedactionPopoverPresented, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("本次离线脱敏明细（已隐藏明文）")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(model.redactionCategoryCounts) { item in
-                        HStack {
-                            Text(item.category.displayName)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 12)
-                            Text("×\(item.count)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                }
-
-                RefineHairline()
-
-                HStack(spacing: 6) {
-                    Button("管理自定义脱敏库…") {
-                        model.isRedactionPopoverPresented = false
-                        onNeedsKeyWindow()
-                        onOpenRedactionLibrary(nil)
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-
-                    Button("加入自定义脱敏库…") {
-                        model.isRedactionPopoverPresented = false
-                        onNeedsKeyWindow()
-                        let snippet = model.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let shortPrefill = snippet.count <= 64 ? snippet : nil
-                        onOpenRedactionLibrary(shortPrefill)
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                }
-            }
-            .padding(12)
-            .frame(minWidth: 250)
-            .background(GlassBackground(material: .thinMaterial))
-        }
+    private var redactionShield: some View {
+        RefineIconChip(
+            systemImage: "shield",
+            isActive: model.redactionShieldIsOn,
+            helpText: model.redactionShieldHelp
+        )
+        .accessibilityIdentifier("refine.panel.redactionShield")
     }
 
     @ViewBuilder
@@ -606,25 +562,34 @@ struct PolishPanelView: View {
 
     @ViewBuilder
     private func candidateBodyText(for tab: StyleTabSession, font: SwiftUI.Font = RefineTheme.Font.candidateBody) -> some View {
-        let visibleText = model.displayText(for: tab)
+        let display = model.candidateDisplay(for: tab)
+        let visibleText = display.text
         switch tab.status {
         case .completed:
             if let diff = tab.diff {
-                DiffReadout(diff: diff, fallback: visibleText, mode: model.diffMode)
+                DiffReadout(
+                    diff: diff,
+                    fallback: visibleText,
+                    mode: model.diffMode,
+                    polishedText: visibleText,
+                    polishedMarks: display.markUTF16Ranges,
+                    originalText: model.sourceDisplay.text,
+                    originalMarks: model.sourceDisplay.markUTF16Ranges
+                )
                     .font(font)
                     .lineSpacing(4)
             } else {
-                Text(visibleText)
+                AliasMarkedText(text: visibleText, markUTF16Ranges: display.markUTF16Ranges)
                     .font(font)
-                    .foregroundStyle(.primary)
                     .lineSpacing(4)
-                    .textSelection(.enabled)
             }
         case .streaming:
             HStack(alignment: .bottom, spacing: 2) {
-                Text(visibleText.isEmpty ? " " : visibleText)
+                AliasMarkedText(
+                    text: visibleText.isEmpty ? " " : visibleText,
+                    markUTF16Ranges: display.markUTF16Ranges
+                )
                     .font(font)
-                    .foregroundStyle(.primary)
                     .lineSpacing(4)
                 RoundedRectangle(cornerRadius: 1, style: .continuous)
                     .fill(RefineTheme.accent)

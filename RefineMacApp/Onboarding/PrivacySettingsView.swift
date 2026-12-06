@@ -11,6 +11,7 @@ struct PrivacySettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
             masterSwitchCard
+            displayChoicesCard
             recognitionMechanismsCard
             builtInCategoriesCard
             customLibrarySummaryCard
@@ -63,6 +64,36 @@ struct PrivacySettingsView: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                 }
+            }
+        }
+    }
+
+    // MARK: - Display choices
+
+    private var displayChoicesCard: some View {
+        RefineSettingsGroup(icon: "eye", title: "文本展示") {
+            RefineSettingsRow(
+                title: "润色文本中显示",
+                description: "紧凑框和展开框里的原文、流式结果和词级对比。不改变发给模型的正文"
+            ) {
+                RefineSegmentedControl(
+                    selection: privacyPreferences.preferences.polishTextDisplay,
+                    options: RedactionDisplayMode.allCases.map { .init(value: $0, label: $0.title) },
+                    onSelect: { mode in privacyPreferences.update { $0.polishTextDisplay = mode } }
+                )
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "历史中显示",
+                description: "历史列表、记录详情和同一窗口里的知识点摘录。只改变阅读结果，不改已经保存的记录"
+            ) {
+                RefineSegmentedControl(
+                    selection: privacyPreferences.preferences.historyTextDisplay,
+                    options: RedactionDisplayMode.allCases.map { .init(value: $0, label: $0.title) },
+                    onSelect: { mode in privacyPreferences.update { $0.historyTextDisplay = mode } }
+                )
             }
         }
     }
