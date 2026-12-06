@@ -135,6 +135,36 @@ struct PrivacySettingsView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
             }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "第二梯队：链接与路径",
+                description: "http/https 链接（含查询串与账号密码）、mailto、file://、绝对文件路径与 UNC 路径"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { privacyPreferences.preferences.enableURLAndPaths },
+                    set: { value in privacyPreferences.update { $0.enableURLAndPaths = value } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            if privacyPreferences.preferences.enableURLAndPaths {
+                RefineHairline()
+
+                RefineSettingsRow(
+                    title: "历史记录中保留普通链接明文",
+                    description: "默认关闭（与高危链接一样仅留掩码）；含账号密码或敏感参数的链接始终强制掩码"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { privacyPreferences.preferences.allowPlainURLInHistory },
+                        set: { value in privacyPreferences.update { $0.allowPlainURLInHistory = value } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+            }
         }
         .opacity(privacyPreferences.preferences.isEnabled ? 1 : 0.6)
     }

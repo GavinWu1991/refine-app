@@ -10,16 +10,29 @@ public struct CompiledCustomRules: Sendable {
         let regex: NSRegularExpression
     }
 
-    public static let empty = CompiledCustomRules(entries: [], invalidRuleIDs: [])
+    public static let empty = CompiledCustomRules(entries: [], invalidRuleIDs: [], disabledDomainPatterns: [])
 
     let entries: [Entry]
     public let invalidRuleIDs: Set<String>
+    let disabledDomainPatterns: Set<String>
 
     public var activeCount: Int { entries.count }
 
-    private init(entries: [Entry], invalidRuleIDs: Set<String>) {
+    private init(entries: [Entry], invalidRuleIDs: Set<String>, disabledDomainPatterns: Set<String>) {
         self.entries = entries
         self.invalidRuleIDs = invalidRuleIDs
+        self.disabledDomainPatterns = disabledDomainPatterns
+    }
+
+    public func isHostExcluded(_ host: String) -> Bool {
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty, !disabledDomainPatterns.isEmpty else { return false }
+        for pattern in disabledDomainPatterns {
+            if normalized == pattern || normalized.hasSuffix(".\(pattern)") {
+                return true
+            }
+        }
+        return false
     }
 
     /// Compiles all enabled, non-deleted rules. Broken or unsafe regex rules are isolated into `invalidRuleIDs`
@@ -27,10 +40,26 @@ public struct CompiledCustomRules: Sendable {
     public static func compile(_ rules: [CustomRedactionRule]) -> CompiledCustomRules {
         var compiled: [Entry] = []
         var invalid: Set<String> = []
+        var disabledDomains: Set<String> = []
 
         for rule in rules {
-            guard rule.deletedAt == nil, rule.isEnabled else { continue }
+            guard rule.deletedAt == nil else { continue }
             let trimmed = rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rule.isEnabled {
+                if rule.matchMode == .literal, !trimmed.isEmpty {
+                    var normalized = trimmed.lowercased()
+                    if normalized.hasPrefix("*.") {
+                        normalized.removeFirst(2)
+                    }
+                    while normalized.hasSuffix("/") {
+                        normalized.removeLast()
+                    }
+                    if normalized.contains(".") || normalized == "localhost" {
+                        disabledDomains.insert(normalized)
+                    }
+                }
+                continue
+            }
             guard !trimmed.isEmpty else {
                 invalid.insert(rule.id)
                 continue
@@ -81,7 +110,7 @@ public struct CompiledCustomRules: Sendable {
             ))
         }
 
-        return CompiledCustomRules(entries: compiled, invalidRuleIDs: invalid)
+        return CompiledCustomRules(entries: compiled, invalidRuleIDs: invalid, disabledDomainPatterns: disabledDomains)
     }
 
     func detect(in text: String, highRiskOnly: Bool = false) -> [RawRedactionCandidate] {

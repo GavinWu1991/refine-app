@@ -32,13 +32,15 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
     case email
     case ipAddress
     case macAddress
+    case url
+    case filePath
     case custom(CustomRedactionTag)
 
     public var tier: RedactionTier {
         switch self {
         case .apiKey, .privateKey, .jwt, .connectionURI, .password:
             return .tier1Secrets
-        case .idCard, .passport, .ssn, .bankCard, .phone, .email, .ipAddress, .macAddress:
+        case .idCard, .passport, .ssn, .bankCard, .phone, .email, .ipAddress, .macAddress, .url, .filePath:
             return .tier2PII
         case .custom:
             return .tier3Custom
@@ -60,6 +62,8 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
         case .email: return "PII_EMAIL"
         case .ipAddress: return "PII_IP"
         case .macAddress: return "PII_MAC"
+        case .url: return "META_URL"
+        case .filePath: return "META_PATH"
         case .custom(let tag): return "CUSTOM_\(tag.placeholderSegment)"
         }
     }
@@ -79,6 +83,8 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
         case .email: return "邮箱"
         case .ipAddress: return "内网 IP"
         case .macAddress: return "MAC 地址"
+        case .url: return "链接"
+        case .filePath: return "文件路径"
         case .custom(let tag): return "自定义·\(tag.displayName)"
         }
     }
@@ -89,7 +95,7 @@ public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
             return true
         case .custom(let tag):
             return tag == .secret
-        case .idCard, .passport, .ssn, .phone, .email, .ipAddress, .macAddress:
+        case .idCard, .passport, .ssn, .phone, .email, .ipAddress, .macAddress, .url, .filePath:
             return false
         }
     }
@@ -113,6 +119,8 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
     public var enablePhone: Bool
     public var emailMode: EmailRedactionMode
     public var enableNetworkIdentifiers: Bool
+    public var enableURLAndPaths: Bool
+    public var allowPlainURLInHistory: Bool
     public var enableCustomLibrary: Bool
     public var maskCustomLibraryByDefault: Bool
 
@@ -124,6 +132,8 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         enablePhone: true,
         emailMode: .preserveOnly,
         enableNetworkIdentifiers: false,
+        enableURLAndPaths: true,
+        allowPlainURLInHistory: false,
         enableCustomLibrary: true,
         maskCustomLibraryByDefault: false
     )
@@ -136,6 +146,8 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         enablePhone: Bool = true,
         emailMode: EmailRedactionMode = .preserveOnly,
         enableNetworkIdentifiers: Bool = false,
+        enableURLAndPaths: Bool = true,
+        allowPlainURLInHistory: Bool = false,
         enableCustomLibrary: Bool = true,
         maskCustomLibraryByDefault: Bool = false
     ) {
@@ -146,8 +158,40 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         self.enablePhone = enablePhone
         self.emailMode = emailMode
         self.enableNetworkIdentifiers = enableNetworkIdentifiers
+        self.enableURLAndPaths = enableURLAndPaths
+        self.allowPlainURLInHistory = allowPlainURLInHistory
         self.enableCustomLibrary = enableCustomLibrary
         self.maskCustomLibraryByDefault = maskCustomLibraryByDefault
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case protectSecretsInHistoryWhenDisabled
+        case enableTier1Secrets
+        case enableIDAndBankCard
+        case enablePhone
+        case emailMode
+        case enableNetworkIdentifiers
+        case enableURLAndPaths
+        case allowPlainURLInHistory
+        case enableCustomLibrary
+        case maskCustomLibraryByDefault
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Self.default
+        self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? d.isEnabled
+        self.protectSecretsInHistoryWhenDisabled = try container.decodeIfPresent(Bool.self, forKey: .protectSecretsInHistoryWhenDisabled) ?? d.protectSecretsInHistoryWhenDisabled
+        self.enableTier1Secrets = try container.decodeIfPresent(Bool.self, forKey: .enableTier1Secrets) ?? d.enableTier1Secrets
+        self.enableIDAndBankCard = try container.decodeIfPresent(Bool.self, forKey: .enableIDAndBankCard) ?? d.enableIDAndBankCard
+        self.enablePhone = try container.decodeIfPresent(Bool.self, forKey: .enablePhone) ?? d.enablePhone
+        self.emailMode = try container.decodeIfPresent(EmailRedactionMode.self, forKey: .emailMode) ?? d.emailMode
+        self.enableNetworkIdentifiers = try container.decodeIfPresent(Bool.self, forKey: .enableNetworkIdentifiers) ?? d.enableNetworkIdentifiers
+        self.enableURLAndPaths = try container.decodeIfPresent(Bool.self, forKey: .enableURLAndPaths) ?? d.enableURLAndPaths
+        self.allowPlainURLInHistory = try container.decodeIfPresent(Bool.self, forKey: .allowPlainURLInHistory) ?? d.allowPlainURLInHistory
+        self.enableCustomLibrary = try container.decodeIfPresent(Bool.self, forKey: .enableCustomLibrary) ?? d.enableCustomLibrary
+        self.maskCustomLibraryByDefault = try container.decodeIfPresent(Bool.self, forKey: .maskCustomLibraryByDefault) ?? d.maskCustomLibraryByDefault
     }
 }
 

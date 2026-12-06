@@ -785,8 +785,8 @@ final class PolishPanelModel {
         let slowLoopPolishedText: String
 
         if let redaction, redaction.hasRedactions {
-            historySourceText = redactionEngine.historySafeText(from: redaction.redactedText, using: redaction.map)
-            historyPolishedText = redactionEngine.historySafeText(from: rawBody, using: redaction.map)
+            historySourceText = redactionEngine.historySafeText(from: redaction.redactedText, using: redaction.map, preferences: privacyPrefs)
+            historyPolishedText = redactionEngine.historySafeText(from: rawBody, using: redaction.map, preferences: privacyPrefs)
             slowLoopSourceText = redaction.redactedText
             slowLoopPolishedText = rawBody
         } else if privacyPrefs.isEnabled {
