@@ -63,13 +63,13 @@ final class PolishPanelModel {
 
     var redactionShieldHelp: String {
         guard redactionShieldIsOn else {
-            return "脱敏未开启。原文会发往当前模型。"
+            return PanelChromeCopy.shieldOff
         }
         let count = sessionRedaction?.totalRedactedCount ?? 0
         if count == 0 {
-            return "脱敏已开启。这次没有发现需要托名的内容。"
+            return PanelChromeCopy.shieldOnClear
         }
-        return "脱敏已开启。这次有 \(count) 处已托名后发送。"
+        return PanelChromeCopy.shieldOnHits(count)
     }
     private(set) var phase: PanelPhase = .idle
     private(set) var coordinator = StyleSessionCoordinatorState()

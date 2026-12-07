@@ -130,7 +130,7 @@ struct AliasMarkedText: View {
                         Text(AliasTextSplitter.markedAttributed(run.text))
                             .textSelection(.enabled)
                             .focusable()
-                            .help(AliasMarkCopy.tooltip)
+                            .hoverTip(AliasMarkCopy.tooltip)
                             .accessibilityLabel("\(run.text)，\(AliasMarkCopy.tooltip)")
                     } else {
                         Text(run.text)

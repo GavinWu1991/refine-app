@@ -121,7 +121,7 @@ struct PolishPanelView: View {
                         model.performPrimaryAction()
                     }
                     .accessibilityIdentifier("refine.panel.adopt")
-                    .help("↩ \(model.primaryActionTitle) · ⇧↩ \(model.secondaryActionTitle) · Tab 切风格")
+                    .hoverTip("↩ \(model.primaryActionTitle) · ⇧↩ \(model.secondaryActionTitle) · Tab 切风格")
                 }
 
                 RefineIconChip(

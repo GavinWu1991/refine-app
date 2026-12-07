@@ -42,11 +42,25 @@ struct PrivacySettingsView: View {
                 .toggleStyle(.switch)
             }
 
+            if privacyPreferences.preferences.isEnabled {
+                RefineHairline()
+                panelIconLegend
+            }
+
             if !privacyPreferences.preferences.isEnabled {
                 GlassNoticeBanner(
                     "已关闭脱敏保护：草稿中的密钥、密码与个人身份信息将明文发往云端模型。",
                     tone: .warning,
                     icon: "exclamationmark.triangle"
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+
+                iconLegendLine(
+                    symbol: "shield",
+                    active: false,
+                    text: "候选框上的盾牌此时为灰色。悬停会显示「\(PanelChromeCopy.shieldOff)」",
+                    tip: PanelChromeCopy.shieldOff
                 )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
@@ -74,7 +88,7 @@ struct PrivacySettingsView: View {
         RefineSettingsGroup(icon: "eye", title: "文本展示") {
             RefineSettingsRow(
                 title: "润色文本中显示",
-                description: "紧凑框和展开框里的原文、流式结果和词级对比。不改变发给模型的正文"
+                description: polishDisplayDescription
             ) {
                 RefineSegmentedControl(
                     selection: privacyPreferences.preferences.polishTextDisplay,
@@ -96,6 +110,74 @@ struct PrivacySettingsView: View {
                 )
             }
         }
+    }
+
+    private var polishDisplayDescription: String {
+        if privacyPreferences.preferences.polishTextDisplay == .original {
+            return "紧凑框和展开框里的原文、流式结果和词级对比。带点状下划线的片段已经托名后发送，悬停会说明模型看到的是占位符。不改变发给模型的正文"
+        }
+        return "紧凑框和展开框里的原文、流式结果和词级对比。不改变发给模型的正文"
+    }
+
+    /// Explains the candidate-bar icons controlled by this page. Shown while redaction is on.
+    private var panelIconLegend: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("候选框上的图标")
+                .font(RefineTheme.Font.rowLabel)
+                .foregroundStyle(.primary)
+
+            iconLegendLine(
+                symbol: "shield",
+                active: false,
+                text: "灰色盾牌表示关闭。悬停会显示「\(PanelChromeCopy.shieldOff)」",
+                tip: PanelChromeCopy.shieldOff
+            )
+            iconLegendLine(
+                symbol: "shield",
+                active: true,
+                text: "蓝色盾牌表示已开启，这次没有命中。悬停会显示「\(PanelChromeCopy.shieldOnClear)」",
+                tip: PanelChromeCopy.shieldOnClear
+            )
+            iconLegendLine(
+                symbol: "shield",
+                active: true,
+                text: "蓝色盾牌表示已开启，这次有命中。悬停会显示「\(PanelChromeCopy.shieldOnHitsPattern)」",
+                tip: PanelChromeCopy.shieldOnHitsPattern
+            )
+            iconLegendLine(
+                symbol: "sparkles",
+                active: false,
+                text: "闪光图标只在当前档仍是自动推荐时出现。悬停会写出应用名和推荐档名。",
+                tip: "当前档仍是自动推荐。悬停会写出应用名和推荐档名。"
+            )
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(AliasTextSplitter.markedAttributed("原文"))
+                    .font(RefineTheme.Font.rowDesc)
+                    .frame(width: 28, alignment: .leading)
+                Text("点状下划线只在「润色文本中显示」为「显示原文」时出现，标出已经托名后发送的片段。悬停会显示「\(AliasMarkCopy.tooltip)」")
+                    .font(RefineTheme.Font.rowDesc)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .hoverTip(AliasMarkCopy.tooltip)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
+    }
+
+    private func iconLegendLine(symbol: String, active: Bool, text: String, tip: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(active ? RefineTheme.accent : .secondary)
+                .frame(width: 28, alignment: .leading)
+            Text(text)
+                .font(RefineTheme.Font.rowDesc)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .hoverTip(tip)
     }
 
     // MARK: - 2. Built-in Categories Card
