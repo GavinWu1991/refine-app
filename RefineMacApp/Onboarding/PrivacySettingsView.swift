@@ -133,22 +133,16 @@ struct PrivacySettingsView: View {
                 tip: PanelChromeCopy.shieldOff
             )
             iconLegendLine(
-                symbol: "shield",
+                symbol: "checkmark.shield",
                 active: true,
-                text: "蓝色盾牌表示已开启，这次没有命中。悬停会显示「\(PanelChromeCopy.shieldOnClear)」",
+                text: "带勾的蓝色盾牌表示已开启，这次没有命中。悬停会显示「\(PanelChromeCopy.shieldOnClear)」",
                 tip: PanelChromeCopy.shieldOnClear
             )
             iconLegendLine(
                 symbol: "shield",
                 active: true,
-                text: "蓝色盾牌表示已开启，这次有命中。悬停会显示「\(PanelChromeCopy.shieldOnHitsPattern)」",
+                text: "普通蓝色盾牌表示已开启，这次有命中。悬停会显示「\(PanelChromeCopy.shieldOnHitsPattern)」",
                 tip: PanelChromeCopy.shieldOnHitsPattern
-            )
-            iconLegendLine(
-                symbol: "sparkles",
-                active: false,
-                text: "闪光图标只在当前档仍是自动推荐时出现。悬停会写出应用名和推荐档名。",
-                tip: "当前档仍是自动推荐。悬停会写出应用名和推荐档名。"
             )
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(AliasTextSplitter.markedAttributed("原文"))

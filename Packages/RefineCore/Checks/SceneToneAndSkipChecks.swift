@@ -4,6 +4,7 @@ import RefineCore
 func runSceneToneAndSkipChecks() {
     sceneCatalogMatchesKnownApps()
     openingStyleFollowsPriority()
+    habitOpeningAndThresholds()
     oldPreferencesDecodeSceneDefaults()
     compactSessionPinsOpeningBuiltin()
     skipPrecheckOnlyStopsClosedCases()
@@ -93,6 +94,133 @@ private func openingStyleFollowsPriority() {
 
     let missing = CandidatePreferences.default.openingStyle(bundleID: nil, quickCandidateIDs: quick)
     expect(missing.styleID == chrome.styleID && !missing.showsRecommendation, "missing app uses the global default")
+}
+
+private func habitOpeningAndThresholds() {
+    let quick = [
+        PolishStyleID.styleID(for: .casual),
+        PolishStyleID.styleID(for: .technical),
+        PolishStyleID.styleID(for: .formal),
+    ]
+    let ona = "jp.co.omnigroup.OmniNote"
+    let slack = "com.tinyspeck.slackmacgap"
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let fixedNow = { now }
+
+    var seeded = CandidatePreferences.default
+    for offset in 0..<5 {
+        seeded = seeded.recordingHabitAdopt(
+            styleID: PolishStyleID.styleID(for: .technical),
+            in: ona,
+            displayName: "ONA",
+            adoptedAt: now.addingTimeInterval(Double(-offset * 3600)),
+            quickCandidateIDs: quick
+        )
+    }
+    seeded = seeded.recordingHabitAdopt(
+        styleID: PolishStyleID.styleID(for: .casual),
+        in: ona,
+        displayName: "ONA",
+        adoptedAt: now.addingTimeInterval(-50_000),
+        quickCandidateIDs: quick
+    )
+    let learned = seeded.openingStyle(bundleID: ona, quickCandidateIDs: quick, now: fixedNow())
+    expect(learned.styleID == PolishStyleID.styleID(for: .technical), "habit threshold recommends technical")
+    expect(learned.showsRecommendation, "learned habit shows recommendation")
+    expect(learned.sceneDisplayName == "ONA", "learned habit carries display name")
+
+    let oneShot = seeded.recordingHabitAdopt(
+        styleID: PolishStyleID.styleID(for: .technical),
+        in: "one.adopt.app",
+        displayName: nil,
+        adoptedAt: now,
+        quickCandidateIDs: quick
+    )
+    let notYet = oneShot.openingStyle(bundleID: "one.adopt.app", quickCandidateIDs: quick, now: fixedNow())
+    expect(notYet.styleID == CandidatePreferences.default.defaultStyleID, "single adopt does not change opening")
+
+    var tie = CandidatePreferences.default
+    for _ in 0..<3 {
+        tie = tie.recordingHabitAdopt(
+            styleID: PolishStyleID.styleID(for: .technical),
+            in: ona,
+            displayName: "ONA",
+            adoptedAt: now,
+            quickCandidateIDs: quick
+        )
+        tie = tie.recordingHabitAdopt(
+            styleID: PolishStyleID.styleID(for: .casual),
+            in: ona,
+            displayName: "ONA",
+            adoptedAt: now,
+            quickCandidateIDs: quick
+        )
+    }
+    let tiedOna = tie.openingStyle(bundleID: ona, quickCandidateIDs: quick, now: fixedNow())
+    expect(tiedOna.styleID == CandidatePreferences.default.defaultStyleID, "3/3 tie does not change opening style")
+    expect(!tiedOna.showsRecommendation, "3/3 tie does not show recommendation")
+
+    let slackOpening = seeded.openingStyle(bundleID: slack, quickCandidateIDs: quick, now: fixedNow())
+    expect(slackOpening.styleID == PolishStyleID.styleID(for: .casual), "ona habit does not affect slack")
+
+    let pinned = seeded.pinningHabit(in: ona, to: PolishStyleID.styleID(for: .formal))
+        .openingStyle(
+            bundleID: ona,
+            quickCandidateIDs: quick,
+            now: fixedNow()
+        )
+    expect(pinned.styleID == PolishStyleID.styleID(for: .formal), "pinned habit wins over learned")
+    expect(!pinned.showsRecommendation, "pinned habit hides recommendation")
+
+    let pinnedBeatsOverride = seeded
+        .pinningHabit(in: slack, to: PolishStyleID.styleID(for: .technical))
+        .openingStyle(
+            bundleID: slack,
+            quickCandidateIDs: quick,
+            now: fixedNow()
+        )
+    expect(pinnedBeatsOverride.styleID == PolishStyleID.styleID(for: .technical), "pinned habit beats scene recommendation")
+
+    let disabled = seeded
+    var disabledCopy = disabled
+    disabledCopy.enableHabitRecommendation = false
+    let withoutLearned = disabledCopy.openingStyle(bundleID: ona, quickCandidateIDs: quick, now: fixedNow())
+    expect(withoutLearned.styleID == CandidatePreferences.default.defaultStyleID, "habit switch off drops learned opening")
+    expect(!withoutLearned.showsRecommendation, "habit switch off hides learned badge")
+
+    let stillPinned = disabledCopy
+        .pinningHabit(in: ona, to: PolishStyleID.styleID(for: .formal))
+        .openingStyle(bundleID: ona, quickCandidateIDs: quick, now: fixedNow())
+    expect(stillPinned.styleID == PolishStyleID.styleID(for: .formal), "habit switch off keeps pinned opening")
+
+    var blankName = CandidatePreferences.default
+    for offset in 0..<6 {
+        blankName = blankName.recordingHabitAdopt(
+            styleID: PolishStyleID.styleID(for: .technical),
+            in: "blank.name.app",
+            displayName: "",
+            adoptedAt: now.addingTimeInterval(Double(-offset * 3600)),
+            quickCandidateIDs: quick
+        )
+    }
+    let blankOpening = blankName.openingStyle(bundleID: "blank.name.app", quickCandidateIDs: quick, now: fixedNow())
+    expect(blankOpening.sceneDisplayName == nil, "blank display name stays empty for badge fallback")
+
+    let legacyData = Data(#"{"defaultTone":"technical","rememberPerApp":true}"#.utf8)
+    let legacy = try? JSONDecoder().decode(CandidatePreferences.self, from: legacyData)
+    expect(legacy?.enableHabitRecommendation == true, "old json enables habit recommendation")
+    expect(legacy?.habitsByApp.isEmpty == true, "old json has no habits")
+    let legacySlack = legacy?.openingStyle(bundleID: slack, quickCandidateIDs: quick)
+    expect(legacySlack?.styleID == PolishStyleID.styleID(for: .casual), "old json keeps scene opening")
+
+    let beforeSyntax = CandidatePreferences.default.recordingHabitAdopt(
+        styleID: PolishStyleID.syntaxFix,
+        in: ona,
+        displayName: "ONA",
+        adoptedAt: now,
+        quickCandidateIDs: quick
+    )
+    expect(beforeSyntax.habitsByApp[ona] == nil, "syntax fix adopt is not recorded")
 }
 
 private func oldPreferencesDecodeSceneDefaults() {

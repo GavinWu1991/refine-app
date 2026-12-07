@@ -69,7 +69,8 @@ private struct KeySetupContent: View {
                         GeneralSettingsView(
                             candidatePreferences: candidatePreferences,
                             styleLibrary: styleLibrary,
-                            onManageStyles: { selectTab(.styles) }
+                            onOpenStyleOrdering: { selectTab(.styles, stylesAnchor: .styleOrdering) },
+                            onOpenSceneTones: { selectTab(.styles, stylesAnchor: .sceneTones) }
                         )
                     case .shortcuts:
                         ShortcutsAndPermissionsView(
@@ -83,6 +84,8 @@ private struct KeySetupContent: View {
                         if let styleLibrary {
                             CustomStylesSettingsView(
                                 model: styleLibrary,
+                                candidatePreferences: candidatePreferences,
+                                navigation: navigation,
                                 onOpenModelSettings: { selectTab(.models) }
                             )
                         }
@@ -194,11 +197,17 @@ private struct KeySetupContent: View {
         }
     }
 
-    private func selectTab(_ next: SettingsTab) {
+    private func selectTab(_ next: SettingsTab, stylesAnchor: StylesSettingsAnchor? = nil) {
         if navigation.selectedTab == .shortcuts && next != .shortcuts && shortcuts.isRecording {
             shortcuts.stop()
         }
-        guard navigation.selectedTab != next else { return }
+        guard navigation.selectedTab != next else {
+            if let stylesAnchor, next == .styles {
+                navigation.stylesAnchor = stylesAnchor
+            }
+            return
+        }
+        navigation.stylesAnchor = stylesAnchor
         if reduceMotion {
             navigation.selectedTab = next
         } else {

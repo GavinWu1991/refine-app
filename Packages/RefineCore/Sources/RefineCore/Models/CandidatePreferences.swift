@@ -24,6 +24,8 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
     public var sceneToneOverrides: [String: TonePreset]
     public var toneByBundleID: [String: TonePreset]
     public var styleIDByBundleID: [String: String]
+    public var enableHabitRecommendation: Bool
+    public var habitsByApp: [String: AppStyleHabit]
 
     public static let `default` = CandidatePreferences()
 
@@ -38,7 +40,9 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         enableSkipDetection: Bool = true,
         sceneToneOverrides: [String: TonePreset] = [:],
         toneByBundleID: [String: TonePreset] = [:],
-        styleIDByBundleID: [String: String]? = nil
+        styleIDByBundleID: [String: String]? = nil,
+        enableHabitRecommendation: Bool = true,
+        habitsByApp: [String: AppStyleHabit] = [:]
     ) {
         self.defaultTone = defaultTone
         self.defaultStyleID = defaultStyleID ?? PolishStyleID.styleID(for: defaultTone)
@@ -55,6 +59,8 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         } else {
             self.styleIDByBundleID = toneByBundleID.mapValues { PolishStyleID.styleID(for: $0) }
         }
+        self.enableHabitRecommendation = enableHabitRecommendation
+        self.habitsByApp = habitsByApp
     }
 
     public func tone(for bundleID: String?) -> TonePreset {
@@ -102,10 +108,30 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         return quickCandidateIDs.first ?? PolishStyleID.technical
     }
 
-    public func openingStyle(bundleID: String?, quickCandidateIDs: [String]) -> OpeningStyleChoice {
+    public func openingStyle(
+        bundleID: String?,
+        quickCandidateIDs: [String],
+        now: Date = Date()
+    ) -> OpeningStyleChoice {
         let trimmed = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let bundle = (trimmed?.isEmpty == false) ? trimmed : nil
         let scene = SceneToneCatalog.match(bundleID: bundle)
+        let quick = Set(quickCandidateIDs)
+        let habit = bundle.flatMap { habitsByApp[$0] }
+        let habitDisplayName: String? = {
+            guard let habit else { return nil }
+            let trimmedName = habit.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmedName.isEmpty ? nil : trimmedName
+        }()
+
+        if let habit,
+           let pinned = StyleHabitEvaluator.resolvedPinnedStyleID(habit.pinnedStyleID, quickCandidateIDs: quick) {
+            return OpeningStyleChoice(
+                styleID: pinned,
+                showsRecommendation: false,
+                sceneDisplayName: habitDisplayName ?? scene?.displayName
+            )
+        }
 
         if let scene, let override = sceneToneOverrides[scene.id] {
             return OpeningStyleChoice(
@@ -126,6 +152,20 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
             }
         }
 
+        if enableHabitRecommendation,
+           let habit,
+           let learned = StyleHabitEvaluator.learnedStyleID(
+               from: habit.samples,
+               now: now,
+               quickCandidateIDs: quick
+           ) {
+            return OpeningStyleChoice(
+                styleID: learned,
+                showsRecommendation: true,
+                sceneDisplayName: habitDisplayName ?? scene?.displayName
+            )
+        }
+
         if enableAutoSceneDetection, let scene {
             return OpeningStyleChoice(
                 styleID: PolishStyleID.styleID(for: scene.recommendedTone),
@@ -141,6 +181,108 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         )
     }
 
+    public func recordingHabitAdopt(
+        styleID: String,
+        in bundleID: String?,
+        displayName: String?,
+        adoptedAt: Date = Date(),
+        quickCandidateIDs: [String]
+    ) -> CandidatePreferences {
+        guard styleID != PolishStyleID.syntaxFix else { return self }
+        guard let bundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty else {
+            return self
+        }
+        let trimmedStyle = styleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStyle.isEmpty else { return self }
+
+        var copy = self
+        var habit = copy.habitsByApp[bundle] ?? AppStyleHabit()
+        if let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            habit.displayName = name
+        }
+        habit.samples.append(HabitSample(adoptedAt: adoptedAt.timeIntervalSince1970, styleID: trimmedStyle))
+        habit.samples = StyleHabitEvaluator.cappedSamples(
+            habit.samples,
+            now: adoptedAt,
+            quickCandidateIDs: Set(quickCandidateIDs)
+        )
+        copy.habitsByApp[bundle] = habit
+        return copy
+    }
+
+    public func pinningHabit(in bundleID: String?, to styleID: String) -> CandidatePreferences {
+        guard let bundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty else {
+            return self
+        }
+        let trimmedStyle = styleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStyle.isEmpty else { return self }
+        var copy = self
+        var habit = copy.habitsByApp[bundle] ?? AppStyleHabit()
+        habit.pinnedStyleID = trimmedStyle
+        copy.habitsByApp[bundle] = habit
+        return copy
+    }
+
+    public func dismissingHabit(for bundleID: String?) -> CandidatePreferences {
+        guard let bundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty else {
+            return self
+        }
+        var copy = self
+        copy.habitsByApp.removeValue(forKey: bundle)
+        return copy
+    }
+
+    public func habitPreferenceRows(
+        now: Date = Date(),
+        quickCandidateIDs: [String]
+    ) -> [HabitPreferenceRow] {
+        let quick = Set(quickCandidateIDs)
+        var rows: [HabitPreferenceRow] = []
+        let sortedBundles = habitsByApp.keys.sorted()
+        for bundleID in sortedBundles {
+            guard let habit = habitsByApp[bundleID] else { continue }
+            let pinned = StyleHabitEvaluator.resolvedPinnedStyleID(habit.pinnedStyleID, quickCandidateIDs: quick)
+            let learned = StyleHabitEvaluator.learnedStyleID(
+                from: habit.samples,
+                now: now,
+                quickCandidateIDs: quick
+            )
+            let styleID: String?
+            let isPinned: Bool
+            if let pinned {
+                styleID = pinned
+                isPinned = true
+            } else if let learned {
+                styleID = learned
+                isPinned = false
+            } else {
+                continue
+            }
+            guard let styleID else { continue }
+            let displayName = {
+                let trimmed = habit.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? "这个应用" : trimmed
+            }()
+            let basis = StyleHabitEvaluator.basisText(
+                for: styleID,
+                samples: habit.samples,
+                now: now,
+                quickCandidateIDs: quick,
+                isPinned: isPinned
+            )
+            rows.append(
+                HabitPreferenceRow(
+                    bundleID: bundleID,
+                    displayName: displayName,
+                    styleID: styleID,
+                    isPinned: isPinned,
+                    basis: basis
+                )
+            )
+        }
+        return rows
+    }
+
     private enum CodingKeys: String, CodingKey {
         case defaultTone
         case defaultStyleID
@@ -153,6 +295,8 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         case sceneToneOverrides
         case toneByBundleID
         case styleIDByBundleID
+        case enableHabitRecommendation
+        case habitsByApp
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -168,6 +312,8 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         try container.encode(sceneToneOverrides.mapValues(\.rawValue), forKey: .sceneToneOverrides)
         try container.encode(toneByBundleID.mapValues(\.rawValue), forKey: .toneByBundleID)
         try container.encode(styleIDByBundleID, forKey: .styleIDByBundleID)
+        try container.encode(enableHabitRecommendation, forKey: .enableHabitRecommendation)
+        try container.encode(habitsByApp, forKey: .habitsByApp)
     }
 
     public init(from decoder: Decoder) throws {
@@ -247,5 +393,30 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         } else {
             self.styleIDByBundleID = cleanedLegacy.mapValues { PolishStyleID.styleID(for: $0) }
         }
+
+        self.enableHabitRecommendation =
+            (try? container?.decodeIfPresent(Bool.self, forKey: .enableHabitRecommendation)) ?? true
+
+        var cleanedHabits: [String: AppStyleHabit] = [:]
+        if let rawHabits = try? container?.decodeIfPresent([String: AppStyleHabit].self, forKey: .habitsByApp) {
+            for (bundleID, habit) in rawHabits {
+                let trimmedBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedBundle.isEmpty else { continue }
+                var cleanedSamples: [HabitSample] = []
+                for sample in habit.samples {
+                    let trimmedStyle = sample.styleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedStyle.isEmpty, sample.adoptedAt.isFinite else { continue }
+                    cleanedSamples.append(HabitSample(adoptedAt: sample.adoptedAt, styleID: trimmedStyle))
+                }
+                let trimmedDisplay = habit.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedPin = habit.pinnedStyleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+                cleanedHabits[trimmedBundle] = AppStyleHabit(
+                    displayName: trimmedDisplay,
+                    pinnedStyleID: (trimmedPin?.isEmpty == false) ? trimmedPin : nil,
+                    samples: cleanedSamples
+                )
+            }
+        }
+        self.habitsByApp = cleanedHabits
     }
 }

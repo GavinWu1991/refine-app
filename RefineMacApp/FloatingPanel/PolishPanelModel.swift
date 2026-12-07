@@ -246,8 +246,15 @@ final class PolishPanelModel {
             return nil
         }
         let captured = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let app = (captured?.isEmpty == false) ? captured! : (openingChoice.sceneDisplayName ?? "")
-        guard !app.isEmpty else { return nil }
+        let app: String
+        if let captured, !captured.isEmpty {
+            app = captured
+        } else if let scene = openingChoice.sceneDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !scene.isEmpty {
+            app = scene
+        } else {
+            app = "这个应用"
+        }
         let styleName = coordinator.catalog.style(for: openingChoice.styleID)?.name ?? "推荐"
         return "\(app) · 推荐 \(styleName)"
     }
@@ -978,6 +985,14 @@ final class PolishPanelModel {
                         eventID: usageEventID,
                         polishRecordID: adopted.id,
                         at: Timestamp.string()
+                    )
+                }
+                self.preferenceStore.update { prefs in
+                    prefs = prefs.recordingHabitAdopt(
+                        styleID: adoptedStyle.id,
+                        in: bundle,
+                        displayName: appName,
+                        quickCandidateIDs: self.coordinator.catalog.quickStyleIDs
                     )
                 }
                 self.preferenceStore.remember(styleID: adoptedStyle.id, in: bundle)
