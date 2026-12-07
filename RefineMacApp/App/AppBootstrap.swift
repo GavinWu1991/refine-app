@@ -197,10 +197,7 @@ final class AppBootstrap {
                         }
                     }
                 ),
-                onOpenSettings: { [weak self] in self?.openSettings() },
-                onOpenRedactionLibrary: { [weak self] prefill in
-                    self?.openPrivacySettings(openLibrary: true, prefillPattern: prefill)
-                }
+                onOpenSettings: { [weak self] in self?.openSettings() }
             )
             let panel = panel
             HotkeyManager.onPolish {

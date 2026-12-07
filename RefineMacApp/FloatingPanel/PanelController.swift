@@ -17,8 +17,7 @@ final class PanelController {
     init(
         model: PolishPanelModel,
         capture: TextCaptureService = TextCaptureService(),
-        onOpenSettings: @escaping () -> Void,
-        onOpenRedactionLibrary: @escaping (String?) -> Void = { _ in }
+        onOpenSettings: @escaping () -> Void
     ) {
         self.model = model
         self.capture = capture
@@ -64,7 +63,8 @@ final class PanelController {
             controller.dismissWithToast(toast, at: anchor)
         }
         model.onLayoutChanged = { isExpanded in
-            let hint = model.selectedTab.text.isEmpty ? model.sourceText : model.selectedTab.text
+            let visible = model.displayText(for: model.selectedTab)
+            let hint = visible.isEmpty ? model.sourceDisplay.text : visible
             panel.configureLayout(isExpanded: isExpanded, anchor: nil, compactTextHint: hint)
         }
         model.onCompactContentChanged = { text, hasExtra in
@@ -75,8 +75,7 @@ final class PanelController {
             onRecapture: { controller.recapture() },
             onClose: { controller.dismiss() },
             onNeedsKeyWindow: { controller.makeKey() },
-            onOpenSettings: onOpenSettings,
-            onOpenRedactionLibrary: onOpenRedactionLibrary
+            onOpenSettings: onOpenSettings
         ))
         controller.owner = self
     }

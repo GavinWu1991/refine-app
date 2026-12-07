@@ -190,6 +190,7 @@ private struct ArchiveClusterRowTile: View {
     var cluster: KnowledgeCluster
     var isSelected: Bool
     var onSelect: () -> Void
+    @Environment(\.historyTextLens) private var historyText
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -202,14 +203,14 @@ private struct ArchiveClusterRowTile: View {
                     GlassStatusBadge(text: "频次 \(cluster.frequency)", tone: cluster.frequency >= 2 ? .positive : .neutral, monospaced: true)
                 }
 
-                Text(cluster.displayPreferred)
+                Text(historyText.show(cluster.displayPreferred))
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 if let preferredZh = cluster.displayPreferredZh, !preferredZh.isEmpty {
-                    Text(preferredZh)
+                    Text(historyText.show(preferredZh))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -248,6 +249,7 @@ private struct ArchiveClusterRowTile: View {
 
 struct ArchiveDetailView: View {
     @Bindable var model: HistoryModel
+    @Environment(\.historyTextLens) private var historyText
 
     var body: some View {
         if case .failed(let message) = model.archivePhase {
@@ -322,7 +324,7 @@ struct ArchiveDetailView: View {
                             GlassStatusBadge(text: "共 \(cluster.pointCount) 条知识点", tone: .neutral, monospaced: true)
                             Spacer(minLength: 4)
                             Button(model.copiedTag == "cluster-preferred" ? "已复制" : "复制优选表达") {
-                                PasteboardClipboard().copy(cluster.displayPreferred)
+                                PasteboardClipboard().copy(historyText.show(cluster.displayPreferred))
                                 model.markCopied("cluster-preferred")
                             }
                             .buttonStyle(.glass)
@@ -345,14 +347,14 @@ struct ArchiveDetailView: View {
                             Text("Prefer")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(RefineTheme.accent)
-                            Text(cluster.displayPreferred)
+                            Text(historyText.show(cluster.displayPreferred))
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if let preferredZh = cluster.displayPreferredZh, !preferredZh.isEmpty {
-                            Text("中文释义：\(preferredZh)")
+                            Text("中文释义：\(historyText.show(preferredZh))")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
@@ -368,14 +370,14 @@ struct ArchiveDetailView: View {
                             GlassSectionHeader("Prefer 解释 · 可复用规则提示")
                             Divider()
                             if let rationale = cluster.rationale, !rationale.isEmpty {
-                                Text("EN：\(rationale)")
+                                Text("EN：\(historyText.show(rationale))")
                                     .font(.body)
                                     .foregroundStyle(.secondary)
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             if let rationaleZh = cluster.rationaleZh, !rationaleZh.isEmpty {
-                                Text("中文：\(rationaleZh)")
+                                Text("中文：\(historyText.show(rationaleZh))")
                                     .font(.body)
                                     .foregroundStyle(.primary)
                                     .textSelection(.enabled)
@@ -441,10 +443,12 @@ struct ArchiveDetailView: View {
 
     private func comparisonRow(point: KnowledgePoint, isHighlighted: Bool) -> some View {
         let span = point.sourceSpan?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shownSpan = span.map { historyText.show($0) } ?? ""
+        let shownPreferred = historyText.show(point.preferredText)
         let copyText: String = if let span, !span.isEmpty {
-            "原句片段：\(span)\n优选表达：\(point.preferredText)"
+            "原句片段：\(shownSpan)\n优选表达：\(shownPreferred)"
         } else {
-            point.preferredText
+            shownPreferred
         }
         let copyTag = "example-\(point.id)"
 
@@ -473,7 +477,7 @@ struct ArchiveDetailView: View {
             }
 
             if let span, !span.isEmpty {
-                Text("原句：\(span)")
+                Text("原句：\(shownSpan)")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -484,7 +488,7 @@ struct ArchiveDetailView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text("优选：\(point.preferredText)")
+            Text("优选：\(shownPreferred)")
                 .font(.body)
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
@@ -513,11 +517,11 @@ struct ArchiveDetailView: View {
         let span = point.sourceSpan?.trimmingCharacters(in: .whitespacesAndNewlines)
         return HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(span?.isEmpty == false ? span! : "原句片段未留下")
+                Text(span?.isEmpty == false ? historyText.show(span!) : "原句片段未留下")
                     .font(.callout)
                     .foregroundStyle(span?.isEmpty == false ? .primary : .secondary)
                     .lineLimit(2)
-                Text("优选：\(point.preferredText) · \(HistoryPresentation.shortTimestamp(point.createdAt))")
+                Text("优选：\(historyText.show(point.preferredText)) · \(HistoryPresentation.shortTimestamp(point.createdAt))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -553,6 +557,7 @@ struct ArchiveDetailView: View {
 
 struct HiddenSidebarView: View {
     @Bindable var model: HistoryModel
+    @Environment(\.historyTextLens) private var historyText
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
@@ -629,7 +634,7 @@ struct HiddenSidebarView: View {
             model.selectedHidden = .record(record.id)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                Text(record.sourceText)
+                Text(historyText.show(record.sourceText))
                     .font(.callout)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
@@ -679,13 +684,13 @@ struct HiddenSidebarView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Text(point.preferredText)
+                Text(historyText.show(point.preferredText))
                     .font(.callout)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let parent {
-                    Text("所属记录：\(parent.sourceText)")
+                    Text("所属记录：\(historyText.show(parent.sourceText))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -724,6 +729,7 @@ struct HiddenSidebarView: View {
 
 struct HiddenDetailView: View {
     @Bindable var model: HistoryModel
+    @Environment(\.historyTextLens) private var historyText
 
     var body: some View {
         if case .failed(let message) = model.hiddenPhase {
@@ -774,7 +780,7 @@ struct HiddenDetailView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         GlassSectionHeader("原文")
                         Divider()
-                        Text(record.sourceText)
+                        Text(historyText.show(record.sourceText))
                             .font(.body)
                             .foregroundStyle(.primary)
                             .textSelection(.enabled)
@@ -787,7 +793,7 @@ struct HiddenDetailView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             GlassSectionHeader("采纳稿")
                             Divider()
-                            Text(polished)
+                            Text(historyText.show(polished))
                                 .font(.body)
                                 .foregroundStyle(.primary)
                                 .textSelection(.enabled)
@@ -813,12 +819,12 @@ struct HiddenDetailView: View {
                                         VStack(alignment: .leading, spacing: 4) {
                                             HStack(spacing: 6) {
                                                 GlassStatusBadge(text: HistoryPresentation.knowledgeKindTitle(point.kind), tone: .neutral)
-                                                Text(point.preferredText)
+                                                Text(historyText.show(point.preferredText))
                                                     .font(.callout)
                                                     .foregroundStyle(.primary)
                                             }
                                             if let span = point.sourceSpan, !span.isEmpty {
-                                                Text("原句片段：\(span)")
+                                                Text("原句片段：\(historyText.show(span))")
                                                     .font(.caption)
                                                     .foregroundStyle(.secondary)
                                             }
@@ -886,14 +892,14 @@ struct HiddenDetailView: View {
                             Text("Prefer")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(RefineTheme.accent)
-                            Text(point.preferredText)
+                            Text(historyText.show(point.preferredText))
                                 .font(.body)
                                 .foregroundStyle(.primary)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if let preferredZh = point.preferredZh?.trimmingCharacters(in: .whitespacesAndNewlines), !preferredZh.isEmpty {
-                            Text("中文释义：\(preferredZh)")
+                            Text("中文释义：\(historyText.show(preferredZh))")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
@@ -901,17 +907,17 @@ struct HiddenDetailView: View {
                         }
 
                         if let span = point.sourceSpan?.trimmingCharacters(in: .whitespacesAndNewlines), !span.isEmpty {
-                            Text("原句片段：\(span)")
+                            Text("原句片段：\(historyText.show(span))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         if let rationale = point.rationale?.trimmingCharacters(in: .whitespacesAndNewlines), !rationale.isEmpty {
-                            Text("Prefer 解释 (EN)：\(rationale)")
+                            Text("Prefer 解释 (EN)：\(historyText.show(rationale))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         if let rationaleZh = point.rationaleZh?.trimmingCharacters(in: .whitespacesAndNewlines), !rationaleZh.isEmpty {
-                            Text("Prefer 解释 (中文)：\(rationaleZh)")
+                            Text("Prefer 解释 (中文)：\(historyText.show(rationaleZh))")
                                 .font(.caption)
                                 .foregroundStyle(.primary)
                         }
@@ -923,7 +929,7 @@ struct HiddenDetailView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             GlassSectionHeader("所属记录预览")
                             Divider()
-                            Text(parent.sourceText)
+                            Text(historyText.show(parent.sourceText))
                                 .font(.callout)
                                 .foregroundStyle(.primary)
                                 .lineLimit(4)

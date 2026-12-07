@@ -1,5 +1,25 @@
 import Foundation
 
+public struct RedactionDisplayText: Sendable, Equatable {
+    public var text: String
+    public var markUTF16Ranges: [Range<Int>]
+
+    public static let empty = RedactionDisplayText(text: "", markUTF16Ranges: [])
+
+    public init(text: String, markUTF16Ranges: [Range<Int>]) {
+        self.text = text
+        self.markUTF16Ranges = markUTF16Ranges
+    }
+
+    public mutating func append(_ chunk: RedactionDisplayText) {
+        let base = text.utf16.count
+        text += chunk.text
+        markUTF16Ranges.append(contentsOf: chunk.markUTF16Ranges.map { range in
+            (range.lowerBound + base)..<(range.upperBound + base)
+        })
+    }
+}
+
 public enum RedactionRestoreOutcome: Sendable, Equatable {
     case restored(String)
     case incompletePlaceholders(missing: [String], safeRedactedText: String)
@@ -129,6 +149,66 @@ public struct RedactionEngine: Sendable {
             output = output.replacingOccurrences(of: placeholder, with: replacement)
         }
         return output
+    }
+
+    /// Screen text for the candidate panel. `.masked` matches `maskedDisplayText` and has no marks.
+    /// `.original` restores complete placeholders and records each restored span.
+    public func displayText(
+        from redactedText: String,
+        using map: SessionRedactionMap,
+        mode: RedactionDisplayMode
+    ) -> RedactionDisplayText {
+        guard !map.isEmpty else {
+            return RedactionDisplayText(text: redactedText, markUTF16Ranges: [])
+        }
+        if mode == .masked {
+            return RedactionDisplayText(
+                text: maskedDisplayText(from: redactedText, using: map),
+                markUTF16Ranges: []
+            )
+        }
+
+        var pieces: [(range: Range<String.Index>, replacement: String)] = []
+        for (placeholder, entry) in map.entries {
+            var search = redactedText.startIndex
+            while search < redactedText.endIndex,
+                  let found = redactedText.range(of: placeholder, range: search..<redactedText.endIndex) {
+                pieces.append((found, entry.originalText))
+                search = found.upperBound
+            }
+        }
+        pieces.sort { $0.range.lowerBound < $1.range.lowerBound }
+
+        var output = ""
+        var marks: [Range<Int>] = []
+        var cursor = redactedText.startIndex
+        for piece in pieces {
+            if piece.range.lowerBound < cursor { continue }
+            output.append(contentsOf: redactedText[cursor..<piece.range.lowerBound])
+            let start = output.utf16.count
+            output.append(piece.replacement)
+            let end = output.utf16.count
+            if start < end {
+                marks.append(start..<end)
+            }
+            cursor = piece.range.upperBound
+        }
+        output.append(contentsOf: redactedText[cursor..<redactedText.endIndex])
+        return RedactionDisplayText(text: output, markUTF16Ranges: marks)
+    }
+
+    /// Read-time mask for stored history text. Does not write, and does not consult `isEnabled`.
+    public func readingMaskedText(
+        _ storedText: String,
+        preferences: RedactionPreferences,
+        customRules: CompiledCustomRules = .empty
+    ) -> String {
+        guard !storedText.isEmpty else { return storedText }
+        var reading = preferences
+        reading.isEnabled = true
+        let result = redact(storedText, preferences: reading, customRules: customRules)
+        guard result.hasRedactions else { return storedText }
+        return maskedDisplayText(from: result.redactedText, using: result.map)
     }
 
     /// Produces a screen-safe masked preview for the candidate panel and word diff.

@@ -19,6 +19,7 @@ final class FakePolishStream: PolishStreaming, @unchecked Sendable {
     private let lock = NSLock()
     private var behaviorsByKey: [String: [Behavior]] = [:]
     private(set) var recordedCredentials: [LLMCredentials] = []
+    private(set) var recordedSources: [String] = []
     private(set) var cancelledCount = 0
     private(set) var requestCount = 0
     private var requestCountsByStyle: [String: Int] = [:]
@@ -45,6 +46,7 @@ final class FakePolishStream: PolishStreaming, @unchecked Sendable {
             requestCount += 1
             requestCountsByStyle[styleID, default: 0] += 1
             recordedCredentials.append(request.credentials)
+            recordedSources.append(request.sourceText)
             var queue = behaviorsByKey[styleID] ?? []
             let next = queue.isEmpty ? Behavior.success(chunks: ["[\(styleID)] polished"]) : queue.removeFirst()
             behaviorsByKey[styleID] = queue

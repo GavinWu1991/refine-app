@@ -1,31 +1,34 @@
 import Foundation
 
 /// Streaming display state machine that prevents half-formed `{{...` placeholders from flickering
-/// across SSE chunk boundaries, while replacing completed placeholders with masked display forms.
+/// across SSE chunk boundaries, while replacing completed placeholders for the active display mode.
 public struct RedactionStreamDisplayBuffer: Sendable {
     private static let maxPlaceholderLength = 52
 
     private let map: SessionRedactionMap
+    private let mode: RedactionDisplayMode
     private var pending = ""
 
-    public init(map: SessionRedactionMap) {
+    public init(map: SessionRedactionMap, mode: RedactionDisplayMode = .masked) {
         self.map = map
+        self.mode = mode
     }
 
-    public mutating func append(_ delta: String) -> String {
-        guard !delta.isEmpty else { return "" }
-        guard !map.isEmpty else { return delta }
+    public mutating func append(_ delta: String) -> RedactionDisplayText {
+        guard !delta.isEmpty else { return .empty }
+        guard !map.isEmpty else { return RedactionDisplayText(text: delta, markUTF16Ranges: []) }
         pending.append(delta)
         return drain(flushAll: false)
     }
 
-    public mutating func finish() -> String {
-        guard !pending.isEmpty else { return "" }
+    public mutating func finish() -> RedactionDisplayText {
+        guard !pending.isEmpty else { return .empty }
         return drain(flushAll: true)
     }
 
-    private mutating func drain(flushAll: Bool) -> String {
+    private mutating func drain(flushAll: Bool) -> RedactionDisplayText {
         var output = ""
+        var marks: [Range<Int>] = []
         var cursor = pending.startIndex
 
         while cursor < pending.endIndex {
@@ -35,26 +38,23 @@ public struct RedactionStreamDisplayBuffer: Sendable {
                 }
                 let remaining = pending[openIndex...]
 
-                // Single trailing "{" at end of chunk: wait for next chunk unless flushing.
                 if remaining.count == 1 {
                     if flushAll {
                         output.append("{")
                         cursor = pending.endIndex
                     } else {
                         pending = String(remaining)
-                        return output
+                        return RedactionDisplayText(text: output, markUTF16Ranges: marks)
                     }
                     break
                 }
 
-                // Not a "{{" prefix: emit single "{" and continue scanning.
                 if !remaining.hasPrefix("{{") {
                     output.append("{")
                     cursor = pending.index(after: openIndex)
                     continue
                 }
 
-                // We have "{{". Scan up to maxPlaceholderLength for closing "}}".
                 let bodyStart = pending.index(openIndex, offsetBy: 2)
                 var scan = bodyStart
                 var validBody = true
@@ -82,7 +82,15 @@ public struct RedactionStreamDisplayBuffer: Sendable {
                 if let closedEnd {
                     let candidate = String(pending[openIndex..<closedEnd])
                     if let entry = map.entries[candidate] {
-                        output.append(entry.maskedDisplay)
+                        let replacement = mode == .original ? entry.originalText : entry.maskedDisplay
+                        let start = output.utf16.count
+                        output.append(replacement)
+                        if mode == .original {
+                            let end = output.utf16.count
+                            if start < end {
+                                marks.append(start..<end)
+                            }
+                        }
                     } else {
                         output.append(candidate)
                     }
@@ -91,12 +99,10 @@ public struct RedactionStreamDisplayBuffer: Sendable {
                 }
 
                 if validBody && !flushAll {
-                    // Incomplete but still plausible placeholder at chunk boundary: hold in pending.
                     pending = String(remaining)
-                    return output
+                    return RedactionDisplayText(text: output, markUTF16Ranges: marks)
                 }
 
-                // Invalid placeholder or flushAll: emit "{{" as plain text and advance past it.
                 output.append("{{")
                 cursor = bodyStart
             } else {
@@ -106,6 +112,6 @@ public struct RedactionStreamDisplayBuffer: Sendable {
         }
 
         pending = ""
-        return output
+        return RedactionDisplayText(text: output, markUTF16Ranges: marks)
     }
 }

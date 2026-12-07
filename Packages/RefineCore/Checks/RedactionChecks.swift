@@ -16,6 +16,7 @@ func runRedactionChecks() {
     urlMetadataBoundariesAndBackwardCompat()
     entropyAndFourLayerMergePrecedence()
     performanceBenchmarkUnder50ms()
+    displayModesMarksAndReadingMask()
 }
 
 private func tier1SecretsAreRedactedAndRestored() {
@@ -90,13 +91,27 @@ private func streamDisplayBufferHandlesSplitChunks() {
     var buffer = RedactionStreamDisplayBuffer(map: result.map)
 
     let c1 = buffer.append("Key is {{SECRET_")
-    expect(c1 == "Key is ", "buffer holds incomplete placeholder prefix")
-    expect(!c1.contains("{{"), "no half-formed placeholder leaked")
+    expect(c1.text == "Key is ", "buffer holds incomplete placeholder prefix")
+    expect(!c1.text.contains("{{"), "no half-formed placeholder leaked")
+    expect(c1.markUTF16Ranges.isEmpty, "held placeholder has no alias mark")
 
     let c2 = buffer.append("API_KEY_1}} and {normal}!")
     let expectedMask = result.map.entries["{{SECRET_API_KEY_1}}"]!.maskedDisplay
-    expect(c2 == "\(expectedMask) and {normal}!", "completed placeholder replaced with mask and normal braces preserved")
-    expect(buffer.finish().isEmpty, "nothing left to flush")
+    expect(c2.text == "\(expectedMask) and {normal}!", "completed placeholder replaced with mask and normal braces preserved")
+    expect(c2.markUTF16Ranges.isEmpty, "masked mode has no alias marks")
+    expect(buffer.finish().text.isEmpty, "nothing left to flush")
+
+    var originalBuffer = RedactionStreamDisplayBuffer(map: result.map, mode: .original)
+    let held = originalBuffer.append("Key is {{SECRET_")
+    expect(held.markUTF16Ranges.isEmpty && !held.text.contains(apiKey), "original mode holds an incomplete placeholder")
+    let done = originalBuffer.append("API_KEY_1}}!")
+    expect(done.text.contains(apiKey), "original mode emits the restored key")
+    expect(done.markUTF16Ranges.count == 1, "original mode marks the restored key")
+    let mark = done.markUTF16Ranges[0]
+    let utf16 = done.text.utf16
+    let start = utf16.index(utf16.startIndex, offsetBy: mark.lowerBound)
+    let end = utf16.index(utf16.startIndex, offsetBy: mark.upperBound)
+    expect(String(decoding: utf16[start..<end], as: UTF16.self) == apiKey, "mark covers the original key")
 }
 
 private func restoreGuardRejectsMissingOrAlteredPlaceholders() {
@@ -332,6 +347,56 @@ private func urlMetadataBoundariesAndBackwardCompat() {
     expect(decoded.emailMode == .redact && !decoded.enablePhone, "legacy JSON preserves existing fields")
     expect(decoded.enableURLAndPaths == true && decoded.allowPlainURLInHistory == false, "legacy JSON defaults new URL fields safely")
     expect(decoded.enableSystemNER == true && decoded.enableLocalPIIModel == false, "legacy JSON defaults new NER/localModel fields safely")
+    expect(decoded.polishTextDisplay == .masked && decoded.historyTextDisplay == .masked, "legacy JSON defaults both display modes to masked")
+}
+
+private func displayModesMarksAndReadingMask() {
+    let engine = RedactionEngine()
+    let apiKey = "sk-proj-1234567890abcdef1234"
+    let result = engine.redact("Key is \(apiKey)!", preferences: .default)
+
+    let masked = engine.displayText(from: result.redactedText, using: result.map, mode: .masked)
+    expect(masked.text == engine.maskedDisplayText(from: result.redactedText, using: result.map), "masked display matches the existing mask")
+    expect(masked.markUTF16Ranges.isEmpty, "masked display has no alias marks")
+
+    let original = engine.displayText(from: result.redactedText, using: result.map, mode: .original)
+    expect(original.text.contains(apiKey) && !original.text.contains("{{"), "original display restores the key")
+    expect(original.markUTF16Ranges.count == 1, "original display marks the restored key")
+
+    let broken = engine.displayText(from: "Use {{SECRET_API_KEY_1}} and {{NOPE_1}}", using: result.map, mode: .original)
+    expect(broken.text.contains(apiKey) && broken.text.contains("{{NOPE_1}}"), "unknown placeholder stays unmarked text")
+    expect(broken.markUTF16Ranges.count == 1, "only the known placeholder is marked")
+
+    var shown = RedactionPreferences.default
+    shown.polishTextDisplay = .original
+    shown.historyTextDisplay = .masked
+    expect(shown.historyTextDisplay == .masked && shown.polishTextDisplay == .original, "the two display fields are independent")
+    let safeDefault = engine.historySafeText(from: result.redactedText, using: result.map, preferences: .default)
+    let safeShown = engine.historySafeText(from: result.redactedText, using: result.map, preferences: shown)
+    expect(safeDefault == safeShown, "display fields do not change historySafeText")
+
+    let badJSON = #"{"polishTextDisplay":"nope","historyTextDisplay":"original","isEnabled":false}"#
+    let bad = try! JSONDecoder().decode(RedactionPreferences.self, from: Data(badJSON.utf8))
+    expect(bad.polishTextDisplay == .masked && bad.historyTextDisplay == .original && bad.isEnabled == false, "unknown display value falls back to masked")
+
+    var emailPrefs = RedactionPreferences.default
+    emailPrefs.emailMode = .redact
+    emailPrefs.isEnabled = false
+    let stored = "Mail ada@example.com about the plan."
+    let maskedRead = engine.readingMaskedText(stored, preferences: emailPrefs)
+    expect(!maskedRead.contains("ada@example.com"), "reading mask covers a stored email")
+    expect(stored.contains("ada@example.com"), "reading mask does not rewrite the input")
+
+    let secretMask = "[API密钥 #1]"
+    expect(engine.readingMaskedText(secretMask, preferences: emailPrefs) == secretMask, "reading mask does not invent a secret from a mask")
+
+    let phone = "Call 13900001234 tomorrow."
+    var masterOff = RedactionPreferences.default
+    masterOff.isEnabled = false
+    expect(!engine.readingMaskedText(phone, preferences: masterOff).contains("13900001234"), "reading mask ignores the master switch")
+    var phoneOff = masterOff
+    phoneOff.enablePhone = false
+    expect(engine.readingMaskedText(phone, preferences: phoneOff).contains("13900001234"), "a disabled category stays visible")
 }
 
 private func entropyAndFourLayerMergePrecedence() {

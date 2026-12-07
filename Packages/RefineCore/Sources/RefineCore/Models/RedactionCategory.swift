@@ -18,6 +18,29 @@ public enum EmailRedactionMode: String, Sendable, Equatable, Hashable, Codable, 
     }
 }
 
+public enum RedactionDisplayMode: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
+    case masked
+    case original
+
+    public var title: String {
+        switch self {
+        case .masked: return "显示脱敏"
+        case .original: return "显示原文"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = Self(rawValue: raw) ?? .masked
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 public enum RedactionCategory: Sendable, Equatable, Hashable, Codable {
     case apiKey
     case privateKey
@@ -160,6 +183,8 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
     public var enableLocalPIIModel: Bool
     public var enableCustomLibrary: Bool
     public var maskCustomLibraryByDefault: Bool
+    public var polishTextDisplay: RedactionDisplayMode
+    public var historyTextDisplay: RedactionDisplayMode
 
     public static let `default` = RedactionPreferences(
         isEnabled: true,
@@ -174,7 +199,9 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         enableSystemNER: true,
         enableLocalPIIModel: false,
         enableCustomLibrary: true,
-        maskCustomLibraryByDefault: false
+        maskCustomLibraryByDefault: false,
+        polishTextDisplay: .masked,
+        historyTextDisplay: .masked
     )
 
     public init(
@@ -190,7 +217,9 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         enableSystemNER: Bool = true,
         enableLocalPIIModel: Bool = false,
         enableCustomLibrary: Bool = true,
-        maskCustomLibraryByDefault: Bool = false
+        maskCustomLibraryByDefault: Bool = false,
+        polishTextDisplay: RedactionDisplayMode = .masked,
+        historyTextDisplay: RedactionDisplayMode = .masked
     ) {
         self.isEnabled = isEnabled
         self.protectSecretsInHistoryWhenDisabled = protectSecretsInHistoryWhenDisabled
@@ -205,6 +234,8 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         self.enableLocalPIIModel = enableLocalPIIModel
         self.enableCustomLibrary = enableCustomLibrary
         self.maskCustomLibraryByDefault = maskCustomLibraryByDefault
+        self.polishTextDisplay = polishTextDisplay
+        self.historyTextDisplay = historyTextDisplay
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -221,6 +252,8 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         case enableLocalPIIModel
         case enableCustomLibrary
         case maskCustomLibraryByDefault
+        case polishTextDisplay
+        case historyTextDisplay
     }
 
     public init(from decoder: Decoder) throws {
@@ -239,6 +272,27 @@ public struct RedactionPreferences: Codable, Sendable, Equatable {
         self.enableLocalPIIModel = try container.decodeIfPresent(Bool.self, forKey: .enableLocalPIIModel) ?? d.enableLocalPIIModel
         self.enableCustomLibrary = try container.decodeIfPresent(Bool.self, forKey: .enableCustomLibrary) ?? d.enableCustomLibrary
         self.maskCustomLibraryByDefault = try container.decodeIfPresent(Bool.self, forKey: .maskCustomLibraryByDefault) ?? d.maskCustomLibraryByDefault
+        self.polishTextDisplay = try container.decodeIfPresent(RedactionDisplayMode.self, forKey: .polishTextDisplay) ?? d.polishTextDisplay
+        self.historyTextDisplay = try container.decodeIfPresent(RedactionDisplayMode.self, forKey: .historyTextDisplay) ?? d.historyTextDisplay
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(isEnabled, forKey: .isEnabled)
+        try container.encode(protectSecretsInHistoryWhenDisabled, forKey: .protectSecretsInHistoryWhenDisabled)
+        try container.encode(enableTier1Secrets, forKey: .enableTier1Secrets)
+        try container.encode(enableIDAndBankCard, forKey: .enableIDAndBankCard)
+        try container.encode(enablePhone, forKey: .enablePhone)
+        try container.encode(emailMode, forKey: .emailMode)
+        try container.encode(enableNetworkIdentifiers, forKey: .enableNetworkIdentifiers)
+        try container.encode(enableURLAndPaths, forKey: .enableURLAndPaths)
+        try container.encode(allowPlainURLInHistory, forKey: .allowPlainURLInHistory)
+        try container.encode(enableSystemNER, forKey: .enableSystemNER)
+        try container.encode(enableLocalPIIModel, forKey: .enableLocalPIIModel)
+        try container.encode(enableCustomLibrary, forKey: .enableCustomLibrary)
+        try container.encode(maskCustomLibraryByDefault, forKey: .maskCustomLibraryByDefault)
+        try container.encode(polishTextDisplay, forKey: .polishTextDisplay)
+        try container.encode(historyTextDisplay, forKey: .historyTextDisplay)
     }
 }
 

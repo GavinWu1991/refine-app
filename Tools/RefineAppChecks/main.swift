@@ -15,6 +15,7 @@ enum RefineAppChecks {
         await firstVisibleDeltaPaintsAndTailIsKept()
         await urlAndMetadataRedactionEndToEnd()
         await onDeviceThreeMechanismRecognitionAndFallback()
+        await displayChoiceDoesNotChangeOutboundOrStoredHistory()
         print("RefineApp checks passed")
     }
 
@@ -25,7 +26,8 @@ enum RefineAppChecks {
         credentials: StubCredentialsProvider? = nil,
         providers: StubProviderSnapshot? = nil,
         copiedOut: (@MainActor (String) -> Void)? = nil,
-        adoptedOut: (@MainActor (PolishRecord, LLMCredentials) -> Void)? = nil
+        adoptedOut: (@MainActor (PolishRecord, LLMCredentials) -> Void)? = nil,
+        privacy: PrivacyPreferenceStore? = nil
     ) -> PolishPanelModel {
         let defaultCreds = LLMCredentials(
             provider: .openai,
@@ -49,7 +51,7 @@ enum RefineAppChecks {
         let suiteName = "com.refine.mac.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         let prefStore = CandidatePreferenceStore(defaults: defaults)
-        let privacyStore = PrivacyPreferenceStore(defaults: defaults)
+        let privacyStore = privacy ?? PrivacyPreferenceStore(defaults: defaults)
 
         return PolishPanelModel(
             records: records,
@@ -415,5 +417,108 @@ enum RefineAppChecks {
             expect(false, "tampered SHA-256 must fail verification")
         }
         expect(manager.detectIfReady(in: sample).isEmpty, "failed digest model returns empty spans without blocking")
+    }
+
+    private static func displayChoiceDoesNotChangeOutboundOrStoredHistory() async {
+        let secret = "sk-proj-1234567890abcdef1234"
+        let raw = "Use \(secret) in the note."
+        let cloudCreds = LLMCredentials(
+            provider: .openai,
+            apiKey: "sk-test-token",
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4o-mini"
+        )
+        let suiteName = "com.refine.mac.tests.display.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let privacy = PrivacyPreferenceStore(defaults: defaults)
+        privacy.update { prefs in
+            prefs.polishTextDisplay = .original
+            prefs.historyTextDisplay = .original
+        }
+
+        let stream = FakePolishStream()
+        let redacted = RedactionEngine().redact(raw, preferences: privacy.preferences).redactedText
+        stream.enqueue(
+            styleID: PolishStyleID.technical,
+            .success(chunks: ["Please keep this private: \(redacted)"], chunkDelayMs: 0)
+        )
+        let records = InMemoryPolishRecordRepository()
+        let model = makeModel(
+            stream: stream,
+            records: records,
+            credentials: StubCredentialsProvider(cloudCreds),
+            privacy: privacy
+        )
+        model.apply(CapturePresentation.make(
+            rawText: raw,
+            route: .direct,
+            bundleIdentifier: "com.apple.TextEdit",
+            appName: "TextEdit",
+            frame: nil,
+            anchorID: "display-choice"
+        ))
+        let completed = await waitUntil { model.selectedTab.status == .completed }
+        expect(completed, "display-choice polish completes")
+        expect(stream.recordedSources.contains(where: { !$0.contains(secret) }), "original display still sends a placeholder")
+        expect(model.displayText(for: model.selectedTab).contains(secret), "original display shows the key in the candidate")
+
+        model.adopt(PolishStyleID.technical, copyOnly: false)
+        let adopted = await waitUntil { records.records.count == 1 }
+        expect(adopted, "display-choice adoption writes history")
+        let saved = records.records[0]
+        let before = saved.sourceText
+        expect(!before.contains(secret), "stored history still hides the key")
+        let shown = RedactionEngine().readingMaskedText(before, preferences: privacy.preferences)
+        expect(records.records[0].sourceText == before, "reading mask does not rewrite the saved record")
+        expect(!shown.contains(secret), "reading mask does not invent the key")
+        let hits = (try? await records.search(secret, limit: 20)) ?? []
+        expect(hits.isEmpty, "unstored secret search stays at 0")
+
+        let blocked = FakePolishStream()
+        blocked.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Use the key now."], chunkDelayMs: 0))
+        var copied: [String] = []
+        let replacer = FakeTextReplacer()
+        let blockedModel = makeModel(
+            stream: blocked,
+            replacer: replacer,
+            credentials: StubCredentialsProvider(cloudCreds),
+            copiedOut: { copied.append($0) }
+        )
+        blockedModel.apply(CapturePresentation.make(
+            rawText: raw,
+            route: .direct,
+            bundleIdentifier: "com.apple.TextEdit",
+            appName: "TextEdit",
+            frame: nil,
+            anchorID: "broken-placeholder"
+        ))
+        let blockedDone = await waitUntil { blockedModel.selectedTab.status == .completed }
+        expect(blockedDone, "broken placeholder response completes")
+        blockedModel.adopt(PolishStyleID.technical, copyOnly: false)
+        try? await Task.sleep(for: .milliseconds(80))
+        expect(replacer.calls.isEmpty, "a broken placeholder still blocks write-back")
+        blockedModel.copySelectedRedacted()
+        let copiedDone = await waitUntil { !copied.isEmpty }
+        expect(copiedDone && !copied[0].contains(secret), "redacted copy does not contain the original key")
+
+        privacy.update { $0.isEnabled = false }
+        let plain = FakePolishStream()
+        plain.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Noted."], chunkDelayMs: 0))
+        let plainModel = makeModel(
+            stream: plain,
+            credentials: StubCredentialsProvider(cloudCreds),
+            privacy: privacy
+        )
+        plainModel.apply(CapturePresentation.make(
+            rawText: raw,
+            route: .direct,
+            bundleIdentifier: "com.apple.TextEdit",
+            appName: "TextEdit",
+            frame: nil,
+            anchorID: "master-off"
+        ))
+        let plainDone = await waitUntil { plain.recordedSources.contains(where: { $0.contains(secret) }) }
+        expect(plainDone, "turning the master switch off still sends the original")
+        expect(!plainModel.redactionShieldIsOn, "shield follows the master switch")
     }
 }
