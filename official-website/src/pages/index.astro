@@ -1,0 +1,177 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+
+const rawHost = import.meta.env.PUBLIC_DL_HOST ?? '';
+const dlHost = rawHost.replace(/\/+$/, '');
+const hasDlHost = dlHost.length > 0;
+const installCommand = hasDlHost
+  ? `curl -fsSL ${dlHost}/install.sh | bash`
+  : 'curl -fsSL <PUBLIC_DL_HOST>/install.sh | bash';
+const installScriptUrl = hasDlHost ? `${dlHost}/install.sh` : '#download';
+---
+
+<BaseLayout>
+  <section class="grid gap-10 lg:grid-cols-12 lg:items-center">
+    <div class="space-y-6 lg:col-span-7">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="pill-tag">macOS 14.0+</span>
+        <span class="pill-tag">Apple Silicon &amp; Intel</span>
+        <span id="version-badge" class="pill-tag hidden border-accent/30 bg-accent-soft text-accent">
+          <span id="badge-version">v1.0.0</span>
+          <span aria-hidden="true">·</span>
+          <span id="badge-date"></span>
+        </span>
+      </div>
+
+      <h1 class="text-3xl font-bold tracking-tight sm:text-5xl sm:leading-tight">
+        把英文改得地道，<br />也留下这次表达上的缺口。
+      </h1>
+
+      <p class="max-w-xl text-base leading-relaxed text-slate-600 dark:text-zinc-300 sm:text-lg">
+        macOS 14+ 原生英文润色工具。全局快捷键唤起，词级对比确认后原位写回；数据保存在本机应用支持目录，用户自备 API Key。
+      </p>
+
+      <div id="download" class="glass-card space-y-4 p-5">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <button
+            id="copy-install-btn"
+            type="button"
+            data-command={installCommand}
+            class="inline-flex items-center justify-center rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
+          >
+            复制安装命令
+          </button>
+
+          <a
+            id="download-zip-btn"
+            href={hasDlHost ? `${dlHost}/latest.json` : '#download'}
+            class="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white/80 px-5 py-2.5 text-sm font-medium text-slate-800 transition hover:bg-white dark:border-white/15 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+          >
+            下载 zip 安装包
+          </a>
+
+          {hasDlHost && (
+            <a
+              href={installScriptUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-xs text-slate-500 underline underline-offset-4 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+            >
+              先阅读 install.sh 源码
+            </a>
+          )}
+        </div>
+
+        <div class="flex items-center justify-between rounded-xl bg-slate-900 px-3.5 py-2.5 font-mono text-xs text-slate-100 dark:bg-black/60">
+          <code class="overflow-x-auto whitespace-nowrap">{installCommand}</code>
+          <span id="copy-status" class="ml-3 shrink-0 text-emerald-400 opacity-0 transition">已复制</span>
+        </div>
+
+        <details class="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+          <summary class="cursor-pointer font-medium text-slate-700 dark:text-zinc-300">
+            首次打开提示「无法验证开发者」怎么办？
+          </summary>
+          <p class="mt-2">
+            V1 使用 Ad-Hoc 自签名且安装至 <code class="rounded bg-slate-200/70 px-1 dark:bg-white/10">~/Applications/Refine.app</code>（无需 sudo）。使用上方安装命令会自动清除隔离属性；若通过浏览器直接下载 zip 打开，请在访达中右键「Refine.app → 打开」，或在「系统设置 → 隐私与安全性」选择仍要打开，也可在终端执行：
+            <code class="mt-1 block rounded bg-slate-200/70 p-2 font-mono dark:bg-white/10">xattr -cr ~/Applications/Refine.app</code>
+          </p>
+        </details>
+      </div>
+    </div>
+
+    <div class="lg:col-span-5">
+      <div class="glass-card space-y-4 p-5">
+        <div class="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
+          <span>候选面板演示（约 15 秒静音循环）</span>
+          <span class="pill-tag">词级对比 · 原位写回</span>
+        </div>
+
+        <div class="space-y-3 rounded-xl border border-slate-200/80 bg-slate-100/70 p-4 text-sm dark:border-white/10 dark:bg-zinc-950/60">
+          <div class="text-xs text-slate-500 dark:text-zinc-400">在 Slack / 飞书 / Jira / 编辑器中选中生硬英文：</div>
+          <div class="rounded-lg bg-white/80 p-2.5 font-mono text-xs text-slate-700 dark:bg-white/5 dark:text-zinc-300">
+            Please help to check <span class="rounded bg-slate-200 px-1 dark:bg-white/15">REF-42</span> ASAP, thanks.
+          </div>
+          <div class="text-xs text-slate-500 dark:text-zinc-400">快捷键唤起后词级对比（快捷键可在应用内自定义）：</div>
+          <div class="rounded-lg border border-accent/30 bg-white p-3 text-sm leading-relaxed dark:bg-zinc-900">
+            Could you please take a look at <span class="rounded bg-slate-200 px-1 font-mono text-xs dark:bg-white/15">REF-42</span> when you have a moment? Thanks!
+          </div>
+          <div class="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
+            <span>保留工单号 / 代码片段</span>
+            <span>回车确认原位写回</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="mt-16 grid gap-6 md:grid-cols-3">
+    <article class="glass-card space-y-2 p-6">
+      <h2 class="text-base font-semibold">1. 少打断</h2>
+      <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+        直接在当前应用唤起悬浮候选框，原样保留代码块、链接与工单号等受保护片段，确认后写回原文本框。
+      </p>
+    </article>
+
+    <article class="glass-card space-y-2 p-6">
+      <h2 class="text-base font-semibold">2. 采纳后留档</h2>
+      <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+        采纳结果可进入本机历史档案并在后台提炼知识点，方便随时检索回看写过的地道表达。
+      </p>
+    </article>
+
+    <article class="glass-card space-y-2 p-6">
+      <h2 class="text-base font-semibold">3. 本地与自备钥匙</h2>
+      <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+        数据库留在本机应用支持目录，API Key 只存当前用户登录钥匙串，敏感信息在离机前于本机完成脱敏。
+      </p>
+    </article>
+  </section>
+
+  <script define:vars={{ dlHost, hasDlHost }}>
+    const copyBtn = document.getElementById('copy-install-btn');
+    const copyStatus = document.getElementById('copy-status');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const cmd = copyBtn.getAttribute('data-command') || '';
+        try {
+          await navigator.clipboard.writeText(cmd);
+          if (copyStatus) {
+            copyStatus.classList.remove('opacity-0');
+            setTimeout(() => copyStatus.classList.add('opacity-0'), 1800);
+          }
+        } catch {
+          // Clipboard blocked; leave command selectable
+        }
+      });
+    }
+
+    if (hasDlHost) {
+      fetch(`${dlHost}/latest.json`, { mode: 'cors' })
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error('manifest fetch failed'))))
+        .then((data) => {
+          if (!data || !data.version || !data.downloadUrl) return;
+          const badge = document.getElementById('version-badge');
+          const verEl = document.getElementById('badge-version');
+          const dateEl = document.getElementById('badge-date');
+          const zipBtn = document.getElementById('download-zip-btn');
+          if (verEl) {
+            const minMac = data.minMacOSVersion ? ` · macOS ${data.minMacOSVersion}+` : '';
+            verEl.textContent = `v${data.version}${minMac}`;
+          }
+          if (dateEl && data.pubDate) {
+            dateEl.textContent = String(data.pubDate).slice(0, 10);
+          }
+          if (badge) {
+            badge.classList.remove('hidden');
+          }
+          if (zipBtn) {
+            zipBtn.setAttribute('href', data.downloadUrl);
+            zipBtn.textContent = `下载 v${data.version} (.zip)`;
+          }
+        })
+        .catch(() => {
+          // Keep badge hidden when latest.json is unreachable
+        });
+    }
+  </script>
+</BaseLayout>

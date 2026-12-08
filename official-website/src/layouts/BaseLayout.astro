@@ -1,0 +1,68 @@
+---
+import '../styles/global.css';
+
+interface Props {
+  title?: string;
+  description?: string;
+}
+
+const {
+  title = 'Refine — macOS 原生英文润色与表达复盘助手',
+  description = 'macOS 14+ 原生润色工具：快捷键唤起、词级对比、原位写回、数据留在本机、自备 API Key。',
+} = Astro.props;
+---
+
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+  </head>
+  <body>
+    <header class="sticky top-0 z-30 border-b border-slate-200/70 bg-white/80 backdrop-blur-xl dark:border-white/10 dark:bg-zinc-950/80">
+      <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3 sm:px-6">
+        <a href="/" class="flex items-center gap-2.5 font-semibold tracking-tight">
+          <svg class="h-7 w-7 text-accent" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <rect x="2" y="2" width="24" height="24" rx="7" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-opacity="0.32" stroke-width="1.2" />
+            <path d="M8 10.5H15.5M8 14.5H13.5M8 18.5H11.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            <path d="M15.2 17.5L17.4 19.7L21.5 14.8" stroke="#0A84FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span class="text-base">Refine</span>
+        </a>
+
+        <nav class="hidden items-center gap-6 text-sm text-slate-600 dark:text-zinc-300 sm:flex" aria-label="主导航">
+          <a href="/docs/quickstart" class="hover:text-slate-950 dark:hover:text-white">快速上手</a>
+          <a href="/docs/models" class="hover:text-slate-950 dark:hover:text-white">模型配置</a>
+          <a href="/docs/permissions" class="hover:text-slate-950 dark:hover:text-white">辅助功能</a>
+          <a href="/changelog" class="hover:text-slate-950 dark:hover:text-white">更新日志</a>
+        </nav>
+
+        <a
+          href="/#download"
+          class="rounded-full bg-accent px-4 py-1.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
+        >
+          立即下载
+        </a>
+      </div>
+    </header>
+
+    <main class="mx-auto max-w-5xl px-4 py-10 sm:px-6 sm:py-14">
+      <slot />
+    </main>
+
+    <footer class="border-t border-slate-200/70 py-8 text-sm text-slate-500 dark:border-white/10 dark:text-zinc-400">
+      <div class="mx-auto flex max-w-5xl flex-col gap-4 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <p>Refine · macOS 14.0+ 原生英文润色助手 · 数据留在本机</p>
+        <div class="flex flex-wrap items-center gap-4">
+          <a href="/docs/quickstart" class="hover:text-slate-800 dark:hover:text-zinc-200">安装指引</a>
+          <a href="/docs/permissions" class="hover:text-slate-800 dark:hover:text-zinc-200">辅助功能授权</a>
+          <a href="/docs/models" class="hover:text-slate-800 dark:hover:text-zinc-200">模型预设</a>
+          <a href="/changelog" class="hover:text-slate-800 dark:hover:text-zinc-200">更新日志</a>
+          <span class="text-slate-400 dark:text-zinc-500">问题反馈：敬请期待（无后端反馈表单）</span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

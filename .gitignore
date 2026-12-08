@@ -29,3 +29,17 @@ Thumbs.db
 *.swp
 *.log
 .env*
+
+# Terraform (infra/)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars.local
+
+# Release artifacts
+build/
+
+# Official Website (Astro)
+official-website/node_modules/
+official-website/dist/
+official-website/.astro/
