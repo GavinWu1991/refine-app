@@ -126,15 +126,15 @@ jobs:
 
           # 上传安装包与 SHA256（不可变长缓存）
           coscli cp "./build/$ZIP_NAME" "cos://${COS_DL_BUCKET}/releases/${ZIP_NAME}" \
-            --headers "Cache-Control:public, max-age=31536000, immutable"
+            --meta "Cache-Control:public, max-age=31536000, immutable"
           coscli cp "./build/${ZIP_NAME}.sha256" "cos://${COS_DL_BUCKET}/releases/${ZIP_NAME}.sha256" \
-            --headers "Cache-Control:public, max-age=31536000, immutable"
+            --meta "Cache-Control:public, max-age=31536000, immutable"
 
           # 注入当前阶段 PUBLIC_DL_HOST 后再上传 install.sh，确保 Phase 1 -> Phase 2 零手工修改
           sed "s|__PUBLIC_DL_HOST__|${PUBLIC_DL_HOST}|g" ./Scripts/install.sh > ./build/install.sh
 
           # 覆盖 latest.json 与 install.sh（60 秒短缓存）
           coscli cp "./build/latest.json" "cos://${COS_DL_BUCKET}/latest.json" \
-            --headers "Content-Type:application/json; charset=utf-8#Cache-Control:public, max-age=60"
+            --meta "Content-Type:application/json; charset=utf-8#Cache-Control:public, max-age=60"
           coscli cp "./build/install.sh" "cos://${COS_DL_BUCKET}/install.sh" \
-            --headers "Content-Type:text/x-shellscript; charset=utf-8#Cache-Control:public, max-age=60"
+            --meta "Content-Type:text/x-shellscript; charset=utf-8#Cache-Control:public, max-age=60"
