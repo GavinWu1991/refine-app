@@ -98,11 +98,28 @@ jobs:
           COS_REGION: ${{ vars.TENCENT_REGION }}
           PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST }}
         run: |
+          if [ -z "$COS_SECRET_ID" ] || [ -z "$COS_SECRET_KEY" ] || [ -z "$COS_DL_BUCKET" ] || [ -z "$COS_REGION" ] || [ -z "$PUBLIC_DL_HOST" ]; then
+            echo "❌ 缺少 COS 或发布配置（请检查 TENCENT_SECRET_ID / TENCENT_SECRET_KEY / TENCENT_DL_BUCKET / TENCENT_REGION / PUBLIC_DL_HOST）。" >&2
+            exit 1
+          fi
+
           curl -sL https://cosbrowser.cloud.tencent.com/software/coscli/coscli-mac-arm64 -o /usr/local/bin/coscli
           chmod +x /usr/local/bin/coscli
 
-          coscli config set --secret_id "$COS_SECRET_ID" --secret_key "$COS_SECRET_KEY"
-          coscli config add --init-skip=true -b "$COS_DL_BUCKET" -r "$COS_REGION"
+          cat <<EOF > "$HOME/.cos.yaml"
+          cos:
+            base:
+              secretid: ${COS_SECRET_ID}
+              secretkey: ${COS_SECRET_KEY}
+              sessiontoken: ""
+              protocol: https
+            buckets:
+              - name: ${COS_DL_BUCKET}
+                alias: ${COS_DL_BUCKET}
+                region: ${COS_REGION}
+                endpoint: cos.${COS_REGION}.myqcloud.com
+          EOF
+          chmod 600 "$HOME/.cos.yaml"
 
           VERSION="${GITHUB_REF_NAME#v}"
           ZIP_NAME="Refine-v${VERSION}-macOS.zip"
