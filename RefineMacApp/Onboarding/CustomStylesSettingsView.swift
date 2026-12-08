@@ -3,32 +3,47 @@ import RefineCore
 
 struct CustomStylesSettingsView: View {
     @Bindable var model: StyleLibraryModel
+    @Bindable var candidatePreferences: CandidatePreferenceStore
+    @Bindable var navigation: SettingsNavigationState
     var onOpenModelSettings: () -> Void
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var dropTargetID: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
-            headerCard
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
+                headerCard
+                    .id(StylesSettingsAnchor.styleOrdering)
 
-            if let message = model.statusMessage {
-                GlassNoticeBanner(
-                    message,
-                    tone: model.statusIsError ? .negative : .positive,
-                    icon: model.statusIsError ? "exclamationmark.triangle" : "checkmark.circle"
-                )
+                if let message = model.statusMessage {
+                    GlassNoticeBanner(
+                        message,
+                        tone: model.statusIsError ? .negative : .positive,
+                        icon: model.statusIsError ? "exclamationmark.triangle" : "checkmark.circle"
+                    )
+                }
+
+                if model.isOverQuota {
+                    GlassNoticeBanner(
+                        "当前已保存 \(model.activeCustomCount) 个自定义风格，超过当前配额上限（\(model.quotaPolicy.maxCustomStyles) 个）。所有已有风格仍可正常使用、排序、编辑与删除，暂不可继续新建。",
+                        tone: .warning,
+                        icon: "exclamationmark.shield"
+                    )
+                }
+
+                unifiedOrderCard
+                habitPreferencesCard
+                sceneToneCard
+                    .id(StylesSettingsAnchor.sceneTones)
             }
-
-            if model.isOverQuota {
-                GlassNoticeBanner(
-                    "当前已保存 \(model.activeCustomCount) 个自定义风格，超过当前配额上限（\(model.quotaPolicy.maxCustomStyles) 个）。所有已有风格仍可正常使用、排序、编辑与删除，暂不可继续新建。",
-                    tone: .warning,
-                    icon: "exclamationmark.shield"
-                )
+            .onChange(of: navigation.stylesAnchor) { _, anchor in
+                guard let anchor else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(anchor, anchor: .top)
+                }
+                navigation.stylesAnchor = nil
             }
-
-            unifiedOrderCard
         }
         .sheet(isPresented: $model.isEditorPresented) {
             StyleEditorSheet(model: model, onOpenModelSettings: onOpenModelSettings)
@@ -241,5 +256,137 @@ struct CustomStylesSettingsView: View {
         } isTargeted: { targeted in
             dropTargetID = targeted ? style.id : (dropTargetID == style.id ? nil : dropTargetID)
         }
+    }
+
+    // MARK: - Habit preferences
+
+    private var habitPreferenceRows: [HabitPreferenceRow] {
+        candidatePreferences.preferences.habitPreferenceRows(
+            quickCandidateIDs: model.catalog.quickStyleIDs
+        )
+    }
+
+    private var habitPreferencesCard: some View {
+        RefineSettingsGroup(icon: "clock.arrow.circlepath", title: "使用习惯") {
+            RefineSettingsRow(
+                title: "从使用习惯推荐",
+                description: "关闭后，未固定的习惯不再作为起始档；名单仍可查看和清除"
+            ) {
+                Toggle("从使用习惯推荐", isOn: Binding(
+                    get: { candidatePreferences.preferences.enableHabitRecommendation },
+                    set: { next in candidatePreferences.update { $0.enableHabitRecommendation = next } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            if habitPreferenceRows.isEmpty {
+                RefineHairline()
+                Text("继续使用后，经常采纳的档会出现在这里")
+                    .font(RefineTheme.Font.rowDesc)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+            } else {
+                ForEach(habitPreferenceRows) { row in
+                    RefineHairline()
+                    habitRow(row)
+                }
+            }
+        }
+    }
+
+    private func habitRow(_ row: HabitPreferenceRow) -> some View {
+        let styleName = model.catalog.style(for: row.styleID)?.name ?? row.styleID
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(row.displayName)
+                        .font(RefineTheme.Font.rowLabel)
+                        .foregroundStyle(.primary)
+                    Text("\(styleName) · \(row.basis)")
+                        .font(RefineTheme.Font.rowDesc)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    Button("固定") {
+                        candidatePreferences.update { prefs in
+                            prefs = prefs.pinningHabit(in: row.bundleID, to: row.styleID)
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+
+                    Menu {
+                        ForEach(model.catalog.orderedStyles, id: \.id) { style in
+                            Button(style.name) {
+                                candidatePreferences.update { prefs in
+                                    prefs = prefs.pinningHabit(in: row.bundleID, to: style.id)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text("改成别的档")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+
+                    Button("不再推荐") {
+                        candidatePreferences.update { prefs in
+                            prefs = prefs.dismissingHabit(for: row.bundleID)
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Scene tones
+
+    private var sceneToneCard: some View {
+        RefineSettingsGroup(icon: "app.badge", title: "场景语气") {
+            ForEach(SceneToneCatalog.apps) { app in
+                RefineSettingsRow(
+                    title: app.displayName,
+                    description: "推荐 \(app.recommendedTone.title)"
+                ) {
+                    Picker(app.displayName, selection: sceneOverrideBinding(for: app.id)) {
+                        Text("跟随推荐").tag("auto")
+                        Text(TonePreset.casual.title).tag(TonePreset.casual.rawValue)
+                        Text(TonePreset.technical.title).tag(TonePreset.technical.rawValue)
+                        Text(TonePreset.formal.title).tag(TonePreset.formal.rawValue)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 140)
+                }
+                if app.id != SceneToneCatalog.apps.last?.id {
+                    RefineHairline()
+                }
+            }
+        }
+    }
+
+    private func sceneOverrideBinding(for appID: String) -> Binding<String> {
+        Binding(
+            get: {
+                candidatePreferences.preferences.sceneToneOverrides[appID]?.rawValue ?? "auto"
+            },
+            set: { raw in
+                candidatePreferences.update { prefs in
+                    if raw == "auto" {
+                        prefs.sceneToneOverrides.removeValue(forKey: appID)
+                    } else if let tone = TonePreset(rawValue: raw) {
+                        prefs.sceneToneOverrides[appID] = tone
+                    }
+                }
+            }
+        )
     }
 }

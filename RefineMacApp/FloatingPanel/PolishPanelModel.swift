@@ -63,13 +63,13 @@ final class PolishPanelModel {
 
     var redactionShieldHelp: String {
         guard redactionShieldIsOn else {
-            return "脱敏未开启。原文会发往当前模型。"
+            return PanelChromeCopy.shieldOff
         }
         let count = sessionRedaction?.totalRedactedCount ?? 0
         if count == 0 {
-            return "脱敏已开启。这次没有发现需要托名的内容。"
+            return PanelChromeCopy.shieldOnClear
         }
-        return "脱敏已开启。这次有 \(count) 处已托名后发送。"
+        return PanelChromeCopy.shieldOnHits(count)
     }
     private(set) var phase: PanelPhase = .idle
     private(set) var coordinator = StyleSessionCoordinatorState()
@@ -246,8 +246,15 @@ final class PolishPanelModel {
             return nil
         }
         let captured = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let app = (captured?.isEmpty == false) ? captured! : (openingChoice.sceneDisplayName ?? "")
-        guard !app.isEmpty else { return nil }
+        let app: String
+        if let captured, !captured.isEmpty {
+            app = captured
+        } else if let scene = openingChoice.sceneDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !scene.isEmpty {
+            app = scene
+        } else {
+            app = "这个应用"
+        }
         let styleName = coordinator.catalog.style(for: openingChoice.styleID)?.name ?? "推荐"
         return "\(app) · 推荐 \(styleName)"
     }
@@ -978,6 +985,14 @@ final class PolishPanelModel {
                         eventID: usageEventID,
                         polishRecordID: adopted.id,
                         at: Timestamp.string()
+                    )
+                }
+                self.preferenceStore.update { prefs in
+                    prefs = prefs.recordingHabitAdopt(
+                        styleID: adoptedStyle.id,
+                        in: bundle,
+                        displayName: appName,
+                        quickCandidateIDs: self.coordinator.catalog.quickStyleIDs
                     )
                 }
                 self.preferenceStore.remember(styleID: adoptedStyle.id, in: bundle)

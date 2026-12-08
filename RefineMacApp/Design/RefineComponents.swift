@@ -92,7 +92,7 @@ struct RefineTonePillBar: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .help("\(tone.title) (⌘\(index + 1))")
+                .hoverTip("\(tone.title) (⌘\(index + 1))")
             }
         }
         .padding(2)
@@ -118,11 +118,13 @@ struct RefineIconChip: View {
         if let action {
             Button(action: action) { label }
                 .buttonStyle(.plain)
-                .help(helpText)
+                .accessibilityLabel(title ?? helpText)
+                .accessibilityHint(title == nil ? "" : helpText)
+                .hoverTip(helpText)
         } else {
             label
-                .help(helpText)
                 .accessibilityLabel(helpText)
+                .hoverTip(helpText)
         }
     }
 
@@ -312,7 +314,7 @@ struct RefineStylePillBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("refine.style.pill.\(style.id)")
-                .help("\(style.name) (⌘\(index + 1))")
+                .hoverTip("\(style.name) (⌘\(index + 1))")
             }
         }
         .padding(2)
@@ -392,7 +394,7 @@ struct RefineStyleTabBar: View {
                         }
                         .buttonStyle(.plain)
                         .id(style.id)
-                        .help(styleHelpText(style: style, index: index))
+                        .hoverTip(styleHelpText(style: style, index: index, status: status))
                     }
                 }
                 .padding(3)
@@ -433,12 +435,33 @@ struct RefineStyleTabBar: View {
         }
     }
 
-    private func styleHelpText(style: PolishStyle, index: Int) -> String {
+    private func styleHelpText(style: PolishStyle, index: Int, status: StyleTabStatus) -> String {
         let shortcut = index < 8 ? " (⌘\(index + 1))" : ""
+        var parts = ["\(style.name)\(shortcut)"]
         if let summary = style.summary, !summary.isEmpty {
-            return "\(style.name)\(shortcut) · \(summary)"
+            parts.append(summary)
         }
-        return "\(style.name)\(shortcut)"
+        if let statusTip = statusTip(status) {
+            parts.append(statusTip)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func statusTip(_ status: StyleTabStatus) -> String? {
+        switch status {
+        case .streaming:
+            "蓝点表示正在生成这一档"
+        case .completed:
+            "绿点表示这一档已经生成"
+        case .skipped:
+            "绿点表示这一档无需改写"
+        case .failed:
+            "红点表示这一档生成失败"
+        case .empty:
+            "红点表示这一档没有得到结果"
+        case .idle, .cancelled:
+            nil
+        }
     }
 }
 

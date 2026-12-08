@@ -121,7 +121,7 @@ struct PolishPanelView: View {
                         model.performPrimaryAction()
                     }
                     .accessibilityIdentifier("refine.panel.adopt")
-                    .help("↩ \(model.primaryActionTitle) · ⇧↩ \(model.secondaryActionTitle) · Tab 切风格")
+                    .hoverTip("↩ \(model.primaryActionTitle) · ⇧↩ \(model.secondaryActionTitle) · Tab 切风格")
                 }
 
                 RefineIconChip(
@@ -533,8 +533,11 @@ struct PolishPanelView: View {
     }
 
     private var redactionShield: some View {
-        RefineIconChip(
-            systemImage: "shield",
+        let symbol = model.redactionShieldIsOn && model.totalRedactedCount == 0
+            ? "checkmark.shield"
+            : "shield"
+        return RefineIconChip(
+            systemImage: symbol,
             isActive: model.redactionShieldIsOn,
             helpText: model.redactionShieldHelp
         )

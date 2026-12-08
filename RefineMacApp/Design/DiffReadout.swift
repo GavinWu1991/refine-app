@@ -51,7 +51,7 @@ struct DiffReadout: View {
             .background(tokenBackground(change, wash: wash))
             .textSelection(.enabled)
             .focusable(marked)
-            .help(marked ? AliasMarkCopy.tooltip : "")
+            .hoverTip(marked ? AliasMarkCopy.tooltip : "")
             .accessibilityLabel(marked ? "\(change.text)，\(AliasMarkCopy.tooltip)" : change.text)
     }
 

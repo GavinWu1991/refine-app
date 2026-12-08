@@ -16,6 +16,7 @@ enum RefineAppChecks {
         await urlAndMetadataRedactionEndToEnd()
         await onDeviceThreeMechanismRecognitionAndFallback()
         await displayChoiceDoesNotChangeOutboundOrStoredHistory()
+        await habitRecommendationPreferencesAndBadge()
         print("RefineApp checks passed")
     }
 
@@ -27,7 +28,8 @@ enum RefineAppChecks {
         providers: StubProviderSnapshot? = nil,
         copiedOut: (@MainActor (String) -> Void)? = nil,
         adoptedOut: (@MainActor (PolishRecord, LLMCredentials) -> Void)? = nil,
-        privacy: PrivacyPreferenceStore? = nil
+        privacy: PrivacyPreferenceStore? = nil,
+        sharedDefaults: UserDefaults? = nil
     ) -> PolishPanelModel {
         let defaultCreds = LLMCredentials(
             provider: .openai,
@@ -48,8 +50,8 @@ enum RefineAppChecks {
             ],
             preferred: .openai
         )
-        let suiteName = "com.refine.mac.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
+        let suiteName = sharedDefaults == nil ? "com.refine.mac.tests.\(UUID().uuidString)" : nil
+        let defaults = sharedDefaults ?? UserDefaults(suiteName: suiteName!)!
         let prefStore = CandidatePreferenceStore(defaults: defaults)
         let privacyStore = privacy ?? PrivacyPreferenceStore(defaults: defaults)
 
@@ -520,5 +522,98 @@ enum RefineAppChecks {
         let plainDone = await waitUntil { plain.recordedSources.contains(where: { $0.contains(secret) }) }
         expect(plainDone, "turning the master switch off still sends the original")
         expect(!plainModel.redactionShieldIsOn, "shield follows the master switch")
+    }
+
+    private static func habitRecommendationPreferencesAndBadge() async {
+        let quick = [
+            PolishStyleID.styleID(for: .casual),
+            PolishStyleID.styleID(for: .technical),
+            PolishStyleID.styleID(for: .formal),
+        ]
+        let ona = "test.habit.ona"
+        let now = Date()
+        let defaults = UserDefaults(suiteName: "com.refine.mac.tests.\(UUID().uuidString)")!
+        var prefs = CandidatePreferences.default
+        for offset in 0..<5 {
+            prefs = prefs.recordingHabitAdopt(
+                styleID: PolishStyleID.technical,
+                in: ona,
+                displayName: "ONA",
+                adoptedAt: now.addingTimeInterval(Double(-offset * 3600)),
+                quickCandidateIDs: quick
+            )
+        }
+        prefs = prefs.recordingHabitAdopt(
+            styleID: PolishStyleID.casual,
+            in: ona,
+            displayName: "ONA",
+            adoptedAt: now.addingTimeInterval(-50_000),
+            quickCandidateIDs: quick
+        )
+        guard let encoded = try? JSONEncoder().encode(prefs) else {
+            expect(false, "habit preferences encode")
+            return
+        }
+        let json = String(data: encoded, encoding: .utf8) ?? ""
+        expect(!json.contains("super-secret-body"), "habit json does not store adopted text")
+        defaults.set(encoded, forKey: CandidatePreferenceStore.storageKey)
+
+        let stream = FakePolishStream()
+        stream.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Done."], chunkDelayMs: 0))
+        let model = makeModel(stream: stream, sharedDefaults: defaults)
+        model.apply(CapturePresentation.make(
+            rawText: "Ship it.",
+            route: .direct,
+            bundleIdentifier: ona,
+            appName: "ONA",
+            frame: nil,
+            anchorID: "habit-open"
+        ))
+        let opened = await waitUntil { model.selectedStyleID == PolishStyleID.technical }
+        expect(opened, "habit opens technical")
+        expect(model.recommendationBadgeText?.contains("ONA") == true, "badge names the app")
+        let styleLabel = model.coordinator.catalog.style(for: PolishStyleID.technical)?.name ?? "Technical"
+        expect(model.recommendationBadgeText?.contains(styleLabel) == true, "badge names the style")
+
+        let pinnedPrefs = prefs.pinningHabit(in: ona, to: PolishStyleID.formal)
+        defaults.set(try? JSONEncoder().encode(pinnedPrefs), forKey: CandidatePreferenceStore.storageKey)
+        let pinStream = FakePolishStream()
+        pinStream.enqueue(styleID: PolishStyleID.formal, .success(chunks: ["Pinned."], chunkDelayMs: 0))
+        let pinnedModel = makeModel(stream: pinStream, sharedDefaults: defaults)
+        pinnedModel.apply(CapturePresentation.make(
+            rawText: "Again.",
+            route: .direct,
+            bundleIdentifier: ona,
+            appName: "ONA",
+            frame: nil,
+            anchorID: "habit-pinned"
+        ))
+        expect(pinnedModel.selectedStyleID == PolishStyleID.formal, "pinned style opens")
+        expect(pinnedModel.recommendationBadgeText == nil, "pinned style hides badge")
+
+        let dismissedOpening = prefs.dismissingHabit(for: ona).openingStyle(
+            bundleID: ona,
+            quickCandidateIDs: quick,
+            now: now
+        )
+        expect(dismissedOpening.styleID == CandidatePreferences.default.defaultStyleID, "dismissed habit no longer recommends")
+
+        var switchOffPrefs = CandidatePreferences.default
+        for offset in 0..<5 {
+            switchOffPrefs = switchOffPrefs.recordingHabitAdopt(
+                styleID: PolishStyleID.technical,
+                in: "habit.switch.app",
+                displayName: "App",
+                adoptedAt: now.addingTimeInterval(Double(-offset)),
+                quickCandidateIDs: quick
+            )
+        }
+        switchOffPrefs.enableHabitRecommendation = false
+        let switchOffOpening = switchOffPrefs.openingStyle(
+            bundleID: "habit.switch.app",
+            quickCandidateIDs: quick,
+            now: now
+        )
+        expect(switchOffOpening.styleID == CandidatePreferences.default.defaultStyleID, "habit switch off ignores learned style")
     }
 }

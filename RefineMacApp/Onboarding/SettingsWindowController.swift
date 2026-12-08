@@ -83,10 +83,16 @@ enum SettingsTab: String, CaseIterable, Identifiable, Equatable {
     }
 }
 
+enum StylesSettingsAnchor: String, Equatable, Hashable {
+    case styleOrdering
+    case sceneTones
+}
+
 @MainActor
 @Observable
 final class SettingsNavigationState {
     var selectedTab: SettingsTab = .general
+    var stylesAnchor: StylesSettingsAnchor?
 }
 
 /// Single-instance window controller for LLM configuration and app settings.

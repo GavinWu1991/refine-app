@@ -4,7 +4,8 @@ import RefineCore
 struct GeneralSettingsView: View {
     var candidatePreferences: CandidatePreferenceStore
     var styleLibrary: StyleLibraryModel?
-    var onManageStyles: () -> Void
+    var onOpenStyleOrdering: () -> Void
+    var onOpenSceneTones: () -> Void
 
     var body: some View {
         RefineSettingsGroup(icon: "text.bubble", title: "候选框与交互") {
@@ -17,31 +18,61 @@ struct GeneralSettingsView: View {
                 title: "默认档",
                 description: "按下热键时先流式生成该档，可在「润色风格」自定义并排序前 3 位"
             ) {
-                HStack(spacing: GlassMetrics.controlSpacing) {
-                    RefineSegmentedControl(
-                        selection: validDefaultID,
-                        options: quickStyles.map { style in
-                            .init(value: style.id, label: String(style.name.prefix(8)))
-                        },
-                        onSelect: { nextID in
-                            candidatePreferences.update { prefs in
-                                prefs.defaultStyleID = nextID
-                                if let builtin = PolishStyleID.builtinTone(for: nextID) {
-                                    prefs.defaultTone = builtin
-                                }
+                RefineSegmentedControl(
+                    selection: validDefaultID,
+                    options: quickStyles.map { style in
+                        .init(value: style.id, label: String(style.name.prefix(8)))
+                    },
+                    onSelect: { nextID in
+                        candidatePreferences.update { prefs in
+                            prefs.defaultStyleID = nextID
+                            if let builtin = PolishStyleID.builtinTone(for: nextID) {
+                                prefs.defaultTone = builtin
                             }
                         }
-                    )
-
-                    if styleLibrary != nil {
-                        Button("管理风格…") {
-                            onManageStyles()
-                        }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
                     }
-                }
+                )
             }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "自动场景语气推荐",
+                description: "按前台应用选择开头的内置语气，可被手动选择、固定习惯和记住的档取代"
+            ) {
+                Toggle("自动场景语气推荐", isOn: Binding(
+                    get: { candidatePreferences.preferences.enableAutoSceneDetection },
+                    set: { next in candidatePreferences.update { $0.enableAutoSceneDetection = next } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            Text("推荐图标只在当前档仍是这次自动推荐时出现。悬停会写出应用名和档名。")
+                .font(RefineTheme.Font.rowDesc)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 4)
+
+            HStack(spacing: GlassMetrics.controlSpacing) {
+                if styleLibrary != nil {
+                    Button("管理风格") {
+                        onOpenStyleOrdering()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+
+                    Button("语气场景管理") {
+                        onOpenSceneTones()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
 
             RefineHairline()
 
@@ -103,20 +134,6 @@ struct GeneralSettingsView: View {
             RefineHairline()
 
             RefineSettingsRow(
-                title: "自动场景语气推荐",
-                description: "按前台应用选择开头的内置语气，可被手动选择、应用覆盖和记住的档取代"
-            ) {
-                Toggle("自动场景语气推荐", isOn: Binding(
-                    get: { candidatePreferences.preferences.enableAutoSceneDetection },
-                    set: { next in candidatePreferences.update { $0.enableAutoSceneDetection = next } }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-            }
-
-            RefineHairline()
-
-            RefineSettingsRow(
                 title: "地道表达自动跳过",
                 description: "原文已经通顺时直接提示无需改写，不再生成一版新文本"
             ) {
@@ -128,44 +145,5 @@ struct GeneralSettingsView: View {
                 .toggleStyle(.switch)
             }
         }
-
-        RefineSettingsGroup(icon: "app.badge", title: "场景语气") {
-            ForEach(SceneToneCatalog.apps) { app in
-                RefineSettingsRow(
-                    title: app.displayName,
-                    description: "推荐 \(app.recommendedTone.title)"
-                ) {
-                    Picker(app.displayName, selection: sceneOverrideBinding(for: app.id)) {
-                        Text("跟随推荐").tag("auto")
-                        Text(TonePreset.casual.title).tag(TonePreset.casual.rawValue)
-                        Text(TonePreset.technical.title).tag(TonePreset.technical.rawValue)
-                        Text(TonePreset.formal.title).tag(TonePreset.formal.rawValue)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 140)
-                }
-                if app.id != SceneToneCatalog.apps.last?.id {
-                    RefineHairline()
-                }
-            }
-        }
-    }
-
-    private func sceneOverrideBinding(for appID: String) -> Binding<String> {
-        Binding(
-            get: {
-                candidatePreferences.preferences.sceneToneOverrides[appID]?.rawValue ?? "auto"
-            },
-            set: { raw in
-                candidatePreferences.update { prefs in
-                    if raw == "auto" {
-                        prefs.sceneToneOverrides.removeValue(forKey: appID)
-                    } else if let tone = TonePreset(rawValue: raw) {
-                        prefs.sceneToneOverrides[appID] = tone
-                    }
-                }
-            }
-        )
     }
 }
