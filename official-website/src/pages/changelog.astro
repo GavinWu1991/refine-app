@@ -1,0 +1,40 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+
+const entries = await Astro.glob('../content/changelog/*.md');
+const sorted = entries.sort((a, b) =>
+  String(b.frontmatter.date ?? '').localeCompare(String(a.frontmatter.date ?? '')),
+);
+---
+
+<BaseLayout title="更新日志 — Refine">
+  <div class="space-y-6">
+    <header class="space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-accent">Changelog</p>
+      <h1 class="text-2xl font-bold sm:text-3xl">更新日志</h1>
+      <p class="text-sm text-slate-600 dark:text-zinc-300">
+        以下记录直接渲染自仓库内的版本日志文档。
+      </p>
+    </header>
+
+    <div class="space-y-6">
+      {sorted.map(async (entry) => {
+        const { Content } = entry;
+        return (
+          <article class="glass-card space-y-3 p-6 sm:p-8">
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="pill-tag border-accent/30 bg-accent-soft text-accent">
+                v{entry.frontmatter.version}
+              </span>
+              <time class="text-xs text-slate-500 dark:text-zinc-400">{entry.frontmatter.date}</time>
+            </div>
+            <h2 class="text-lg font-semibold">{entry.frontmatter.title}</h2>
+            <div class="prose prose-sm max-w-none text-slate-700 dark:text-zinc-300 [&_li]:my-1 [&_ul]:list-disc [&_ul]:pl-5">
+              <Content />
+            </div>
+          </article>
+        );
+      })}
+    </div>
+  </div>
+</BaseLayout>

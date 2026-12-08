@@ -1,0 +1,123 @@
+name: Build and Release Refine to Tencent COS
+
+on:
+  push:
+    tags:
+      - 'v*' # 仅推送形如 v1.0.0-alpha.1 或 v1.0.0 的 Tag 时触发，保护 macOS 免费额度
+
+env:
+  SCHEME_NAME: Refine
+  PROJECT_PATH: Refine.xcodeproj
+  APP_NAME: Refine.app
+
+jobs:
+  build-and-publish:
+    runs-on: macos-15
+    steps:
+      - name: 1. Checkout Private Repo
+        uses: actions/checkout@v4
+
+      - name: 2. Select Xcode & Cache SPM
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Cache Swift Package Manager
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            .build
+          key: ${{ runner.os }}-spm-${{ hashFiles('**/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: 3. Build Universal Release (.app)
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          BUILD_NUMBER="${{ github.run_number }}"
+
+          xcodebuild archive \
+            -project "$PROJECT_PATH" \
+            -scheme "$SCHEME_NAME" \
+            -configuration Release \
+            -archivePath "./build/Refine.xcarchive" \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            ENABLE_APP_SANDBOX=NO \
+            ENABLE_HARDENED_RUNTIME=NO
+
+          mkdir -p ./build/export
+          cp -R "./build/Refine.xcarchive/Products/Applications/$APP_NAME" "./build/export/$APP_NAME"
+
+      - name: 4. Ad-hoc Code Signing & Verification
+        run: |
+          # 遵守 AGENTS.md 第 5 节：无 entitlements、无 Hardened Runtime、无 notarytool
+          codesign --force --deep -s - "./build/export/$APP_NAME"
+          xattr -cr "./build/export/$APP_NAME"
+
+          codesign --verify --deep --strict --verbose=2 "./build/export/$APP_NAME"
+          lipo -info "./build/export/$APP_NAME/Contents/MacOS/Refine"
+
+      - name: 5. Package Zip & Generate Manifest (latest.json)
+        env:
+          PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ZIP_NAME="Refine-v${VERSION}-macOS.zip"
+
+          ditto -c -k --sequesterRsrc --keepParent "./build/export/$APP_NAME" "./build/$ZIP_NAME"
+          SHA256=$(shasum -a 256 "./build/$ZIP_NAME" | awk '{print $1}')
+          echo "$SHA256  $ZIP_NAME" > "./build/${ZIP_NAME}.sha256"
+
+          # 提取最新 Commit 消息并转义为合法 JSON 字符串
+          NOTES=$(git log -1 --pretty=%B | jq -Rs .)
+
+          cat <<EOF > ./build/latest.json
+          {
+            "version": "$VERSION",
+            "buildNumber": ${{ github.run_number }},
+            "pubDate": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
+            "downloadUrl": "${PUBLIC_DL_HOST}/releases/${ZIP_NAME}",
+            "sha256": "$SHA256",
+            "minMacOSVersion": "14.0",
+            "releaseNotes": $NOTES
+          }
+          EOF
+
+      - name: 6. Upload Artifacts, Manifest & Install Script to Tencent COS
+        env:
+          COS_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+          COS_DL_BUCKET: ${{ vars.TENCENT_DL_BUCKET }}
+          COS_REGION: ${{ vars.TENCENT_REGION }}
+          PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST }}
+        run: |
+          curl -sL https://cosbrowser.cloud.tencent.com/software/coscli/coscli-mac-arm64 -o /usr/local/bin/coscli
+          chmod +x /usr/local/bin/coscli
+
+          coscli config set --secret_id "$COS_SECRET_ID" --secret_key "$COS_SECRET_KEY"
+          coscli config add --init-skip=true -b "$COS_DL_BUCKET" -r "$COS_REGION"
+
+          VERSION="${GITHUB_REF_NAME#v}"
+          ZIP_NAME="Refine-v${VERSION}-macOS.zip"
+
+          # 上传安装包与 SHA256（不可变长缓存）
+          coscli cp "./build/$ZIP_NAME" "cos://${COS_DL_BUCKET}/releases/${ZIP_NAME}" \
+            --headers "Cache-Control:public, max-age=31536000, immutable"
+          coscli cp "./build/${ZIP_NAME}.sha256" "cos://${COS_DL_BUCKET}/releases/${ZIP_NAME}.sha256" \
+            --headers "Cache-Control:public, max-age=31536000, immutable"
+
+          # 注入当前阶段 PUBLIC_DL_HOST 后再上传 install.sh，确保 Phase 1 -> Phase 2 零手工修改
+          sed "s|__PUBLIC_DL_HOST__|${PUBLIC_DL_HOST}|g" ./Scripts/install.sh > ./build/install.sh
+
+          # 覆盖 latest.json 与 install.sh（60 秒短缓存）
+          coscli cp "./build/latest.json" "cos://${COS_DL_BUCKET}/latest.json" \
+            --headers "Content-Type:application/json; charset=utf-8#Cache-Control:public, max-age=60"
+          coscli cp "./build/install.sh" "cos://${COS_DL_BUCKET}/install.sh" \
+            --headers "Content-Type:text/x-shellscript; charset=utf-8#Cache-Control:public, max-age=60"

@@ -1,0 +1,60 @@
+name: Deploy Website to Tencent COS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'official-website/**'
+      - '.github/workflows/deploy-website.yml'
+  workflow_dispatch: # 支持在 GitHub 网页手动触发重新部署
+
+concurrency:
+  group: deploy-website
+  cancel-in-progress: true
+
+jobs:
+  build-and-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. Checkout Private Repo
+        uses: actions/checkout@v4
+
+      - name: 2. Setup Node.js & Build Astro Site
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: official-website/package-lock.json
+
+      - name: Build Static Assets
+        working-directory: ./official-website
+        env:
+          PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: 3. Install Tencent COSCLI
+        run: |
+          wget -q https://cosbrowser.cloud.tencent.com/software/coscli/coscli-linux-amd64 -O /usr/local/bin/coscli
+          chmod +x /usr/local/bin/coscli
+
+      - name: 4. Sync Dist to Tencent COS
+        env:
+          COS_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+          COS_BUCKET: ${{ vars.TENCENT_WEB_BUCKET }}
+          COS_REGION: ${{ vars.TENCENT_REGION }}
+        run: |
+          coscli config set --secret_id "$COS_SECRET_ID" --secret_key "$COS_SECRET_KEY"
+          coscli config add --init-skip=true -b "$COS_BUCKET" -r "$COS_REGION"
+
+          # 先同步带哈希的静态资源（1 年长缓存）
+          coscli sync ./official-website/dist/ "cos://${COS_BUCKET}/" --delete \
+            --exclude ".*\.html$" \
+            --headers "Cache-Control:public, max-age=31536000, immutable"
+
+          # 再同步 HTML 页面（5 分钟短缓存，保证发版更新及时可见）
+          coscli sync ./official-website/dist/ "cos://${COS_BUCKET}/" \
+            --include ".*\.html$" \
+            --headers "Content-Type:text/html; charset=utf-8#Cache-Control:public, max-age=300"
