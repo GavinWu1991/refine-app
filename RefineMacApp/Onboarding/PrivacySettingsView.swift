@@ -360,18 +360,20 @@ struct PrivacySettingsView: View {
 
                         Spacer(minLength: 8)
 
-                        Button("+ 快速新增") {
+                        RefineIconButton(
+                            systemImage: "plus",
+                            tooltip: "快速新增自定义脱敏词条"
+                        ) {
                             library.isLibrarySheetPresented = true
                             library.startAddNew()
                         }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
 
-                        Button("管理自定义脱敏库…") {
+                        RefineIconButton(
+                            systemImage: "list.bullet.rectangle",
+                            tooltip: "打开并管理自定义脱敏词库"
+                        ) {
                             library.openLibrary()
                         }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
                     }
 
                     if !library.tagCounts.isEmpty {

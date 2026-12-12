@@ -1462,8 +1462,13 @@ final class PolishPanelModel {
                     isEstimated: finalUsage.source == .estimated
                 )
 
+                let trimmedMeaning = restoredMeaning.trimmingCharacters(in: .whitespacesAndNewlines)
+                let savedRecordID: String? = (shouldAutoSaveHistory && !trimmedMeaning.isEmpty && translationRepo != nil)
+                    ? UUID().uuidString.lowercased()
+                    : nil
+
                 try? await usageRepo?.insert(LLMUsageEvent(
-                    polishRecordID: nil,
+                    polishRecordID: savedRecordID,
                     loopType: .translation,
                     provider: readyCredentials.provider.rawValue,
                     model: readyCredentials.model,
@@ -1483,10 +1488,10 @@ final class PolishPanelModel {
                     }
                 }
 
-                let trimmedMeaning = restoredMeaning.trimmingCharacters(in: .whitespacesAndNewlines)
-                if shouldAutoSaveHistory, !trimmedMeaning.isEmpty, let translationRepo {
+                if let savedRecordID, let translationRepo {
                     let now = Timestamp.string()
                     let record = TranslationRecord(
+                        id: savedRecordID,
                         queryText: rawText,
                         normalizedQuery: normalizedQuery,
                         inputMode: kind,

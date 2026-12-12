@@ -392,6 +392,29 @@ struct TranslationVaultDetailView: View {
                             Text(record.translatedText)
                                 .font(.body)
                                 .textSelection(.enabled)
+
+                            RefineHairline()
+
+                            HStack(spacing: 18) {
+                                MetadataItem(
+                                    title: "模型",
+                                    value: HistoryPresentation.modelSummary(provider: record.provider, model: record.model)
+                                )
+                                MetadataItem(
+                                    title: "来源应用",
+                                    value: record.sourceAppName ?? "草稿输入"
+                                )
+                                Spacer(minLength: 0)
+                            }
+
+                            if let event = model.selectedTranslationUsageEvents.last(where: { $0.loopType == .translation })
+                                ?? model.selectedTranslationUsageEvents.last {
+                                RefineHairline()
+                                MetadataItem(
+                                    title: "划词翻译消耗",
+                                    value: HistoryPresentation.formatUsageLine(event)
+                                )
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }

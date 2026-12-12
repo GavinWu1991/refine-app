@@ -79,15 +79,15 @@ struct CustomStylesSettingsView: View {
 
                 Spacer(minLength: 8)
 
-                Button("+ 新建风格") {
+                RefineIconButton(
+                    systemImage: "plus",
+                    tooltip: model.canCreateCustomStyle
+                        ? "新建自定义润色风格"
+                        : "已达自定义风格上限（\(model.quotaPolicy.maxCustomStyles) 个），请删除不常用风格后再新建",
+                    isDisabled: !model.canCreateCustomStyle
+                ) {
                     model.startCreate()
                 }
-                .buttonStyle(.glass)
-                .controlSize(.small)
-                .disabled(!model.canCreateCustomStyle)
-                .help(model.canCreateCustomStyle
-                      ? "创建新的自定义润色风格"
-                      : "已达自定义风格上限（\(model.quotaPolicy.maxCustomStyles) 个），请删除不常用风格后再新建")
             }
         }
     }
@@ -223,17 +223,22 @@ struct CustomStylesSettingsView: View {
                 .help("下移一位")
 
                 if !style.isBuiltin {
-                    Button("编辑") {
+                    RefineIconButton(
+                        systemImage: "pencil",
+                        tooltip: "编辑此风格",
+                        controlSize: .mini
+                    ) {
                         model.startEdit(style)
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.mini)
 
-                    Button("删除") {
+                    RefineIconButton(
+                        systemImage: "trash",
+                        tooltip: "删除此风格",
+                        role: .destructive,
+                        controlSize: .mini
+                    ) {
                         model.deleteCustomStyle(id: style.id)
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.mini)
                 }
             }
         }
@@ -311,13 +316,15 @@ struct CustomStylesSettingsView: View {
                 }
                 Spacer(minLength: 8)
                 HStack(spacing: 4) {
-                    Button("固定") {
+                    RefineIconButton(
+                        systemImage: "pin",
+                        tooltip: "固定当前应用使用此润色风格",
+                        controlSize: .mini
+                    ) {
                         candidatePreferences.update { prefs in
                             prefs = prefs.pinningHabit(in: row.bundleID, to: row.styleID)
                         }
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.mini)
 
                     Menu {
                         ForEach(model.catalog.orderedStyles, id: \.id) { style in
@@ -328,18 +335,24 @@ struct CustomStylesSettingsView: View {
                             }
                         }
                     } label: {
-                        Text("改成别的档")
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 11, weight: .medium))
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
+                    .accessibilityLabel("切换该应用的固定润色风格")
+                    .help("切换该应用的固定润色风格")
+                    .hoverTip("切换该应用的固定润色风格")
 
-                    Button("不再推荐") {
+                    RefineIconButton(
+                        systemImage: "hand.raised.slash",
+                        tooltip: "不再为此应用自动推荐风格",
+                        controlSize: .mini
+                    ) {
                         candidatePreferences.update { prefs in
                             prefs = prefs.dismissingHabit(for: row.bundleID)
                         }
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.mini)
                 }
             }
         }

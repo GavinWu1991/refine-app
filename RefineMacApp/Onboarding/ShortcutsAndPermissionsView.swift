@@ -53,17 +53,21 @@ struct ShortcutsAndPermissionsView: View {
                     .buttonStyle(.glass)
 
                     if translateShortcuts.isTranslateEnabled {
-                        Button("停用") {
+                        RefineIconButton(
+                            systemImage: "xmark.circle",
+                            tooltip: "停用划词翻译快捷键"
+                        ) {
                             translateShortcuts.disableTranslate()
                         }
-                        .buttonStyle(.glass)
                     }
 
                     if !translateShortcuts.isTranslateEnabled || translateShortcuts.display != "⇧⌘T" {
-                        Button("恢复默认") {
+                        RefineIconButton(
+                            systemImage: "arrow.counterclockwise",
+                            tooltip: "恢复默认快捷键 ⇧⌘T"
+                        ) {
                             translateShortcuts.resetTranslateToDefault()
                         }
-                        .buttonStyle(.glass)
                     }
                 }
             }
@@ -83,17 +87,19 @@ struct ShortcutsAndPermissionsView: View {
                         tone: model.accessibilityTrusted ? .positive : .warning
                     )
                     if !model.accessibilityTrusted {
-                        Button("前往设置") {
+                        RefineIconButton(
+                            systemImage: "arrow.up.forward.app",
+                            tooltip: "前往系统设置授予辅助功能权限"
+                        ) {
                             AccessibilityPermission.request()
                         }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
                     }
-                    Button("刷新") {
+                    RefineIconButton(
+                        systemImage: "arrow.clockwise",
+                        tooltip: "刷新辅助功能授权状态"
+                    ) {
                         model.refreshSystemState()
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
                 }
             }
         }

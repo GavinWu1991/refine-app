@@ -71,17 +71,19 @@ struct GeneralSettingsView: View {
 
             HStack(spacing: GlassMetrics.controlSpacing) {
                 if styleLibrary != nil {
-                    Button("管理风格") {
+                    RefineIconButton(
+                        systemImage: "slider.horizontal.3",
+                        tooltip: "管理润色风格与排序"
+                    ) {
                         onOpenStyleOrdering()
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
 
-                    Button("语气场景管理") {
+                    RefineIconButton(
+                        systemImage: "sparkles",
+                        tooltip: "管理各应用自动场景语气"
+                    ) {
                         onOpenSceneTones()
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
                 }
                 Spacer(minLength: 0)
             }

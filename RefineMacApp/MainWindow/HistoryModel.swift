@@ -317,10 +317,18 @@ final class HistoryModel {
     private(set) var hiddenTranslationRecords: [TranslationRecord] = []
     private(set) var hiddenSavedExpressions: [SavedExpression] = []
     private(set) var lookupCountsByNormalizedQuery: [String: Int] = [:]
-    var selectedTranslationRecordID: String?
+    private(set) var selectedTranslationUsageEvents: [LLMUsageEvent] = []
+    var selectedTranslationRecordID: String? {
+        didSet {
+            if selectedTranslationRecordID != oldValue {
+                refreshUsageForSelectedTranslationRecord()
+            }
+        }
+    }
     var selectedSavedExpressionID: String?
     var vaultNotice: String?
     private var translationVaultTask: Task<Void, Never>?
+    private var translationUsageTask: Task<Void, Never>?
     private let prepareBeforeFirstLoad: @Sendable () async -> Void
     private let onRetryExtraction: @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void
     private let onReextractBilingual: @MainActor (PolishRecord, @escaping @MainActor @Sendable (ExtractionFailure?) -> Void) -> Void
@@ -1178,6 +1186,26 @@ final class HistoryModel {
         return max(1, lookupCountsByNormalizedQuery[record.normalizedQuery] ?? 1)
     }
 
+    func refreshUsageForSelectedTranslationRecord() {
+        translationUsageTask?.cancel()
+        guard let recordID = selectedTranslationRecordID, let usageEvents else {
+            selectedTranslationUsageEvents = []
+            return
+        }
+        translationUsageTask = Task { [weak self, usageEvents] in
+            do {
+                let loaded = try await usageEvents.fetchByPolishRecordID(recordID)
+                guard !Task.isCancelled, let self, self.selectedTranslationRecordID == recordID else { return }
+                self.selectedTranslationUsageEvents = loaded
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self, self.selectedTranslationRecordID == recordID else { return }
+                self.selectedTranslationUsageEvents = []
+            }
+        }
+    }
+
     func reloadTranslationVault(debounced: Bool = false) {
         translationVaultTask?.cancel()
         vaultNotice = nil
@@ -1209,6 +1237,7 @@ final class HistoryModel {
                     || !self.filteredTranslationHistory.contains(where: { $0.id == self.selectedTranslationRecordID }) {
                     self.selectedTranslationRecordID = self.filteredTranslationHistory.first?.id
                 }
+                self.refreshUsageForSelectedTranslationRecord()
             } catch is CancellationError {
                 return
             } catch {

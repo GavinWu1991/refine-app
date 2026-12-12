@@ -1116,34 +1116,15 @@ private struct HistoryDetail: View {
             RefineHairline()
             VStack(alignment: .leading, spacing: 6) {
                 if let fast = fastEvent {
-                    MetadataItem(title: "快速润色消耗", value: formatUsageLine(fast))
+                    MetadataItem(title: "快速润色消耗", value: HistoryPresentation.formatUsageLine(fast))
                 }
                 if let slow = slowEvent {
-                    MetadataItem(title: "后台提炼消耗", value: formatUsageLine(slow))
+                    MetadataItem(title: "后台提炼消耗", value: HistoryPresentation.formatUsageLine(slow))
                 } else if record.extractionState == ExtractionState.running {
                     MetadataItem(title: "后台提炼消耗", value: "提炼中…")
                 }
             }
         }
-    }
-
-    private func formatUsageLine(_ event: LLMUsageEvent) -> String {
-        let duration = event.durationMs < 1000
-            ? "\(event.durationMs)ms"
-            : String(format: "%.2fs", Double(event.durationMs) / 1000.0)
-        var parts: [String] = ["耗时 \(duration)"]
-        if let ttft = event.ttftMs {
-            parts.append("首字 \(ttft)ms")
-        }
-        let prefix = event.usageSource == .estimated ? "~" : ""
-        parts.append("\(prefix)\(event.promptTokens) 输入 / \(prefix)\(event.completionTokens) 输出 tok")
-        if let cached = event.cachedTokens, cached > 0 {
-            parts.append("缓存命中 \(cached) tok")
-        }
-        if event.outcome == .failed {
-            parts.append("失败")
-        }
-        return parts.joined(separator: " · ")
     }
 }
 
@@ -1248,7 +1229,7 @@ private struct KnowledgePointRowView: View {
     }
 }
 
-private struct MetadataItem: View {
+struct MetadataItem: View {
     var title: String
     var value: String
 
@@ -1266,6 +1247,25 @@ private struct MetadataItem: View {
 }
 
 enum HistoryPresentation {
+    static func formatUsageLine(_ event: LLMUsageEvent) -> String {
+        let duration = event.durationMs < 1000
+            ? "\(event.durationMs)ms"
+            : String(format: "%.2fs", Double(event.durationMs) / 1000.0)
+        var parts: [String] = ["耗时 \(duration)"]
+        if let ttft = event.ttftMs {
+            parts.append("首字 \(ttft)ms")
+        }
+        let prefix = event.usageSource == .estimated ? "~" : ""
+        parts.append("\(prefix)\(event.promptTokens) 输入 / \(prefix)\(event.completionTokens) 输出 tok")
+        if let cached = event.cachedTokens, cached > 0 {
+            parts.append("缓存命中 \(cached) tok")
+        }
+        if event.outcome == .failed {
+            parts.append("失败")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     static func styleTitle(_ record: PolishRecord) -> String {
         if let snapshot = record.styleNameSnapshot?.trimmingCharacters(in: .whitespacesAndNewlines),
            !snapshot.isEmpty {

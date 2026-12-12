@@ -35,6 +35,7 @@ enum RefineAppChecks {
         privacy: PrivacyPreferenceStore? = nil,
         sharedDefaults: UserDefaults? = nil,
         preferenceStore: CandidatePreferenceStore? = nil,
+        usageEvents: (any UsageEventRepository)? = nil,
         translationRecords: (any TranslationRecordRepository)? = nil,
         savedExpressions: (any SavedExpressionRepository)? = nil
     ) -> PolishPanelModel {
@@ -64,6 +65,7 @@ enum RefineAppChecks {
 
         return PolishPanelModel(
             records: records,
+            usageEvents: usageEvents,
             translationRecords: translationRecords,
             savedExpressions: savedExpressions,
             credentials: credsProvider,
@@ -912,6 +914,7 @@ enum RefineAppChecks {
             let knowledgeRepo = GRDBKnowledgePointRepository(pool: db.pool)
             let transRepo = GRDBTranslationRecordRepository(pool: db.pool)
             let exprRepo = GRDBSavedExpressionRepository(pool: db.pool)
+            let usageRepo = GRDBUsageEventRepository(pool: db.pool)
 
             let suiteName = "com.refine.mac.vaulttests.\(UUID().uuidString)"
             let defaults = UserDefaults(suiteName: suiteName)!
@@ -922,6 +925,7 @@ enum RefineAppChecks {
                 stream: stream,
                 sharedDefaults: defaults,
                 preferenceStore: prefStore,
+                usageEvents: usageRepo,
                 translationRecords: transRepo,
                 savedExpressions: exprRepo
             )
@@ -1011,14 +1015,22 @@ enum RefineAppChecks {
             let historyModel = HistoryModel(
                 repository: polishRepo,
                 knowledge: knowledgeRepo,
+                usageEvents: usageRepo,
                 translationRecords: transRepo,
                 savedExpressions: exprRepo
             )
             historyModel.section = .translationVault
             let loadedVault = await waitUntil {
-                historyModel.vaultPhase == .loaded && historyModel.savedExpressionItems.count == 3
+                historyModel.vaultPhase == .loaded
+                    && historyModel.savedExpressionItems.count == 3
+                    && !historyModel.selectedTranslationUsageEvents.isEmpty
             }
-            expect(loadedVault, "HistoryModel loaded 3 saved expressions")
+            expect(loadedVault, "HistoryModel loaded 3 saved expressions and translation token usage")
+            expect(
+                historyModel.selectedTranslationUsageEvents.first?.loopType == .translation
+                    && (historyModel.selectedTranslationUsageEvents.first?.totalTokens ?? 0) > 0,
+                "selectedTranslationUsageEvents contains translation token usage"
+            )
 
             historyModel.onlyHighFrequencyBlindSpots = true
             expect(historyModel.filteredTranslationHistory.count == 2, "blind-spot filter shows 2 throttle history entries")
