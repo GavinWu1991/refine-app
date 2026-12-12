@@ -128,6 +128,9 @@ public struct UserVoiceTrait: Sendable, Equatable, Identifiable {
     public var createdAt: String
     public var updatedAt: String
     public var deletedAt: String?
+    public var canonicalTopic: String?
+    public var mergedIntoTraitID: String?
+    public var consolidationSource: String?
 
     public var isInjectable: Bool {
         deletedAt == nil && (state == .active || state == .pinned)
@@ -146,7 +149,10 @@ public struct UserVoiceTrait: Sendable, Equatable, Identifiable {
         state: VoiceTraitState = .active,
         createdAt: String,
         updatedAt: String,
-        deletedAt: String? = nil
+        deletedAt: String? = nil,
+        canonicalTopic: String? = nil,
+        mergedIntoTraitID: String? = nil,
+        consolidationSource: String? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -161,6 +167,9 @@ public struct UserVoiceTrait: Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
+        self.canonicalTopic = canonicalTopic
+        self.mergedIntoTraitID = mergedIntoTraitID
+        self.consolidationSource = consolidationSource
     }
 }
 
@@ -342,6 +351,8 @@ public struct SynthesizedVoiceTraitCandidate: Sendable, Equatable {
     public var evidenceCount: Int
     public var confidence: Double
     public var isGrammaticalErrorRisk: Bool
+    public var matchedTraitID: String?
+    public var canonicalTopic: String?
 
     public init(
         category: VoiceTraitCategory,
@@ -349,7 +360,9 @@ public struct SynthesizedVoiceTraitCandidate: Sendable, Equatable {
         guidance: String,
         evidenceCount: Int,
         confidence: Double,
-        isGrammaticalErrorRisk: Bool
+        isGrammaticalErrorRisk: Bool,
+        matchedTraitID: String? = nil,
+        canonicalTopic: String? = nil
     ) {
         self.category = category
         self.title = title
@@ -357,6 +370,8 @@ public struct SynthesizedVoiceTraitCandidate: Sendable, Equatable {
         self.evidenceCount = evidenceCount
         self.confidence = confidence
         self.isGrammaticalErrorRisk = isGrammaticalErrorRisk
+        self.matchedTraitID = matchedTraitID
+        self.canonicalTopic = canonicalTopic
     }
 }
 

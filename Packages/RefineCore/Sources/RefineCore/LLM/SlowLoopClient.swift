@@ -41,11 +41,16 @@ public struct SlowLoopClient: Sendable {
     public func extractWithUsage(
         source: String,
         polished: String,
-        credentials: LLMCredentials
+        credentials: LLMCredentials,
+        candidateConcepts: [KnowledgeConcept] = []
     ) async throws -> SlowLoopExtractionResult {
         try Task.checkCancellation()
         let startedAt = now()
-        let initialUser = SlowLoopSchema.userMessage(source: source, polished: polished)
+        let initialUser = SlowLoopSchema.userMessage(
+            source: source,
+            polished: polished,
+            candidateConcepts: candidateConcepts
+        )
         let (points, usage, serverRequestID): ([AcceptedKnowledge], LLMTokenUsage?, String?)
         switch credentials.wireProtocol {
         case .anthropic:

@@ -45,10 +45,53 @@ struct ArchiveSidebarView: View {
                 "英语提升档案",
                 subtitle: sidebarSubtitle
             ) {
-                if case .loading = model.archivePhase {
-                    GlassStatusBadge(text: "加载中", tone: .neutral, isBusy: true)
-                } else {
-                    GlassStatusBadge(text: "\(model.filteredClusters.count) 簇", tone: .neutral, monospaced: true)
+                HStack(spacing: 6) {
+                    if model.isConsolidatingArchive {
+                        if let progress = model.archiveConsolidationProgress {
+                            GlassStatusBadge(
+                                text: "整理中 \(progress.completedBatches)/\(progress.totalBatches) 批",
+                                tone: .neutral,
+                                isBusy: true
+                            )
+                        } else {
+                            GlassStatusBadge(text: "整理中", tone: .neutral, isBusy: true)
+                        }
+                        Button("取消") {
+                            model.cancelArchiveConsolidation()
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.mini)
+                    } else if case .loading = model.archivePhase {
+                        GlassStatusBadge(text: "加载中", tone: .neutral, isBusy: true)
+                    } else {
+                        GlassStatusBadge(text: "\(model.filteredClusters.count) 簇", tone: .neutral, monospaced: true)
+                        Menu {
+                            Button("增量整理（推荐）") {
+                                model.consolidateArchive(scope: .incremental)
+                            }
+                            Button("全量重整既有记录…") {
+                                model.isFullArchiveConsolidationConfirmPresented = true
+                            }
+                        } label: {
+                            Label("重新整理", systemImage: "wand.and.stars")
+                                .font(.caption)
+                        } primaryAction: {
+                            model.consolidateArchive(scope: .incremental)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.mini)
+                        .disabled(model.archive.clusters.isEmpty)
+                    }
+                }
+            }
+
+            if let notice = model.archiveConsolidationNotice {
+                GlassNoticeBanner(notice, tone: .neutral, icon: "sparkles") {
+                    Button("关闭") {
+                        model.dismissArchiveConsolidationNotice()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
                 }
             }
 
@@ -127,6 +170,18 @@ struct ArchiveSidebarView: View {
                 }
             }
         }
+        .confirmationDialog(
+            "全量重整全部既有知识点？",
+            isPresented: $model.isFullArchiveConsolidationConfirmPresented,
+            titleVisibility: .visible
+        ) {
+            Button("全量重整") {
+                model.consolidateArchive(scope: .full)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将对全部未删除的历史知识点重新执行归纳对齐；您此前手动合并、移出或重命名的分组会被完整跳过并保护。")
+        }
     }
 
     private var sidebarSubtitle: String {
@@ -175,6 +230,18 @@ struct ArchiveSidebarView: View {
                 .buttonStyle(.plain)
             }
         }
+        .confirmationDialog(
+            "全量重整全部既有知识点？",
+            isPresented: $model.isFullArchiveConsolidationConfirmPresented,
+            titleVisibility: .visible
+        ) {
+            Button("全量重整") {
+                model.consolidateArchive(scope: .full)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将对全部未删除的历史知识点重新执行归纳对齐；您此前手动合并、移出或重命名的分组会被完整跳过并保护。")
+        }
     }
 
     private var summaryFill: AnyShapeStyle {
@@ -199,6 +266,11 @@ private struct ArchiveClusterRowTile: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     GlassStatusBadge(text: HistoryPresentation.knowledgeKindBilingualTitle(cluster.kind), tone: .neutral)
+                    if cluster.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(RefineTheme.accent)
+                    }
                     Spacer(minLength: 4)
                     GlassStatusBadge(text: "频次 \(cluster.frequency)", tone: cluster.frequency >= 2 ? .positive : .neutral, monospaced: true)
                 }
@@ -323,6 +395,30 @@ struct ArchiveDetailView: View {
                             GlassStatusBadge(text: "频次 \(cluster.frequency) 条记录", tone: .positive, monospaced: true)
                             GlassStatusBadge(text: "共 \(cluster.pointCount) 条知识点", tone: .neutral, monospaced: true)
                             Spacer(minLength: 4)
+                            if let conceptID = cluster.conceptID {
+                                Button(cluster.isPinned ? "取消置顶" : "置顶") {
+                                    model.togglePinConcept(cluster: cluster)
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+
+                                let mergeTargets = model.archive.clusters.filter {
+                                    $0.conceptID != nil && $0.conceptID != conceptID
+                                }
+                                if !mergeTargets.isEmpty {
+                                    Menu("合并到…") {
+                                        ForEach(mergeTargets.prefix(15)) { target in
+                                            if let targetID = target.conceptID {
+                                                Button(historyText.show(target.displayTitleZh ?? target.displayPreferred)) {
+                                                    model.mergeCluster(sourceConceptID: conceptID, into: targetID)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.glass)
+                                    .controlSize(.small)
+                                }
+                            }
                             Button(model.copiedTag == "cluster-preferred" ? "已复制" : "复制优选表达") {
                                 PasteboardClipboard().copy(historyText.show(cluster.displayPreferred))
                                 model.markCopied("cluster-preferred")
@@ -530,8 +626,28 @@ struct ArchiveDetailView: View {
 
             HStack(spacing: 6) {
                 if let recordID = point.polishRecordID, !recordID.isEmpty {
+                    if model.consolidatingRecordIDs.contains(recordID) {
+                        Button("取消整理") {
+                            model.cancelSingleRecordConsolidation(recordID: recordID)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.mini)
+                    } else {
+                        Button("重新整理") {
+                            model.consolidateSingleRecord(recordID: recordID)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.mini)
+                    }
                     Button("打开记录") {
                         model.openSourceRecord(id: recordID)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                }
+                if (model.selectedCluster?.members.count ?? 0) > 1 {
+                    Button("移出此簇") {
+                        model.detachPoint(point)
                     }
                     .buttonStyle(.glass)
                     .controlSize(.mini)
@@ -549,6 +665,18 @@ struct ArchiveDetailView: View {
                     .controlSize(.mini)
                 }
             }
+        }
+        .confirmationDialog(
+            "全量重整全部既有知识点？",
+            isPresented: $model.isFullArchiveConsolidationConfirmPresented,
+            titleVisibility: .visible
+        ) {
+            Button("全量重整") {
+                model.consolidateArchive(scope: .full)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将对全部未删除的历史知识点重新执行归纳对齐；您此前手动合并、移出或重命名的分组会被完整跳过并保护。")
         }
     }
 }
@@ -625,6 +753,18 @@ struct HiddenSidebarView: View {
                 }
                 .scrollContentBackground(.hidden)
             }
+        }
+        .confirmationDialog(
+            "全量重整全部既有知识点？",
+            isPresented: $model.isFullArchiveConsolidationConfirmPresented,
+            titleVisibility: .visible
+        ) {
+            Button("全量重整") {
+                model.consolidateArchive(scope: .full)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将对全部未删除的历史知识点重新执行归纳对齐；您此前手动合并、移出或重命名的分组会被完整跳过并保护。")
         }
     }
 

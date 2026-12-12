@@ -29,6 +29,7 @@ final class AppBootstrap {
             let database = try DatabaseManager.live()
             let records = GRDBPolishRecordRepository(pool: database.pool)
             let knowledge = GRDBKnowledgePointRepository(pool: database.pool)
+            let conceptRepo = GRDBKnowledgeConceptRepository(pool: database.pool)
             let customRulesRepo = GRDBCustomRedactionRuleRepository(pool: database.pool)
             let customStylesRepo = GRDBPolishStyleRepository(pool: database.pool)
             let voiceProfileRepo = GRDBUserVoiceProfileRepository(pool: database.pool)
@@ -100,9 +101,17 @@ final class AppBootstrap {
                 client: VoiceProfileSynthesizerClient(capabilityCache: capabilityCache),
                 loadCredentials: loadVoiceSynthesisCredentials
             )
+            let voiceConsolidator = ConsolidateVoiceTraits(
+                repository: voiceProfileRepo,
+                client: VoiceProfileSynthesizerClient(capabilityCache: capabilityCache),
+                synthesizer: voiceSynthesizer,
+                usageEvents: usageEventsRepo,
+                loadCredentials: loadVoiceSynthesisCredentials
+            )
             let voiceProfile = VoiceProfileModel(
                 repository: voiceProfileRepo,
                 synthesizer: voiceSynthesizer,
+                consolidator: voiceConsolidator,
                 privacyPreferences: privacyPreferences,
                 compiledCustomRules: { [weak redactionLibrary] in
                     redactionLibrary?.compiledRules ?? .empty
@@ -118,7 +127,20 @@ final class AppBootstrap {
                 records: records,
                 client: SlowLoopClient(capabilityCache: capabilityCache),
                 usageEvents: usageEventsRepo,
+                concepts: conceptRepo,
                 loadCredentials: loadSlowLoopCredentials
+            )
+            let archiveConsolidator = ConsolidateKnowledgeArchive(
+                records: records,
+                points: knowledge,
+                concepts: conceptRepo,
+                client: KnowledgeConsolidationClient(capabilityCache: capabilityCache),
+                extractKnowledge: extractor,
+                usageEvents: usageEventsRepo,
+                loadCredentials: loadSlowLoopCredentials,
+                isSlowLoopDisabled: {
+                    ProviderSelection.isSlowLoopDisabled(policy: preferences.routingPolicy())
+                }
             )
             let learning = LearningCoordinator(
                 extract: extractor,
@@ -136,6 +158,8 @@ final class AppBootstrap {
             history = HistoryModel(
                 repository: records,
                 knowledge: knowledge,
+                concepts: conceptRepo,
+                consolidator: archiveConsolidator,
                 usageEvents: usageEventsRepo,
                 styleNamesProvider: { [weak styles] in
                     let all = styles?.catalog.orderedStyles ?? ResolvedStyleCatalog.defaultCatalog.orderedStyles

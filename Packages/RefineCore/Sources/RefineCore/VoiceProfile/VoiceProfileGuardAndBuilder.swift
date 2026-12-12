@@ -1,11 +1,59 @@
 import Foundation
 
 public enum VoiceTraitKeyNormalizer {
+    private static let stopwordTokens: Set<String> = [
+        "use", "prefer", "keep", "avoid", "maintain", "always", "never",
+        "make", "ensure", "write", "be", "the", "a", "an", "and", "or",
+        "to", "for", "of", "in", "with", "more", "less", "very",
+        "使用", "保持", "尽量", "避免", "偏好",
+    ]
+
     public static func normalize(category: VoiceTraitCategory, title: String, guidance: String) -> String {
-        let primarySlug = slugify(title)
+        let tokens = coreTokens(title: title, guidance: "")
+        let primarySlug = tokens.isEmpty ? slugify(title) : tokens.sorted().prefix(5).joined(separator: "-")
         let slug = primarySlug.isEmpty ? slugify(String(guidance.prefix(32))) : primarySlug
         let safeSlug = slug.isEmpty ? "trait" : slug
         return "\(category.rawValue):\(safeSlug)"
+    }
+
+    public static func coreTokens(title: String, guidance: String) -> Set<String> {
+        let combined = "\(title) \(guidance)".lowercased()
+        let raw = combined
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty && !stopwordTokens.contains($0) && $0.count >= 2 }
+        return Set(raw)
+    }
+
+    public static func tokenOverlapScore(_ lhs: Set<String>, _ rhs: Set<String>) -> Double {
+        guard !lhs.isEmpty, !rhs.isEmpty else { return 0 }
+        let intersection = lhs.intersection(rhs).count
+        if intersection == 0 { return 0 }
+        return Double(intersection) / Double(lhs.union(rhs).count)
+    }
+
+    public static func categoriesCompatible(_ lhs: VoiceTraitCategory, _ rhs: VoiceTraitCategory) -> Bool {
+        if lhs == rhs { return true }
+        let pair: Set<VoiceTraitCategory> = [lhs, rhs]
+        return pair == [.registerStance, .stylisticPreference]
+    }
+
+    public static func areNearDuplicates(
+        categoryA: VoiceTraitCategory,
+        titleA: String,
+        guidanceA: String,
+        categoryB: VoiceTraitCategory,
+        titleB: String,
+        guidanceB: String
+    ) -> Bool {
+        guard categoriesCompatible(categoryA, categoryB) else { return false }
+        let titleTokensA = coreTokens(title: titleA, guidance: "")
+        let titleTokensB = coreTokens(title: titleB, guidance: "")
+        if tokenOverlapScore(titleTokensA, titleTokensB) >= 0.55 {
+            return true
+        }
+        let allA = coreTokens(title: titleA, guidance: guidanceA)
+        let allB = coreTokens(title: titleB, guidance: guidanceB)
+        return tokenOverlapScore(allA, allB) >= 0.55
     }
 
     private static func slugify(_ raw: String) -> String {
@@ -128,7 +176,7 @@ public enum VoiceProfileValidator {
             throw VoiceProfileValidationError.invalidJSON
         }
         let version = (root["schema_version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard version == VoiceProfileSchema.version else {
+        guard let version, VoiceProfileSchema.acceptedVersions.contains(version) else {
             throw VoiceProfileValidationError.schemaVersion
         }
         guard let rawTraits = root["traits"] as? [Any] else {
@@ -156,13 +204,18 @@ public enum VoiceProfileValidator {
                 continue
             }
 
+            let matchedTraitID = (object["matched_trait_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let canonicalTopic = (object["canonical_topic"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
             let candidate = SynthesizedVoiceTraitCandidate(
                 category: category,
                 title: String(rawTitle.prefix(80)),
                 guidance: String(rawGuidance.prefix(240)),
                 evidenceCount: evidenceCount,
                 confidence: confidence,
-                isGrammaticalErrorRisk: isErrorRisk
+                isGrammaticalErrorRisk: isErrorRisk,
+                matchedTraitID: (matchedTraitID?.isEmpty == false) ? matchedTraitID : nil,
+                canonicalTopic: (canonicalTopic?.isEmpty == false) ? canonicalTopic : nil
             )
 
             guard candidate.evidenceCount >= policy.minEvidenceCount,
@@ -333,10 +386,13 @@ public enum VoiceProfileMerger {
         now: String
     ) -> MergeResult {
         var traitsByKey: [String: UserVoiceTrait] = [:]
+        var traitsByID: [String: UserVoiceTrait] = [:]
         for trait in existingTraits where trait.deletedAt == nil {
             traitsByKey[trait.traitKey] = trait
+            traitsByID[trait.id] = trait
         }
 
+        let mutedTraits = existingTraits.filter { $0.deletedAt == nil && $0.state == .muted }
         var addedCount = 0
         var updatedCount = 0
 
@@ -350,26 +406,69 @@ public enum VoiceProfileMerger {
                 continue
             }
 
-            if var existing = traitsByKey[key] {
+            // Approximate muted-trait anti-resurrection check: keep muted state, update metadata only.
+            if let mutedMatch = mutedTraits.first(where: { muted in
+                VoiceTraitKeyNormalizer.areNearDuplicates(
+                    categoryA: candidate.category,
+                    titleA: candidate.title,
+                    guidanceA: candidate.guidance,
+                    categoryB: muted.category,
+                    titleB: muted.title,
+                    guidanceB: muted.guidance
+                )
+            }) {
+                var updatedMuted = traitsByKey[mutedMatch.traitKey] ?? mutedMatch
+                updatedMuted.evidenceCount = max(updatedMuted.evidenceCount, candidate.evidenceCount)
+                updatedMuted.confidence = candidate.confidence
+                updatedMuted.updatedAt = now
+                traitsByKey[updatedMuted.traitKey] = updatedMuted
+                traitsByID[updatedMuted.id] = updatedMuted
+                continue
+            }
+
+            let matchedKey: String?
+            if let explicitID = candidate.matchedTraitID, let byID = traitsByID[explicitID] {
+                matchedKey = byID.traitKey
+            } else if traitsByKey[key] != nil {
+                matchedKey = key
+            } else {
+                matchedKey = traitsByKey.values.first(where: { existing in
+                    VoiceTraitKeyNormalizer.areNearDuplicates(
+                        categoryA: candidate.category,
+                        titleA: candidate.title,
+                        guidanceA: candidate.guidance,
+                        categoryB: existing.category,
+                        titleB: existing.title,
+                        guidanceB: existing.guidance
+                    )
+                })?.traitKey
+            }
+
+            if let matchedKey, var existing = traitsByKey[matchedKey] {
                 if existing.state == .muted {
                     // Never automatically re-enable a trait that the user explicitly muted.
                     existing.evidenceCount = max(existing.evidenceCount, candidate.evidenceCount)
                     existing.confidence = candidate.confidence
                     existing.updatedAt = now
-                    traitsByKey[key] = existing
+                    traitsByKey[matchedKey] = existing
+                    traitsByID[existing.id] = existing
                 } else if existing.sourceOrigin == .userEdited {
                     // Preserve user-edited wording while updating metadata.
                     existing.evidenceCount = max(existing.evidenceCount, candidate.evidenceCount)
                     existing.updatedAt = now
-                    traitsByKey[key] = existing
+                    traitsByKey[matchedKey] = existing
+                    traitsByID[existing.id] = existing
                 } else {
                     existing.category = candidate.category
                     existing.title = candidate.title
                     existing.guidance = candidate.guidance
                     existing.evidenceCount = max(existing.evidenceCount, candidate.evidenceCount)
                     existing.confidence = candidate.confidence
+                    existing.canonicalTopic = candidate.canonicalTopic ?? existing.canonicalTopic
+                    existing.consolidationSource = candidate.matchedTraitID != nil ? "llm_matched" : "local_rule"
                     existing.updatedAt = now
-                    traitsByKey[key] = existing
+                    traitsByKey[matchedKey] = existing
+                    traitsByID[existing.id] = existing
                     updatedCount += 1
                 }
             } else {
@@ -390,9 +489,12 @@ public enum VoiceProfileMerger {
                     state: .active,
                     createdAt: now,
                     updatedAt: now,
-                    deletedAt: nil
+                    deletedAt: nil,
+                    canonicalTopic: candidate.canonicalTopic,
+                    consolidationSource: "local_rule"
                 )
                 traitsByKey[key] = created
+                traitsByID[created.id] = created
                 addedCount += 1
             }
         }

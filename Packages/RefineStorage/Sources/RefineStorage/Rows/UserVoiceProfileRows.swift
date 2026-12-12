@@ -84,6 +84,9 @@ struct UserVoiceTraitRow: Codable, FetchableRecord, PersistableRecord, Sendable 
     var updatedAt: String
     var deletedAt: String?
     var ckSystemFields: String?
+    var canonicalTopic: String?
+    var mergedIntoTraitID: String?
+    var consolidationSource: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -100,6 +103,9 @@ struct UserVoiceTraitRow: Codable, FetchableRecord, PersistableRecord, Sendable 
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
         case ckSystemFields = "ck_system_fields"
+        case canonicalTopic = "canonical_topic"
+        case mergedIntoTraitID = "merged_into_trait_id"
+        case consolidationSource = "consolidation_source"
     }
 
     func toDomain() -> UserVoiceTrait? {
@@ -121,7 +127,10 @@ struct UserVoiceTraitRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             state: parsedState,
             createdAt: createdAt,
             updatedAt: updatedAt,
-            deletedAt: deletedAt
+            deletedAt: deletedAt,
+            canonicalTopic: canonicalTopic,
+            mergedIntoTraitID: mergedIntoTraitID,
+            consolidationSource: consolidationSource
         )
     }
 
@@ -140,7 +149,10 @@ struct UserVoiceTraitRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             createdAt: trait.createdAt,
             updatedAt: trait.updatedAt,
             deletedAt: trait.deletedAt,
-            ckSystemFields: nil
+            ckSystemFields: nil,
+            canonicalTopic: trait.canonicalTopic,
+            mergedIntoTraitID: trait.mergedIntoTraitID,
+            consolidationSource: trait.consolidationSource
         )
     }
 }

@@ -5,6 +5,7 @@ public enum UsageLoopType: String, Codable, Sendable, CaseIterable, Equatable {
     case slow
     case probe
     case syntaxFix = "syntax_fix"
+    case consolidation
 
     public var title: String {
         switch self {
@@ -12,6 +13,7 @@ public enum UsageLoopType: String, Codable, Sendable, CaseIterable, Equatable {
         case .slow: "后台提炼 (Slow Loop)"
         case .probe: "连通性测试"
         case .syntaxFix: "语法纠错"
+        case .consolidation: "整理归纳"
         }
     }
 }

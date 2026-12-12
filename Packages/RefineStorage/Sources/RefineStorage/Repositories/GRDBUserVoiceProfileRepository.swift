@@ -183,34 +183,64 @@ public final class GRDBUserVoiceProfileRepository: UserVoiceProfileRepository, S
                 )
             }
 
-            let knowledgeRows = try Row.fetchAll(
+            let conceptRows = try Row.fetchAll(
                 db,
                 sql: """
-                SELECT kind, title, preferred_text, rationale, confidence
-                FROM knowledge_points
+                SELECT kind, COALESCE(title_zh, title) AS title, canonical_expression, rule_summary
+                FROM knowledge_concepts
                 WHERE deleted_at IS NULL
                   AND kind IN ('term', 'tone', 'glossary')
-                  AND (confidence IS NULL OR confidence >= 0.65)
-                ORDER BY updated_at DESC
-                LIMIT 80
+                ORDER BY is_pinned DESC, updated_at DESC
+                LIMIT 40
                 """
             )
-            let knowledge = knowledgeRows.compactMap { row -> VoicePositiveKnowledgeSample? in
+            var knowledge = conceptRows.compactMap { row -> VoicePositiveKnowledgeSample? in
                 guard let kind: String = row["kind"],
                       let title: String = row["title"],
-                      let preferredText: String = row["preferred_text"]
+                      let preferredText: String = row["canonical_expression"]
                 else {
                     return nil
                 }
-                let rationale: String? = row["rationale"]
-                let confidence: Double? = row["confidence"]
+                let rationale: String? = row["rule_summary"]
                 return VoicePositiveKnowledgeSample(
                     kind: kind,
                     title: title,
                     preferredText: preferredText,
                     rationale: rationale,
-                    confidence: confidence
+                    confidence: 1.0
                 )
+            }
+
+            if knowledge.isEmpty {
+                let knowledgeRows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT kind, title, preferred_text, rationale, confidence
+                    FROM knowledge_points
+                    WHERE deleted_at IS NULL
+                      AND kind IN ('term', 'tone', 'glossary')
+                      AND (confidence IS NULL OR confidence >= 0.65)
+                    ORDER BY updated_at DESC
+                    LIMIT 80
+                    """
+                )
+                knowledge = knowledgeRows.compactMap { row -> VoicePositiveKnowledgeSample? in
+                    guard let kind: String = row["kind"],
+                          let title: String = row["title"],
+                          let preferredText: String = row["preferred_text"]
+                    else {
+                        return nil
+                    }
+                    let rationale: String? = row["rationale"]
+                    let confidence: Double? = row["confidence"]
+                    return VoicePositiveKnowledgeSample(
+                        kind: kind,
+                        title: title,
+                        preferredText: preferredText,
+                        rationale: rationale,
+                        confidence: confidence
+                    )
+                }
             }
 
             let totalAdopted = try Self.countAdoptedRecords(db)
@@ -219,6 +249,118 @@ public final class GRDBUserVoiceProfileRepository: UserVoiceProfileRepository, S
                 positiveKnowledge: knowledge,
                 totalAdoptedCount: totalAdopted
             )
+        }
+    }
+
+    public func applyTraitConsolidation(
+        primaryTraitsToUpdate: [UserVoiceTrait],
+        redundantMerges: [VoiceTraitMergeReference],
+        summaryText: String,
+        at timestamp: String
+    ) async throws -> VoiceProfileSnapshot {
+        let updates = primaryTraitsToUpdate
+        let merges = redundantMerges
+        let summary = summaryText
+        let ts = timestamp
+
+        return try await pool.write { db in
+            let snapshot = try Self.ensureActiveSnapshot(db, now: ts)
+            for trait in updates {
+                var next = trait
+                next.updatedAt = ts
+                try UserVoiceTraitRow.fromDomain(next).save(db)
+            }
+            for merge in merges {
+                try db.execute(
+                    sql: """
+                    UPDATE user_voice_traits
+                    SET deleted_at = ?, merged_into_trait_id = ?, consolidation_source = 'llm_consolidated', updated_at = ?
+                    WHERE id = ? AND profile_id = ? AND deleted_at IS NULL
+                    """,
+                    arguments: [ts, merge.mergedIntoID, ts, merge.redundantID, snapshot.profile.id]
+                )
+            }
+            try db.execute(
+                sql: """
+                UPDATE user_voice_profiles
+                SET summary_text = ?, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL
+                """,
+                arguments: [summary, ts, snapshot.profile.id]
+            )
+            return try Self.ensureActiveSnapshot(db, now: ts)
+        }
+    }
+
+    public func updateSingleTrait(
+        _ trait: UserVoiceTrait,
+        summaryText: String,
+        at timestamp: String
+    ) async throws -> VoiceProfileSnapshot {
+        var nextTrait = trait
+        nextTrait.updatedAt = timestamp
+        let storedTrait = nextTrait
+        let summary = summaryText
+        let ts = timestamp
+
+        return try await pool.write { db in
+            let snapshot = try Self.ensureActiveSnapshot(db, now: ts)
+            try UserVoiceTraitRow.fromDomain(storedTrait).save(db)
+            try db.execute(
+                sql: """
+                UPDATE user_voice_profiles
+                SET summary_text = ?, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL
+                """,
+                arguments: [summary, ts, snapshot.profile.id]
+            )
+            return try Self.ensureActiveSnapshot(db, now: ts)
+        }
+    }
+
+    public func mergeTraits(
+        sourceTraitID: String,
+        into targetTraitID: String,
+        summaryText: String,
+        at timestamp: String
+    ) async throws -> VoiceProfileSnapshot {
+        guard sourceTraitID != targetTraitID else {
+            return try await loadSnapshot(now: timestamp)
+        }
+        return try await pool.write { db in
+            let snapshot = try Self.ensureActiveSnapshot(db, now: timestamp)
+            guard let sourceRow = try UserVoiceTraitRow
+                .filter(Column("id") == sourceTraitID && Column("profile_id") == snapshot.profile.id && Column("deleted_at") == nil)
+                .fetchOne(db),
+                  var targetRow = try UserVoiceTraitRow
+                    .filter(Column("id") == targetTraitID && Column("profile_id") == snapshot.profile.id && Column("deleted_at") == nil)
+                    .fetchOne(db)
+            else {
+                return snapshot
+            }
+
+            targetRow.evidenceCount += max(0, sourceRow.evidenceCount)
+            targetRow.consolidationSource = "user_manual"
+            targetRow.updatedAt = timestamp
+            try targetRow.save(db)
+
+            try db.execute(
+                sql: """
+                UPDATE user_voice_traits
+                SET deleted_at = ?, merged_into_trait_id = ?, consolidation_source = 'user_manual', updated_at = ?
+                WHERE id = ? AND profile_id = ? AND deleted_at IS NULL
+                """,
+                arguments: [timestamp, targetTraitID, timestamp, sourceTraitID, snapshot.profile.id]
+            )
+            try db.execute(
+                sql: """
+                UPDATE user_voice_profiles
+                SET summary_text = ?, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL
+                """,
+                arguments: [summaryText, timestamp, snapshot.profile.id]
+            )
+            return try Self.ensureActiveSnapshot(db, now: timestamp)
         }
     }
 

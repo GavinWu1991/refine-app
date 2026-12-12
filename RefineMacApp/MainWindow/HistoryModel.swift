@@ -220,6 +220,11 @@ final class HistoryModel {
     private(set) var copiedTag: String?
     private(set) var retryingIDs: Set<String> = []
     private(set) var reextractingIDs: Set<String> = []
+    private(set) var consolidatingRecordIDs: Set<String> = []
+    private(set) var isConsolidatingArchive = false
+    private(set) var archiveConsolidationProgress: ConsolidationProgress?
+    private(set) var archiveConsolidationNotice: String?
+    var isFullArchiveConsolidationConfirmPresented = false
     private(set) var actionError: String?
     var pendingHide: PendingHideAction?
 
@@ -227,6 +232,8 @@ final class HistoryModel {
 
     private let repository: any PolishRecordRepository
     private let knowledge: any KnowledgePointRepository
+    private let concepts: (any KnowledgeConceptRepository)?
+    private let consolidator: ConsolidateKnowledgeArchive?
     private let usageEvents: (any UsageEventRepository)?
     private let prepareBeforeFirstLoad: @Sendable () async -> Void
     private let onRetryExtraction: @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void
@@ -241,6 +248,8 @@ final class HistoryModel {
     private var hiddenDetailTask: Task<Void, Never>?
     private var openRecordTask: Task<Void, Never>?
     private var mutationTask: Task<Void, Never>?
+    private var consolidationTask: Task<Void, Never>?
+    private var singleConsolidationTasks: [String: Task<Void, Never>] = [:]
 
     private var hasLoadedOnce = false
     private var lastLoadedFilter = HistorySearchFilter()
@@ -248,6 +257,8 @@ final class HistoryModel {
     init(
         repository: any PolishRecordRepository,
         knowledge: any KnowledgePointRepository,
+        concepts: (any KnowledgeConceptRepository)? = nil,
+        consolidator: ConsolidateKnowledgeArchive? = nil,
         usageEvents: (any UsageEventRepository)? = nil,
         styleNamesProvider: @escaping @MainActor () -> [String: String] = { [:] },
         prepareBeforeFirstLoad: @escaping @Sendable () async -> Void = {},
@@ -256,6 +267,8 @@ final class HistoryModel {
     ) {
         self.repository = repository
         self.knowledge = knowledge
+        self.concepts = concepts
+        self.consolidator = consolidator
         self.usageEvents = usageEvents
         self.usageDashboard = UsageDashboardModel(
             repository: usageEvents,
@@ -464,15 +477,16 @@ final class HistoryModel {
             archivePhase = .loading
         }
         let needsPrepare = !hasLoadedOnce
-        archiveTask = Task { [weak self, knowledge, prepareBeforeFirstLoad] in
+        archiveTask = Task { [weak self, knowledge, concepts, prepareBeforeFirstLoad] in
             do {
                 if needsPrepare {
                     await prepareBeforeFirstLoad()
                 }
                 guard !Task.isCancelled else { return }
                 let archivePoints = try await knowledge.archivePoints()
+                let activeConcepts = (try? await concepts?.allActiveConcepts()) ?? []
                 guard !Task.isCancelled, let self else { return }
-                let built = KnowledgeArchive.build(from: archivePoints)
+                let built = KnowledgeArchive.build(from: archivePoints, concepts: activeConcepts)
                 self.archive = built
                 self.archivePhase = .loaded
 
@@ -818,6 +832,173 @@ final class HistoryModel {
             } catch {
                 guard !Task.isCancelled, let self, self.selectedHidden == .record(recordID) else { return }
                 self.hiddenRecordPoints = []
+            }
+        }
+    }
+
+    // MARK: - Archive Consolidation & Manual Curation
+
+    func consolidateArchive(scope: ConsolidationScope) {
+        guard let consolidator, !isConsolidatingArchive else { return }
+        consolidationTask?.cancel()
+        isConsolidatingArchive = true
+        archiveConsolidationProgress = nil
+        archiveConsolidationNotice = nil
+
+        let progressSink: @Sendable (ConsolidationProgress) -> Void = { [weak self] progress in
+            Task { @MainActor [weak self] in
+                self?.archiveConsolidationProgress = progress
+            }
+        }
+
+        consolidationTask = Task { [weak self, consolidator] in
+            let result = await consolidator.execute(scope: scope, onProgress: progressSink)
+            guard let self else { return }
+            self.isConsolidatingArchive = false
+            self.archiveConsolidationProgress = nil
+            switch result {
+            case .success(let summary):
+                if summary.processedCount == 0 {
+                    self.archiveConsolidationNotice = "当前没有需要重新整理的既有知识点。"
+                } else if summary.mode == .localFallback {
+                    self.archiveConsolidationNotice = "已完成本地规则重整：处理 \(summary.processedCount) 条记录，归纳 \(summary.mergedCount) 条归属（未启用模型语义归并）。"
+                } else {
+                    self.archiveConsolidationNotice = "整理完成：处理 \(summary.processedCount) 条记录，归并 \(summary.mergedCount) 条，新增 \(summary.createdConceptCount) 个概念。"
+                }
+                self.reloadArchive()
+            case .failure(let error):
+                if error is CancellationError || PolishFailure.isCancellation(error) {
+                    self.archiveConsolidationNotice = "已取消整理，已完成批次安全保留。"
+                    self.reloadArchive()
+                } else {
+                    self.archiveConsolidationNotice = "整理未能完成（\(userMessage(for: error))），已有记录保持不变。"
+                }
+            }
+        }
+    }
+
+    func cancelArchiveConsolidation() {
+        consolidationTask?.cancel()
+        consolidationTask = nil
+    }
+
+    func dismissArchiveConsolidationNotice() {
+        archiveConsolidationNotice = nil
+    }
+
+    func consolidateSingleRecord(recordID: String) {
+        guard let consolidator, !consolidatingRecordIDs.contains(recordID) else { return }
+        consolidatingRecordIDs.insert(recordID)
+        archiveConsolidationNotice = nil
+        singleConsolidationTasks[recordID]?.cancel()
+
+        singleConsolidationTasks[recordID] = Task { [weak self, consolidator] in
+            let result = await consolidator.execute(scope: .single(id: recordID))
+            guard let self else { return }
+            self.consolidatingRecordIDs.remove(recordID)
+            self.singleConsolidationTasks[recordID] = nil
+            switch result {
+            case .success(let summary):
+                if let targetTitle = summary.assignedClusterTitle, !targetTitle.isEmpty {
+                    self.archiveConsolidationNotice = "已重新整理该条记录并归入「\(targetTitle)」。"
+                } else {
+                    self.archiveConsolidationNotice = summary.mode == .localFallback
+                        ? "已完成该条记录的本地规则重新整理。"
+                        : "已完成该条记录的重新整理。"
+                }
+                self.reload()
+                self.reloadArchive()
+            case .failure(let error):
+                if error is CancellationError || PolishFailure.isCancellation(error) {
+                    self.archiveConsolidationNotice = "已取消该条记录的重新整理，原有归属保持不变。"
+                } else {
+                    self.archiveConsolidationNotice = "单条记录重新整理失败，原有知识点保持不变。"
+                }
+            }
+        }
+    }
+
+    func cancelSingleRecordConsolidation(recordID: String) {
+        singleConsolidationTasks[recordID]?.cancel()
+        singleConsolidationTasks[recordID] = nil
+        consolidatingRecordIDs.remove(recordID)
+    }
+
+    func mergeCluster(sourceConceptID: String, into targetConceptID: String) {
+        guard let concepts else { return }
+        Task { [weak self, concepts] in
+            do {
+                let ok = try await concepts.mergeConcepts(
+                    sourceConceptID: sourceConceptID,
+                    into: targetConceptID,
+                    at: Timestamp.string()
+                )
+                guard let self else { return }
+                if ok {
+                    self.archiveConsolidationNotice = "已合并知识点概念（手动锁定保护生效）。"
+                    self.reloadArchive()
+                }
+            } catch {
+                self?.actionError = userMessage(for: error)
+            }
+        }
+    }
+
+    func detachPoint(_ point: KnowledgePoint) {
+        guard let concepts else { return }
+        let now = Timestamp.string()
+        let canonical = KnowledgeNormalizer.canonicalKey(sourceSpan: point.sourceSpan, preferredText: point.preferredText)
+        let newConcept = KnowledgeConcept(
+            id: UUID().uuidString.lowercased(),
+            kind: point.kind,
+            canonicalKey: canonical.isEmpty ? point.preferredText.lowercased() : canonical,
+            title: point.title,
+            titleZh: point.titleZh,
+            canonicalExpression: point.preferredText,
+            canonicalExpressionZh: point.preferredZh,
+            ruleSummary: point.rationale,
+            ruleSummaryZh: point.rationaleZh,
+            source: "user_edited",
+            isPinned: false,
+            createdAt: now,
+            updatedAt: now
+        )
+        Task { [weak self, concepts] in
+            do {
+                let ok = try await concepts.detachPointToNewConcept(
+                    pointID: point.id,
+                    newConcept: newConcept,
+                    at: now
+                )
+                guard let self else { return }
+                if ok {
+                    self.archiveConsolidationNotice = "已将该例句移出并独立成簇。"
+                    self.reloadArchive(locating: point)
+                }
+            } catch {
+                self?.actionError = userMessage(for: error)
+            }
+        }
+    }
+
+    func togglePinConcept(cluster: KnowledgeCluster) {
+        guard let concepts, let conceptID = cluster.conceptID else { return }
+        Task { [weak self, concepts] in
+            do {
+                let ok = try await concepts.updateConceptMetadata(
+                    conceptID: conceptID,
+                    title: cluster.displayTitle ?? cluster.displayPreferred,
+                    titleZh: cluster.displayTitleZh,
+                    ruleSummary: cluster.rationale,
+                    ruleSummaryZh: cluster.rationaleZh,
+                    isPinned: !cluster.isPinned,
+                    at: Timestamp.string()
+                )
+                if ok {
+                    self?.reloadArchive()
+                }
+            } catch {
+                self?.actionError = userMessage(for: error)
             }
         }
     }

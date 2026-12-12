@@ -29,6 +29,7 @@ public final class DatabaseManager: Sendable {
         V6UserVoiceProfile.register(on: &migrator)
         V7UsageTelemetry.register(on: &migrator)
         V8BilingualKnowledgePoints.register(on: &migrator)
+        V9KnowledgeAndVoiceConsolidation.register(on: &migrator)
         if let targetMigration {
             try migrator.migrate(pool, upTo: targetMigration)
         } else {

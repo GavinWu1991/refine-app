@@ -1,5 +1,6 @@
 import Foundation
 import RefineCore
+import RefineStorage
 import RefineMacSystem
 @testable import RefineMacAppLib
 
@@ -17,6 +18,7 @@ enum RefineAppChecks {
         await onDeviceThreeMechanismRecognitionAndFallback()
         await displayChoiceDoesNotChangeOutboundOrStoredHistory()
         await habitRecommendationPreferencesAndBadge()
+        await knowledgeAndVoiceConsolidationEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -615,5 +617,131 @@ enum RefineAppChecks {
             now: now
         )
         expect(switchOffOpening.styleID == CandidatePreferences.default.defaultStyleID, "habit switch off ignores learned style")
+    }
+
+    private static func knowledgeAndVoiceConsolidationEndToEnd() async {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("refine-app-checks-\(UUID().uuidString)", isDirectory: true)
+        let dbURL = dir.appendingPathComponent("refine.sqlite")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        do {
+            let db = try DatabaseManager(databaseURL: dbURL)
+            let records = GRDBPolishRecordRepository(pool: db.pool)
+            let points = GRDBKnowledgePointRepository(pool: db.pool)
+            let concepts = GRDBKnowledgeConceptRepository(pool: db.pool)
+            let voiceRepo = GRDBUserVoiceProfileRepository(pool: db.pool)
+
+            let now = Timestamp.string()
+            let r1 = PolishRecord.pendingDraft(
+                sourceText: "thank you", polishedText: "thanks",
+                tone: .casual, targetLocale: nil, provider: .openai, model: "m",
+                sourceAppBundleID: "com.test", sourceAppName: "Test"
+            )
+            let r2 = PolishRecord.pendingDraft(
+                sourceText: "thank you", polishedText: "thanks so much",
+                tone: .casual, targetLocale: nil, provider: .openai, model: "m",
+                sourceAppBundleID: "com.test", sourceAppName: "Test"
+            )
+            _ = try await AdoptPolish(records: records).execute(r1, startExtraction: false)
+            _ = try await AdoptPolish(records: records).execute(r2, startExtraction: false)
+
+            let kp1 = KnowledgePoint(
+                id: "kp-app-1", polishRecordID: r1.id, kind: "phrasing", title: "Use thanks",
+                sourceSpan: "thank you", preferredText: "thanks", rationale: nil, confidence: 0.9,
+                schemaVersion: "1", extractorProvider: "openai", extractorModel: "m",
+                createdAt: now, updatedAt: now, deletedAt: nil
+            )
+            let kp2 = KnowledgePoint(
+                id: "kp-app-2", polishRecordID: r2.id, kind: "tone", title: "Use thanks so much",
+                sourceSpan: "thank you", preferredText: "thanks so much", rationale: nil, confidence: 0.9,
+                schemaVersion: "1", extractorProvider: "openai", extractorModel: "m",
+                createdAt: now, updatedAt: now, deletedAt: nil
+            )
+            try await points.insert([kp1, kp2])
+
+            // 1. Offline batch consolidation merges both thanks variants into 1 concept.
+            let archiveConsolidator = ConsolidateKnowledgeArchive(
+                records: records,
+                points: points,
+                concepts: concepts,
+                loadCredentials: { nil }
+            )
+            let batchResult = await archiveConsolidator.execute(scope: .incremental)
+            if case .success(let summary) = batchResult {
+                expect(summary.mode == .localFallback, "offline batch uses localFallback")
+                expect(summary.mergedCount == 2, "both points assigned")
+                expect(summary.createdConceptCount == 1, "1 canonical concept created for thanks variants")
+            } else {
+                expect(false, "offline batch consolidation failed")
+            }
+
+            // 2. Single-record consolidation isolates target record.
+            let singleResult = await archiveConsolidator.execute(scope: .single(id: r1.id))
+            if case .success(let summary) = singleResult {
+                expect(summary.processedCount == 1, "single record processed")
+            } else {
+                expect(false, "single record consolidation failed")
+            }
+
+            // 3. Manual detach protects point during subsequent full consolidation.
+            let detachedConcept = KnowledgeConcept(
+                id: "c-detached", kind: "phrasing", canonicalKey: "thanks-manual",
+                title: "Manual Thanks", canonicalExpression: "thanks",
+                source: "user_edited", isPinned: true, createdAt: now, updatedAt: now
+            )
+            let detached = try await concepts.detachPointToNewConcept(pointID: "kp-app-1", newConcept: detachedConcept, at: now)
+            expect(detached, "detached kp-app-1 to manual concept")
+            _ = await archiveConsolidator.execute(scope: .full)
+            let afterFull = try await points.points(recordID: r1.id)
+            expect(afterFull.first?.conceptID == "c-detached" && afterFull.first?.assignmentSource == "user_manual", "user_manual point survives full re-org")
+
+            // 4. Voice trait batch offline dedup + single-trait fallback + manual merge.
+            let snap = try await voiceRepo.loadSnapshot(now: now)
+            let vt1 = UserVoiceTrait(
+                id: "vt-1", profileID: snap.profile.id, category: .stylisticPreference, traitKey: "k1",
+                title: "Use brief greetings", guidance: "Keep greetings concise",
+                evidenceCount: 3, confidence: 0.9, sourceOrigin: .synthesized, state: .active,
+                createdAt: now, updatedAt: now
+            )
+            let vt2 = UserVoiceTrait(
+                id: "vt-2", profileID: snap.profile.id, category: .registerStance, traitKey: "k2",
+                title: "Prefer concise brief greetings", guidance: "Keep greetings concise",
+                evidenceCount: 2, confidence: 0.85, sourceOrigin: .synthesized, state: .active,
+                createdAt: now, updatedAt: now
+            )
+            let vtMuted = UserVoiceTrait(
+                id: "vt-m", profileID: snap.profile.id, category: .registerStance, traitKey: "km",
+                title: "Avoid emojis", guidance: "Do not use emojis",
+                evidenceCount: 4, confidence: 0.9, sourceOrigin: .synthesized, state: .muted,
+                createdAt: now, updatedAt: now
+            )
+            _ = try await voiceRepo.saveSynthesisResult(profile: snap.profile, traits: [vt1, vt2, vtMuted], at: now)
+
+            let synthesizer = SynthesizeUserVoiceProfile(repository: voiceRepo, loadCredentials: { nil })
+            let voiceConsolidator = ConsolidateVoiceTraits(
+                repository: voiceRepo,
+                synthesizer: synthesizer,
+                loadCredentials: { nil }
+            )
+            let voiceBatchOutcome = await voiceConsolidator.execute(scope: .incremental)
+            if case .updated(let updatedSnap, let summary) = voiceBatchOutcome {
+                expect(summary.mode == .localFallback, "voice batch offline uses localFallback")
+                expect(summary.mergedCount == 1, "merged 1 duplicate trait")
+                expect(updatedSnap.activeTraits.count == 1, "1 active trait remains")
+                expect(updatedSnap.mutedTraits.count == 1, "muted trait preserved")
+            } else {
+                expect(false, "voice batch offline consolidation failed")
+            }
+
+            let singleTraitOutcome = await voiceConsolidator.execute(scope: .single(id: "vt-1"))
+            if case .updated(_, let summary) = singleTraitOutcome {
+                expect(summary.processedCount == 1, "single trait processed")
+            } else {
+                expect(false, "single trait offline fallback failed")
+            }
+        } catch {
+            expect(false, "knowledgeAndVoiceConsolidationEndToEnd threw \(error)")
+        }
     }
 }

@@ -22,6 +22,7 @@ enum RefineStorageChecks {
             try await v7UsageTelemetryAndPerformance()
             try await v8BilingualKnowledgeAndAdvancedSearch()
             try await syntaxFixRecordIsSearchable()
+            try await v9KnowledgeAndVoiceConsolidation()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -1413,4 +1414,73 @@ private func syntaxFixRecordIsSearchable() async throws {
 
     let hits = try await records.search("syntaxfixneedle", limit: 10)
     expect(hits.map(\.id) == [adopted.id], "syntax fix record is searchable without a new migration")
+}
+
+private func v9KnowledgeAndVoiceConsolidation() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-tests-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let concepts = GRDBKnowledgeConceptRepository(pool: manager.pool)
+    let pointsRepo = GRDBKnowledgePointRepository(pool: manager.pool)
+    let now = Timestamp.string()
+
+    let c1 = KnowledgeConcept(
+        id: "concept-1",
+        kind: "phrasing",
+        canonicalKey: "thanks",
+        title: "Use concise thanks",
+        titleZh: "用 thanks 替代 thank you",
+        canonicalExpression: "thanks",
+        source: "auto_rule",
+        isPinned: false,
+        createdAt: now,
+        updatedAt: now
+    )
+    let c2 = KnowledgeConcept(
+        id: "concept-2",
+        kind: "phrasing",
+        canonicalKey: "thanks a lot",
+        title: "Use thanks a lot",
+        titleZh: "使用 thanks a lot",
+        canonicalExpression: "thanks a lot",
+        source: "auto_rule",
+        isPinned: false,
+        createdAt: now,
+        updatedAt: now
+    )
+    try await concepts.upsertConcept(c1)
+    try await concepts.upsertConcept(c2)
+
+    let p1 = KnowledgePoint(
+        id: "p-1", polishRecordID: "r-1", kind: "phrasing", title: "thanks",
+        sourceSpan: "thank you", preferredText: "thanks", rationale: nil, confidence: 0.9,
+        schemaVersion: "2", extractorProvider: "openai", extractorModel: "m",
+        createdAt: now, updatedAt: now, deletedAt: nil,
+        conceptID: "concept-1", canonicalKey: "thanks", assignmentSource: "llm_matched"
+    )
+    let p2 = KnowledgePoint(
+        id: "p-2", polishRecordID: "r-2", kind: "phrasing", title: "thanks so much",
+        sourceSpan: "thank you", preferredText: "thanks so much", rationale: nil, confidence: 0.9,
+        schemaVersion: "2", extractorProvider: "openai", extractorModel: "m",
+        createdAt: now, updatedAt: now, deletedAt: nil,
+        conceptID: "concept-2", canonicalKey: "thanks", assignmentSource: "local_normalizer"
+    )
+    try await pointsRepo.insert([p1, p2])
+
+    let recalled = try await concepts.recallCandidateConcepts(forQueryText: "thank you so much", limit: 5)
+    expect(!recalled.isEmpty, "recalled candidate concepts")
+
+    let merged = try await concepts.mergeConcepts(sourceConceptID: "concept-2", into: "concept-1", at: now)
+    expect(merged, "mergeConcepts succeeded")
+    let active = try await concepts.allActiveConcepts()
+    expect(active.map(\.id) == ["concept-1"], "only target concept remains active")
+
+    let stored = try await pointsRepo.archivePoints()
+    expect(stored.allSatisfy { $0.conceptID == "concept-1" && $0.assignmentSource == "user_manual" }, "points reassigned and marked user_manual")
+
+    let ungrouped = try await pointsRepo.ungroupedOrSingletonPoints(includeAll: true)
+    expect(ungrouped.isEmpty, "user_manual points excluded from automatic re-org")
 }

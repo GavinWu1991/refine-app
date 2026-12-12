@@ -46,15 +46,32 @@ jobs:
           COS_BUCKET: ${{ vars.TENCENT_WEB_BUCKET }}
           COS_REGION: ${{ vars.TENCENT_REGION }}
         run: |
-          coscli config set --secret_id "$COS_SECRET_ID" --secret_key "$COS_SECRET_KEY"
-          coscli config add --init-skip=true -b "$COS_BUCKET" -r "$COS_REGION"
+          if [ -z "$COS_SECRET_ID" ] || [ -z "$COS_SECRET_KEY" ] || [ -z "$COS_BUCKET" ] || [ -z "$COS_REGION" ]; then
+            echo "❌ 缺少 COS 配置（请检查 TENCENT_SECRET_ID / TENCENT_SECRET_KEY / TENCENT_WEB_BUCKET / TENCENT_REGION）。" >&2
+            exit 1
+          fi
+
+          cat <<EOF > "$HOME/.cos.yaml"
+          cos:
+            base:
+              secretid: ${COS_SECRET_ID}
+              secretkey: ${COS_SECRET_KEY}
+              sessiontoken: ""
+              protocol: https
+            buckets:
+              - name: ${COS_BUCKET}
+                alias: ${COS_BUCKET}
+                region: ${COS_REGION}
+                endpoint: cos.${COS_REGION}.myqcloud.com
+          EOF
+          chmod 600 "$HOME/.cos.yaml"
 
           # 先同步带哈希的静态资源（1 年长缓存）
-          coscli sync ./official-website/dist/ "cos://${COS_BUCKET}/" --delete \
+          coscli sync ./official-website/dist/ "cos://${COS_BUCKET}/" -r --delete \
             --exclude ".*\.html$" \
-            --headers "Cache-Control:public, max-age=31536000, immutable"
+            --meta "Cache-Control:public, max-age=31536000, immutable"
 
           # 再同步 HTML 页面（5 分钟短缓存，保证发版更新及时可见）
-          coscli sync ./official-website/dist/ "cos://${COS_BUCKET}/" \
+          coscli sync ./official-website/dist/ "cos://${COS_BUCKET}/" -r \
             --include ".*\.html$" \
-            --headers "Content-Type:text/html; charset=utf-8#Cache-Control:public, max-age=300"
+            --meta "Content-Type:text/html; charset=utf-8#Cache-Control:public, max-age=300"

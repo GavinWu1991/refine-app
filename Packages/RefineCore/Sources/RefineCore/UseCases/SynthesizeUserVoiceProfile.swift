@@ -116,6 +116,7 @@ public struct SynthesizeUserVoiceProfile: Sendable {
         do {
             let output = try await client.synthesize(
                 bundle: redactedBundle,
+                existingTraits: snapshot.traits,
                 credentials: resolved.credentials,
                 policy: validationPolicy
             )
