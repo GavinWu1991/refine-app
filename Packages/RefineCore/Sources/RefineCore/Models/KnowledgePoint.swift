@@ -19,6 +19,9 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
     public var updatedAt: String
     public var deletedAt: String?
     public var deletionCause: String?
+    public var conceptID: String?
+    public var canonicalKey: String?
+    public var assignmentSource: String?
 
     public var hasBilingualDetails: Bool {
         let fields = [titleZh, preferredZh, rationaleZh]
@@ -48,7 +51,10 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
         createdAt: String,
         updatedAt: String,
         deletedAt: String?,
-        deletionCause: String? = nil
+        deletionCause: String? = nil,
+        conceptID: String? = nil,
+        canonicalKey: String? = nil,
+        assignmentSource: String? = nil
     ) {
         self.id = id
         self.polishRecordID = polishRecordID
@@ -68,5 +74,8 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
         self.deletionCause = deletionCause
+        self.conceptID = conceptID
+        self.canonicalKey = canonicalKey
+        self.assignmentSource = assignmentSource
     }
 }

@@ -2,6 +2,7 @@ import Foundation
 
 public enum VoiceProfileSchema {
     public static let version = "1"
+    public static let acceptedVersions: Set<String> = ["1", "2"]
     public static let name = "refine_user_voice_profile"
 
     public static func schemaObject() -> [String: Any] { [
@@ -28,6 +29,8 @@ public enum VoiceProfileSchema {
                         "evidence_count",
                         "confidence",
                         "is_grammatical_error_risk",
+                        "matched_trait_id",
+                        "canonical_topic",
                     ],
                     "properties": [
                         "category": [
@@ -44,6 +47,8 @@ public enum VoiceProfileSchema {
                         "evidence_count": ["type": "integer"],
                         "confidence": ["type": "number"],
                         "is_grammatical_error_risk": ["type": "boolean"],
+                        "matched_trait_id": ["type": "string"],
+                        "canonical_topic": ["type": "string"],
                     ],
                 ],
             ],
@@ -66,6 +71,8 @@ public enum VoiceProfileSchema {
     - Only emit traits that recur stably across multiple distinct accepted messages; set evidence_count to the number of supporting distinct messages (integer >= 1) and confidence in [0, 1].
     - Keep each title concise and each guidance short, concrete, and actionable.
     - Keep compact_prompt_summary concise (under 800 characters).
+    - If existing traits are provided, reuse matched_trait_id when semantically equivalent (otherwise "") and provide a concise canonical_topic slug.
+    - NEVER emit or re-introduce any trait semantically equivalent to the provided Muted traits.
     """
 
     public static let systemWithInlineSchema = """
@@ -81,14 +88,37 @@ public enum VoiceProfileSchema {
           "guidance": "concise actionable style guidance",
           "evidence_count": 3,
           "confidence": 0.8,
-          "is_grammatical_error_risk": false
+          "is_grammatical_error_risk": false,
+          "matched_trait_id": "",
+          "canonical_topic": "concise-topic-slug"
         }
       ]
     }
     """
 
-    public static func userMessage(from bundle: VoiceSynthesisSampleBundle) -> String {
+    public static func userMessage(
+        from bundle: VoiceSynthesisSampleBundle,
+        existingTraits: [UserVoiceTrait] = []
+    ) -> String {
         var lines: [String] = []
+        let activeOrEdited = existingTraits.filter { $0.deletedAt == nil && $0.state != .muted }
+        let muted = existingTraits.filter { $0.deletedAt == nil && $0.state == .muted }
+
+        if !activeOrEdited.isEmpty {
+            lines.append("Existing active/pinned traits (reuse matched_trait_id if semantically equivalent; otherwise use \"\"):")
+            for trait in activeOrEdited.prefix(12) {
+                lines.append("- id=\(trait.id) | category=\(trait.category.rawValue) | title=\(trait.title) | guidance=\(trait.guidance)")
+            }
+            lines.append("")
+        }
+        if !muted.isEmpty {
+            lines.append("Muted traits (NEVER emit or re-introduce anything semantically equivalent to these):")
+            for trait in muted.prefix(10) {
+                lines.append("- category=\(trait.category.rawValue) | title=\(trait.title) | guidance=\(trait.guidance)")
+            }
+            lines.append("")
+        }
+
         lines.append("Accepted polished messages (total adopted count: \(bundle.totalAdoptedCount), sample slice: \(bundle.samples.count)):")
         for (index, sample) in bundle.samples.enumerated() {
             let dateTag = sample.adoptedAt ?? "unknown"

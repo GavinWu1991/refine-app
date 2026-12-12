@@ -12,6 +12,8 @@ public struct KnowledgeClusterID: Hashable, Sendable {
 
 public struct KnowledgeCluster: Sendable, Equatable, Identifiable {
     public var id: KnowledgeClusterID { KnowledgeClusterID(kind: kind, foldKey: foldKey) }
+    public var conceptID: String?
+    public var isPinned: Bool
     public var kind: String
     public var foldKey: String
     public var displayTitle: String?
@@ -31,6 +33,8 @@ public struct KnowledgeCluster: Sendable, Equatable, Identifiable {
     public init(
         kind: String,
         foldKey: String,
+        conceptID: String? = nil,
+        isPinned: Bool = false,
         displayTitle: String? = nil,
         displayTitleZh: String? = nil,
         displayPreferred: String,
@@ -43,6 +47,8 @@ public struct KnowledgeCluster: Sendable, Equatable, Identifiable {
     ) {
         self.kind = kind
         self.foldKey = foldKey
+        self.conceptID = conceptID
+        self.isPinned = isPinned
         self.displayTitle = displayTitle
         self.displayTitleZh = displayTitleZh
         self.displayPreferred = displayPreferred
@@ -101,48 +107,83 @@ public struct KnowledgeArchive: Sendable, Equatable {
     )
 
     public static func foldKey(for preferredText: String) -> String {
-        preferredText
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-            .lowercased()
+        KnowledgeNormalizer.canonicalKey(sourceSpan: nil, preferredText: preferredText)
     }
 
-    public static func build(from points: [KnowledgePoint]) -> KnowledgeArchive {
-        var grouped: [KnowledgeClusterID: [KnowledgePoint]] = [:]
+    public static func build(
+        from points: [KnowledgePoint],
+        concepts: [KnowledgeConcept] = []
+    ) -> KnowledgeArchive {
+        let activeConcepts = Dictionary(
+            uniqueKeysWithValues: concepts.filter { $0.deletedAt == nil }.map { ($0.id, $0) }
+        )
+
+        enum GroupingKey: Hashable {
+            case concept(String)
+            case normalized(kindGroup: String, canonicalKey: String)
+        }
+
+        var grouped: [GroupingKey: [KnowledgePoint]] = [:]
         var pointsByKind: [String: [KnowledgePoint]] = [:]
 
-        for point in points {
-            let key = foldKey(for: point.preferredText)
-            guard !key.isEmpty else { continue }
-            let clusterID = KnowledgeClusterID(kind: point.kind, foldKey: key)
-            grouped[clusterID, default: []].append(point)
+        for point in points where point.deletedAt == nil {
+            if let cid = point.conceptID, activeConcepts[cid] != nil {
+                grouped[.concept(cid), default: []].append(point)
+            } else {
+                let rawKey = point.canonicalKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = (rawKey?.isEmpty == false ? rawKey! : KnowledgeNormalizer.canonicalKey(
+                    sourceSpan: point.sourceSpan,
+                    preferredText: point.preferredText
+                ))
+                guard !key.isEmpty else { continue }
+                let kindGroup = KnowledgeNormalizer.normalizedKindGroup(for: point.kind)
+                grouped[.normalized(kindGroup: kindGroup, canonicalKey: key), default: []].append(point)
+            }
             pointsByKind[point.kind, default: []].append(point)
         }
 
         var builtClusters: [KnowledgeCluster] = []
         builtClusters.reserveCapacity(grouped.count)
 
-        for (clusterID, rawMembers) in grouped {
+        for (groupKey, rawMembers) in grouped {
             let sortedMembers = rawMembers.sorted { lhs, rhs in
                 if lhs.createdAt != rhs.createdAt {
                     return lhs.createdAt > rhs.createdAt
                 }
                 return lhs.id > rhs.id
             }
-            let displayPreferred = sortedMembers[0].preferredText
-            let displayTitle = sortedMembers.first(where: { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.title
-            let displayTitleZh = selectFirstNonEmpty(from: sortedMembers, keyPath: \.titleZh)
-            let displayPreferredZh = selectFirstNonEmpty(from: sortedMembers, keyPath: \.preferredZh)
+
+            let matchedConcept: KnowledgeConcept?
+            let resolvedFoldKey: String
+            switch groupKey {
+            case .concept(let cid):
+                matchedConcept = activeConcepts[cid]
+                resolvedFoldKey = matchedConcept?.canonicalKey ?? cid
+            case .normalized(_, let key):
+                matchedConcept = nil
+                resolvedFoldKey = key
+            }
+
+            let resolvedKind = matchedConcept?.kind ?? dominantKind(from: sortedMembers)
+            let displayPreferred = matchedConcept?.canonicalExpression ?? sortedMembers[0].preferredText
+            let displayTitle = matchedConcept?.title
+                ?? sortedMembers.first(where: { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.title
+            let displayTitleZh = matchedConcept?.titleZh
+                ?? selectFirstNonEmpty(from: sortedMembers, keyPath: \.titleZh)
+            let displayPreferredZh = matchedConcept?.canonicalExpressionZh
+                ?? selectFirstNonEmpty(from: sortedMembers, keyPath: \.preferredZh)
             let recordIDs = Set(sortedMembers.compactMap { point -> String? in
                 guard let id = point.polishRecordID, !id.isEmpty else { return nil }
                 return id
             })
-            let bestRationale = selectRationale(from: sortedMembers)
-            let bestRationaleZh = selectRationaleZh(from: sortedMembers)
+            let bestRationale = matchedConcept?.ruleSummary ?? selectRationale(from: sortedMembers)
+            let bestRationaleZh = matchedConcept?.ruleSummaryZh ?? selectRationaleZh(from: sortedMembers)
+
             builtClusters.append(KnowledgeCluster(
-                kind: clusterID.kind,
-                foldKey: clusterID.foldKey,
+                kind: resolvedKind,
+                foldKey: resolvedFoldKey,
+                conceptID: matchedConcept?.id,
+                isPinned: matchedConcept?.isPinned ?? false,
                 displayTitle: displayTitle,
                 displayTitleZh: displayTitleZh,
                 displayPreferred: displayPreferred,
@@ -156,6 +197,9 @@ public struct KnowledgeArchive: Sendable, Equatable {
         }
 
         builtClusters.sort { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned && !rhs.isPinned
+            }
             if lhs.frequency != rhs.frequency {
                 return lhs.frequency > rhs.frequency
             }
@@ -187,6 +231,19 @@ public struct KnowledgeArchive: Sendable, Equatable {
         return KnowledgeArchive(clusters: builtClusters, summaries: summaries)
     }
 
+    private static func dominantKind(from sortedMembers: [KnowledgePoint]) -> String {
+        var counts: [String: Int] = [:]
+        for member in sortedMembers {
+            counts[member.kind, default: 0] += 1
+        }
+        return sortedMembers.max { lhs, rhs in
+            let lc = counts[lhs.kind, default: 0]
+            let rc = counts[rhs.kind, default: 0]
+            if lc != rc { return lc < rc }
+            return lhs.createdAt < rhs.createdAt
+        }?.kind ?? sortedMembers[0].kind
+    }
+
     public func filtered(by kind: String?) -> [KnowledgeCluster] {
         guard let kind, !kind.isEmpty else { return clusters }
         return clusters.filter { $0.kind == kind }
@@ -197,13 +254,18 @@ public struct KnowledgeArchive: Sendable, Equatable {
     }
 
     public func cluster(containing point: KnowledgePoint) -> KnowledgeCluster? {
-        let key = Self.foldKey(for: point.preferredText)
+        if let cid = point.conceptID,
+           let match = clusters.first(where: { $0.conceptID == cid && $0.members.contains(where: { $0.id == point.id }) }) {
+            return match
+        }
+        let key = point.canonicalKey ?? Self.foldKey(for: point.preferredText)
         guard !key.isEmpty else { return nil }
-        let targetID = KnowledgeClusterID(kind: point.kind, foldKey: key)
-        guard let match = clusters.first(where: { $0.id == targetID }),
-              match.members.contains(where: { $0.id == point.id })
-        else { return nil }
-        return match
+        if let match = clusters.first(where: {
+            $0.foldKey == key && $0.members.contains(where: { $0.id == point.id })
+        }) {
+            return match
+        }
+        return clusters.first(where: { $0.members.contains(where: { $0.id == point.id }) })
     }
 
     private static func selectRationale(from sortedMembers: [KnowledgePoint]) -> String? {

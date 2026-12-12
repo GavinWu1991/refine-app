@@ -121,6 +121,9 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
     var updatedAt: String
     var deletedAt: String?
     var deletionCause: String?
+    var conceptID: String?
+    var canonicalKey: String?
+    var assignmentSource: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -141,6 +144,9 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
         case updatedAt = "updated_at"
         case deletedAt = "deleted_at"
         case deletionCause = "deletion_cause"
+        case conceptID = "concept_id"
+        case canonicalKey = "canonical_key"
+        case assignmentSource = "assignment_source"
     }
 
     func toDomain() -> KnowledgePoint {
@@ -162,7 +168,10 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             createdAt: createdAt,
             updatedAt: updatedAt,
             deletedAt: deletedAt,
-            deletionCause: deletionCause
+            deletionCause: deletionCause,
+            conceptID: conceptID,
+            canonicalKey: canonicalKey,
+            assignmentSource: assignmentSource
         )
     }
 
@@ -185,7 +194,10 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             createdAt: point.createdAt,
             updatedAt: point.updatedAt,
             deletedAt: point.deletedAt,
-            deletionCause: point.deletionCause
+            deletionCause: point.deletionCause,
+            conceptID: point.conceptID,
+            canonicalKey: point.canonicalKey,
+            assignmentSource: point.assignmentSource
         )
     }
 }

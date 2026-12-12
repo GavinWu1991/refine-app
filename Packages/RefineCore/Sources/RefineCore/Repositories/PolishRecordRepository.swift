@@ -30,6 +30,62 @@ public protocol PolishRecordRepository: Sendable {
     func failStaleExtractions(olderThan timestamp: String, at now: String) async throws
 }
 
+public struct KnowledgePointAssignmentUpdate: Sendable, Equatable {
+    public var pointID: String
+    public var canonicalKey: String
+    public var assignmentSource: String
+
+    public init(pointID: String, canonicalKey: String, assignmentSource: String) {
+        self.pointID = pointID
+        self.canonicalKey = canonicalKey
+        self.assignmentSource = assignmentSource
+    }
+}
+
+public struct KnowledgePointConceptAssignment: Sendable, Equatable {
+    public var pointID: String
+    public var conceptID: String
+    public var canonicalKey: String
+    public var source: String
+
+    public init(pointID: String, conceptID: String, canonicalKey: String, source: String) {
+        self.pointID = pointID
+        self.conceptID = conceptID
+        self.canonicalKey = canonicalKey
+        self.source = source
+    }
+}
+
+public protocol KnowledgeConceptRepository: Sendable {
+    func allActiveConcepts() async throws -> [KnowledgeConcept]
+    func recallCandidateConcepts(forQueryText text: String, limit: Int) async throws -> [KnowledgeConcept]
+    func upsertConcept(_ concept: KnowledgeConcept) async throws
+    func applyConsolidationBatch(
+        conceptsToUpsert: [KnowledgeConcept],
+        assignments: [KnowledgePointConceptAssignment],
+        at timestamp: String
+    ) async throws
+    func mergeConcepts(
+        sourceConceptID: String,
+        into targetConceptID: String,
+        at timestamp: String
+    ) async throws -> Bool
+    func detachPointToNewConcept(
+        pointID: String,
+        newConcept: KnowledgeConcept,
+        at timestamp: String
+    ) async throws -> Bool
+    func updateConceptMetadata(
+        conceptID: String,
+        title: String,
+        titleZh: String?,
+        ruleSummary: String?,
+        ruleSummaryZh: String?,
+        isPinned: Bool,
+        at timestamp: String
+    ) async throws -> Bool
+}
+
 public protocol KnowledgePointRepository: Sendable {
     func insert(_ points: [KnowledgePoint]) async throws
     func points(recordID: String) async throws -> [KnowledgePoint]
@@ -37,6 +93,19 @@ public protocol KnowledgePointRepository: Sendable {
     func hidePoint(id: String, at timestamp: String) async throws -> Bool
     func restorePoint(id: String, at timestamp: String) async throws -> Bool
     func userHiddenPoints() async throws -> [KnowledgePoint]
+    func updatePointCanonicalFields(updates: [KnowledgePointAssignmentUpdate], at timestamp: String) async throws
+    func ungroupedOrSingletonPoints(includeAll: Bool) async throws -> [KnowledgePoint]
+}
+
+public extension KnowledgePointRepository {
+    func updatePointCanonicalFields(updates: [KnowledgePointAssignmentUpdate], at timestamp: String) async throws {}
+    func ungroupedOrSingletonPoints(includeAll: Bool) async throws -> [KnowledgePoint] {
+        let all = try await archivePoints().filter { $0.assignmentSource != "user_manual" }
+        if includeAll {
+            return all
+        }
+        return all.filter { $0.conceptID == nil }
+    }
 }
 
 public extension PolishRecordRepository {

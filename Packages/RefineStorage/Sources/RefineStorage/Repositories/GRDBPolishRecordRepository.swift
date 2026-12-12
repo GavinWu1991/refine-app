@@ -549,4 +549,46 @@ public final class GRDBKnowledgePointRepository: KnowledgePointRepository, Senda
                 .map { $0.toDomain() }
         }
     }
+
+    public func updatePointCanonicalFields(
+        updates: [KnowledgePointAssignmentUpdate],
+        at timestamp: String
+    ) async throws {
+        guard !updates.isEmpty else { return }
+        let items = updates
+        let ts = timestamp
+        try await pool.write { db in
+            for item in items {
+                try db.execute(
+                    sql: """
+                    UPDATE knowledge_points
+                    SET canonical_key = ?, assignment_source = ?, updated_at = ?
+                    WHERE id = ? AND deleted_at IS NULL
+                    """,
+                    arguments: [item.canonicalKey, item.assignmentSource, ts, item.pointID]
+                )
+            }
+        }
+    }
+
+    public func ungroupedOrSingletonPoints(includeAll: Bool) async throws -> [KnowledgePoint] {
+        try await pool.read { db in
+            let all = try KnowledgePointRow
+                .filter(sql: "deleted_at IS NULL AND COALESCE(assignment_source, '') != 'user_manual'")
+                .order(Column("created_at").desc, Column("id").desc)
+                .fetchAll(db)
+                .map { $0.toDomain() }
+            if includeAll {
+                return all
+            }
+            let countsByConcept = Dictionary(
+                grouping: all.compactMap(\.conceptID),
+                by: { $0 }
+            ).mapValues(\.count)
+            return all.filter { point in
+                guard let cid = point.conceptID else { return true }
+                return (countsByConcept[cid] ?? 0) <= 1
+            }
+        }
+    }
 }

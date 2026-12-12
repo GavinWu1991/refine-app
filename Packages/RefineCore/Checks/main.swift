@@ -61,6 +61,7 @@ enum RefineCoreChecks {
         await runFastLoopLatencyChecks()
         runSmartModelRoutingChecks()
         runSceneToneAndSkipChecks()
+        await runConsolidationChecks()
         print("RefineCore checks passed")
     }
 }
@@ -1220,13 +1221,13 @@ private func knowledgeArchiveFoldingAndClusters() {
     expect(filtered.count == 1 && filtered[0].kind == "glossary", "filter narrows cluster list")
     expect(archive.summaries.first { $0.kind == "phrasing" }?.pointCount == 5, "filtering does not change summaries")
 
-    // Punctuation difference creates a distinct cluster
+    // Punctuation difference normalizes into the same cluster (027 KnowledgeNormalizer)
     let pPeriod = makeArchivePoint(
         id: "p-period", recordID: r4, kind: "phrasing", preferred: "use we.",
         createdAt: "2026-11-28T10:08:00Z"
     )
     let withPeriod = KnowledgeArchive.build(from: [pR3UseWe, pPeriod])
-    expect(withPeriod.clusters.count == 2, "use we and use we. are separate clusters")
+    expect(withPeriod.clusters.count == 1, "use we and use we. normalize into the same cluster")
 }
 
 private func candidateAnchorPlacementRules() {

@@ -58,6 +58,18 @@ struct VoiceProfileSettingsView: View {
         } message: {
             Text("将清空当前提炼的所有表达特征与摘要，并重新设定自动学习起点。您原有的历史润色记录与薄弱点档案将 100% 完整保留。")
         }
+        .confirmationDialog(
+            "全量重提并去重整理表达特征？",
+            isPresented: $model.isFullTraitConsolidationConfirmPresented,
+            titleVisibility: .visible
+        ) {
+            Button("全量重提并整理") {
+                model.consolidateTraits(scope: .full)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将基于最新已采纳样本重新提炼并去重合并重复特征；您手动编辑、置顶和暂停使用的特征均会被完整保护。")
+        }
     }
 
     // MARK: - Top Master Card
@@ -119,6 +131,36 @@ struct VoiceProfileSettingsView: View {
 
                 Spacer(minLength: 8)
 
+                if model.isConsolidatingTraits {
+                    Button {
+                        model.cancelTraitConsolidation()
+                    } label: {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("整理中 · 取消")
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                } else {
+                    Menu {
+                        Button("去重整理既有特征（推荐）") {
+                            model.consolidateTraits(scope: .incremental)
+                        }
+                        Button("全量重提并去重…") {
+                            model.isFullTraitConsolidationConfirmPresented = true
+                        }
+                    } label: {
+                        Label("重新整理特征", systemImage: "wand.and.stars")
+                    } primaryAction: {
+                        model.consolidateTraits(scope: .incremental)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .disabled(model.isSynthesizing)
+                }
+
                 Button {
                     model.refreshNow()
                 } label: {
@@ -132,7 +174,7 @@ struct VoiceProfileSettingsView: View {
                 }
                 .buttonStyle(.glass)
                 .controlSize(.small)
-                .disabled(model.isSynthesizing)
+                .disabled(model.isSynthesizing || model.isConsolidatingTraits)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -235,6 +277,36 @@ struct VoiceProfileSettingsView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: GlassMetrics.controlSpacing) {
+                if model.consolidatingTraitIDs.contains(trait.id) {
+                    Button("取消整理") {
+                        model.cancelSingleTraitConsolidation(traitID: trait.id)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                } else {
+                    Button("重新整理此条") {
+                        model.consolidateSingleTrait(traitID: trait.id)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .disabled(isMuted)
+                }
+
+                let mergeTargets = (model.snapshot?.traits ?? []).filter {
+                    $0.id != trait.id && $0.deletedAt == nil && $0.state != .muted
+                }
+                if !isMuted && !mergeTargets.isEmpty {
+                    Menu("合并到…") {
+                        ForEach(mergeTargets) { target in
+                            Button(target.title) {
+                                model.mergeTrait(sourceTraitID: trait.id, into: target.id)
+                            }
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                }
+
                 Button(isMuted ? "恢复使用" : "暂停使用") {
                     model.setTraitMuted(traitID: trait.id, muted: !isMuted)
                 }

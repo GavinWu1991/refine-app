@@ -679,6 +679,7 @@ private struct HistoryContent: View {
                 copiedTag: model.copiedTag,
                 isRetrying: model.isRetrying(recordID: record.id),
                 isReextractingBilingual: model.isReextractingBilingual(recordID: record.id),
+                isConsolidatingRecord: model.consolidatingRecordIDs.contains(record.id),
                 viewState: viewState,
                 initialDiffMode: defaultDiffMode,
                 onCopy: { text, tag in
@@ -691,6 +692,12 @@ private struct HistoryContent: View {
                 },
                 onReextractBilingual: {
                     model.reextractBilingual(for: record)
+                },
+                onConsolidateRecord: {
+                    model.consolidateSingleRecord(recordID: record.id)
+                },
+                onCancelConsolidateRecord: {
+                    model.cancelSingleRecordConsolidation(recordID: record.id)
                 },
                 onHideRecord: {
                     model.requestHideRecord(id: record.id)
@@ -855,11 +862,14 @@ private struct HistoryDetail: View {
     var copiedTag: String?
     var isRetrying: Bool
     var isReextractingBilingual: Bool = false
+    var isConsolidatingRecord: Bool = false
     @Bindable var viewState: HistoryViewState
     var initialDiffMode: DiffDisplayMode = CandidatePreferences.default.diffMode
     var onCopy: (String, String) -> Void
     var onRetryExtraction: () -> Void
     var onReextractBilingual: () -> Void = {}
+    var onConsolidateRecord: () -> Void = {}
+    var onCancelConsolidateRecord: () -> Void = {}
     var onHideRecord: () -> Void
     var onViewPointInArchive: (KnowledgePoint) -> Void
     var onHidePoint: (KnowledgePoint) -> Void
@@ -947,6 +957,26 @@ private struct HistoryDetail: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
+                if isConsolidatingRecord {
+                    Button {
+                        onCancelConsolidateRecord()
+                    } label: {
+                        HStack(spacing: 4) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("整理中 · 取消")
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                } else {
+                    Button("重新整理") {
+                        onConsolidateRecord()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                    .help("仅针对该条记录重新对齐英语提升档案归属")
+                }
                 if needsBilingualUpgrade {
                     Button {
                         onReextractBilingual()

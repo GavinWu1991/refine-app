@@ -12,6 +12,7 @@ struct VoiceProfileStatusNotice: Equatable {
 final class VoiceProfileModel {
     private let repository: any UserVoiceProfileRepository
     private let synthesizer: SynthesizeUserVoiceProfile
+    private let consolidator: ConsolidateVoiceTraits?
     private let privacyPreferences: PrivacyPreferenceStore
     private let compiledCustomRules: @MainActor () -> CompiledCustomRules
     private let isLocalModelActiveProvider: @MainActor () -> Bool
@@ -19,22 +20,29 @@ final class VoiceProfileModel {
     private(set) var snapshot: VoiceProfileSnapshot?
     private(set) var isLoading = false
     private(set) var isSynthesizing = false
+    private(set) var isConsolidatingTraits = false
+    private(set) var consolidatingTraitIDs: Set<String> = []
     private(set) var statusNotice: VoiceProfileStatusNotice?
 
     var isSummaryExpanded = false
     var isResetConfirmationPresented = false
+    var isFullTraitConsolidationConfirmPresented = false
 
     private var activeSynthesisTask: Task<Void, Never>?
+    private var consolidationTask: Task<Void, Never>?
+    private var singleTraitTasks: [String: Task<Void, Never>] = [:]
 
     init(
         repository: any UserVoiceProfileRepository,
         synthesizer: SynthesizeUserVoiceProfile,
+        consolidator: ConsolidateVoiceTraits? = nil,
         privacyPreferences: PrivacyPreferenceStore,
         compiledCustomRules: @escaping @MainActor () -> CompiledCustomRules = { .empty },
         isLocalModelActiveProvider: @escaping @MainActor () -> Bool = { false }
     ) {
         self.repository = repository
         self.synthesizer = synthesizer
+        self.consolidator = consolidator
         self.privacyPreferences = privacyPreferences
         self.compiledCustomRules = compiledCustomRules
         self.isLocalModelActiveProvider = isLocalModelActiveProvider
@@ -321,6 +329,125 @@ final class VoiceProfileModel {
                     showsSettingsLink: message.contains("常规与模型")
                 )
             }
+        }
+    }
+
+    // MARK: - Trait Consolidation & Manual Merge
+
+    func consolidateTraits(scope: ConsolidationScope) {
+        guard let consolidator, !isConsolidatingTraits else { return }
+        consolidationTask?.cancel()
+        isConsolidatingTraits = true
+        statusNotice = nil
+
+        let prefs = privacyPreferences.preferences
+        let rules = compiledCustomRules()
+
+        consolidationTask = Task { [weak self, consolidator] in
+            let outcome = await consolidator.execute(
+                scope: scope,
+                redactionPreferences: prefs,
+                customRules: rules
+            )
+            guard let self else { return }
+            self.isConsolidatingTraits = false
+            self.handleConsolidationOutcome(outcome, isSingle: false)
+        }
+    }
+
+    func cancelTraitConsolidation() {
+        consolidationTask?.cancel()
+        consolidationTask = nil
+    }
+
+    func consolidateSingleTrait(traitID: String) {
+        guard let consolidator, !consolidatingTraitIDs.contains(traitID) else { return }
+        consolidatingTraitIDs.insert(traitID)
+        statusNotice = nil
+        singleTraitTasks[traitID]?.cancel()
+
+        let prefs = privacyPreferences.preferences
+        let rules = compiledCustomRules()
+
+        singleTraitTasks[traitID] = Task { [weak self, consolidator] in
+            let outcome = await consolidator.execute(
+                scope: .single(id: traitID),
+                redactionPreferences: prefs,
+                customRules: rules
+            )
+            guard let self else { return }
+            self.consolidatingTraitIDs.remove(traitID)
+            self.singleTraitTasks[traitID] = nil
+            self.handleConsolidationOutcome(outcome, isSingle: true)
+        }
+    }
+
+    func cancelSingleTraitConsolidation(traitID: String) {
+        singleTraitTasks[traitID]?.cancel()
+        singleTraitTasks[traitID] = nil
+        consolidatingTraitIDs.remove(traitID)
+    }
+
+    func mergeTrait(sourceTraitID: String, into targetTraitID: String) {
+        guard let current = snapshot, sourceTraitID != targetTraitID else { return }
+        var nextTraits = current.traits.filter { $0.id != sourceTraitID }
+        if let src = current.traits.first(where: { $0.id == sourceTraitID }),
+           let targetIdx = nextTraits.firstIndex(where: { $0.id == targetTraitID }) {
+            nextTraits[targetIdx].evidenceCount += src.evidenceCount
+        }
+        let nextSummary = VoiceProfileSummaryBuilder.build(traits: nextTraits)
+        let now = Timestamp.string()
+        Task { [weak self, repository] in
+            do {
+                let saved = try await repository.mergeTraits(
+                    sourceTraitID: sourceTraitID,
+                    into: targetTraitID,
+                    summaryText: nextSummary,
+                    at: now
+                )
+                self?.snapshot = saved
+                self?.statusNotice = VoiceProfileStatusNotice(
+                    message: "已合并重复风格特征并刷新摘要。",
+                    tone: .positive
+                )
+            } catch {
+                self?.statusNotice = VoiceProfileStatusNotice(
+                    message: "合并风格特征失败，原有画像保持不变。",
+                    tone: .negative
+                )
+            }
+        }
+    }
+
+    private func handleConsolidationOutcome(_ outcome: VoiceConsolidationOutcome, isSingle: Bool) {
+        switch outcome {
+        case .updated(let updatedSnapshot, let summary):
+            self.snapshot = updatedSnapshot
+            if isSingle {
+                let targetTitle = summary.assignedClusterTitle ?? "目标特征"
+                statusNotice = VoiceProfileStatusNotice(
+                    message: summary.mergedCount > 0
+                        ? "已重新整理并归入「\(targetTitle)」。"
+                        : "已重新整理特征「\(targetTitle)」。",
+                    tone: .positive
+                )
+            } else if summary.mode == .localFallback {
+                statusNotice = VoiceProfileStatusNotice(
+                    message: "已完成本地规则去重整理：合并 \(summary.mergedCount) 条重复特征（当前活跃 \(updatedSnapshot.activeTraits.count) / 12 条）。",
+                    tone: .positive
+                )
+            } else {
+                statusNotice = VoiceProfileStatusNotice(
+                    message: "特征去重完成：合并 \(summary.mergedCount) 条重复特征（当前活跃 \(updatedSnapshot.activeTraits.count) / 12 条）。",
+                    tone: .positive
+                )
+            }
+        case .skipped(let message, let preservedSnapshot):
+            self.snapshot = preservedSnapshot
+            statusNotice = VoiceProfileStatusNotice(message: message, tone: .neutral)
+        case .failed(let message, let preservedSnapshot):
+            self.snapshot = preservedSnapshot
+            statusNotice = VoiceProfileStatusNotice(message: message, tone: .negative)
         }
     }
 }

@@ -17,11 +17,12 @@ public struct VoiceProfileSynthesizerClient: Sendable {
 
     public func synthesize(
         bundle: VoiceSynthesisSampleBundle,
+        existingTraits: [UserVoiceTrait] = [],
         credentials: LLMCredentials,
         policy: VoiceProfileValidationPolicy
     ) async throws -> VoiceProfileSynthesisOutput {
         try Task.checkCancellation()
-        let initialUser = VoiceProfileSchema.userMessage(from: bundle)
+        let initialUser = VoiceProfileSchema.userMessage(from: bundle, existingTraits: existingTraits)
         switch credentials.wireProtocol {
         case .anthropic:
             return try await synthesizeAnthropic(initialUser: initialUser, credentials: credentials, policy: policy)
@@ -465,5 +466,143 @@ public struct VoiceProfileSynthesizerClient: Sendable {
             throw LLMError.invalidResponse
         }
         return object
+    }
+
+    public func consolidateBatch(
+        traits: [UserVoiceTrait],
+        credentials: LLMCredentials
+    ) async throws -> [VoiceConsolidatedTraitGroup] {
+        try Task.checkCancellation()
+        let user = VoiceConsolidationSchema.batchUserMessage(traits: traits)
+        let text = try await completeCustomSchema(
+            system: VoiceConsolidationSchema.batchSystem,
+            user: user,
+            schemaName: VoiceConsolidationSchema.batchName,
+            schemaObject: VoiceConsolidationSchema.batchSchemaObject(),
+            credentials: credentials
+        )
+        let cleaned = JSONRepair.stripFences(text)
+        guard let data = cleaned.data(using: .utf8) else {
+            throw VoiceProfileValidationError.invalidJSON
+        }
+        let traitsByID = Dictionary(uniqueKeysWithValues: traits.map { ($0.id, $0) })
+        return try VoiceConsolidationValidator.validateBatch(jsonData: data, existingTraitsByID: traitsByID)
+    }
+
+    public func calibrateSingleTrait(
+        target: UserVoiceTrait,
+        otherTraits: [UserVoiceTrait],
+        samples: [AdoptedPolishSample],
+        credentials: LLMCredentials
+    ) async throws -> VoiceSingleTraitCalibrationResult {
+        try Task.checkCancellation()
+        let user = VoiceConsolidationSchema.singleUserMessage(
+            target: target,
+            otherTraits: otherTraits,
+            samples: samples
+        )
+        let text = try await completeCustomSchema(
+            system: VoiceConsolidationSchema.singleSystem,
+            user: user,
+            schemaName: VoiceConsolidationSchema.singleName,
+            schemaObject: VoiceConsolidationSchema.singleSchemaObject(),
+            credentials: credentials
+        )
+        let cleaned = JSONRepair.stripFences(text)
+        guard let data = cleaned.data(using: .utf8) else {
+            throw VoiceProfileValidationError.invalidJSON
+        }
+        let othersByID = Dictionary(uniqueKeysWithValues: otherTraits.map { ($0.id, $0) })
+        return try VoiceConsolidationValidator.validateSingle(jsonData: data, otherTraitsByID: othersByID)
+    }
+
+    private func completeCustomSchema(
+        system: String,
+        user: String,
+        schemaName: String,
+        schemaObject: [String: Any],
+        credentials: LLMCredentials
+    ) async throws -> String {
+        switch credentials.wireProtocol {
+        case .anthropic:
+            guard let url = LLMHTTP.endpoint(base: credentials.baseURL, path: "v1/messages") else {
+                throw LLMError.invalidURL
+            }
+            let body: [String: Any] = [
+                "model": credentials.model,
+                "max_tokens": 2048,
+                "temperature": 0,
+                "system": system,
+                "messages": [["role": "user", "content": user]],
+                "output_config": [
+                    "format": [
+                        "type": "json_schema",
+                        "schema": schemaObject,
+                    ],
+                ],
+            ]
+            let object = try await post(
+                url: url,
+                body: body,
+                headers: [
+                    "x-api-key": credentials.apiKey,
+                    "anthropic-version": LLMHTTP.anthropicVersion,
+                ],
+                wireProtocol: .anthropic
+            )
+            if object["stop_reason"] as? String == "refusal" {
+                throw LLMError.refused
+            }
+            let blocks = object["content"] as? [[String: Any]] ?? []
+            return blocks.first { $0["type"] as? String == "text" }?["text"] as? String ?? ""
+
+        case .openaiCompatible:
+            guard let url = LLMHTTP.endpoint(base: credentials.baseURL, path: "chat/completions") else {
+                throw LLMError.invalidURL
+            }
+            let cacheKey = StructuredOutputCapabilityKey(baseURL: credentials.baseURL, model: credentials.model)
+            let useJSONObject: Bool
+            switch credentials.structuredOutputMode {
+            case .jsonObject:
+                useJSONObject = true
+            case .strictJsonSchema:
+                useJSONObject = false
+            case .auto:
+                useJSONObject = capabilityCache?.entry(for: cacheKey, now: now())?.capability == .jsonObjectOnly
+            }
+            let responseFormat: [String: Any] = useJSONObject
+                ? ["type": "json_object"]
+                : [
+                    "type": "json_schema",
+                    "json_schema": [
+                        "name": schemaName,
+                        "strict": true,
+                        "schema": schemaObject,
+                    ],
+                ]
+            let body: [String: Any] = [
+                "model": credentials.model,
+                "temperature": 0,
+                "max_tokens": 2048,
+                "messages": [
+                    ["role": "system", "content": system],
+                    ["role": "user", "content": user],
+                ],
+                "response_format": responseFormat,
+            ]
+            var headers: [String: String] = [:]
+            let trimmedKey = credentials.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty {
+                headers["Authorization"] = "Bearer \(trimmedKey)"
+            }
+            let object = try await post(url: url, body: body, headers: headers, wireProtocol: .openaiCompatible)
+            let choice = (object["choices"] as? [[String: Any]])?.first
+            let message = choice?["message"] as? [String: Any]
+            if let refusal = message?["refusal"] as? String,
+               !refusal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw LLMError.refused
+            }
+            return message?["content"] as? String ?? ""
+        }
     }
 }
