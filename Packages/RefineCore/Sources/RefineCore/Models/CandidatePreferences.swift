@@ -27,8 +27,17 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
     public var enableHabitRecommendation: Bool
     public var habitsByApp: [String: AppStyleHabit]
     public var autoSaveTranslationHistory: Bool
+    public var reviewDailyCap: Int
+    public var reviewRatingMode: ReviewRatingMode
+    public var showReviewDueBadge: Bool
+    public var weeklyDiagnosisNote: String?
+    public var weeklyDiagnosisNoteAt: String?
 
     public static let `default` = CandidatePreferences()
+
+    public static func clampedReviewDailyCap(_ value: Int) -> Int {
+        min(10, max(5, value))
+    }
 
     public init(
         defaultTone: TonePreset = .technical,
@@ -44,7 +53,12 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         styleIDByBundleID: [String: String]? = nil,
         enableHabitRecommendation: Bool = true,
         habitsByApp: [String: AppStyleHabit] = [:],
-        autoSaveTranslationHistory: Bool = true
+        autoSaveTranslationHistory: Bool = true,
+        reviewDailyCap: Int = 8,
+        reviewRatingMode: ReviewRatingMode = .four,
+        showReviewDueBadge: Bool = false,
+        weeklyDiagnosisNote: String? = nil,
+        weeklyDiagnosisNoteAt: String? = nil
     ) {
         self.defaultTone = defaultTone
         self.defaultStyleID = defaultStyleID ?? PolishStyleID.styleID(for: defaultTone)
@@ -64,6 +78,11 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.enableHabitRecommendation = enableHabitRecommendation
         self.habitsByApp = habitsByApp
         self.autoSaveTranslationHistory = autoSaveTranslationHistory
+        self.reviewDailyCap = Self.clampedReviewDailyCap(reviewDailyCap)
+        self.reviewRatingMode = reviewRatingMode
+        self.showReviewDueBadge = showReviewDueBadge
+        self.weeklyDiagnosisNote = weeklyDiagnosisNote
+        self.weeklyDiagnosisNoteAt = weeklyDiagnosisNoteAt
     }
 
     public func tone(for bundleID: String?) -> TonePreset {
@@ -301,6 +320,11 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         case enableHabitRecommendation
         case habitsByApp
         case autoSaveTranslationHistory
+        case reviewDailyCap
+        case reviewRatingMode
+        case showReviewDueBadge
+        case weeklyDiagnosisNote
+        case weeklyDiagnosisNoteAt
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -319,6 +343,11 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         try container.encode(enableHabitRecommendation, forKey: .enableHabitRecommendation)
         try container.encode(habitsByApp, forKey: .habitsByApp)
         try container.encode(autoSaveTranslationHistory, forKey: .autoSaveTranslationHistory)
+        try container.encode(reviewDailyCap, forKey: .reviewDailyCap)
+        try container.encode(reviewRatingMode.rawValue, forKey: .reviewRatingMode)
+        try container.encode(showReviewDueBadge, forKey: .showReviewDueBadge)
+        try container.encodeIfPresent(weeklyDiagnosisNote, forKey: .weeklyDiagnosisNote)
+        try container.encodeIfPresent(weeklyDiagnosisNoteAt, forKey: .weeklyDiagnosisNoteAt)
     }
 
     public init(from decoder: Decoder) throws {
@@ -357,6 +386,17 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.enableAutoSceneDetection = (try? container?.decodeIfPresent(Bool.self, forKey: .enableAutoSceneDetection)) ?? true
         self.enableSkipDetection = (try? container?.decodeIfPresent(Bool.self, forKey: .enableSkipDetection)) ?? true
         self.autoSaveTranslationHistory = (try? container?.decodeIfPresent(Bool.self, forKey: .autoSaveTranslationHistory)) ?? true
+        let decodedCap = (try? container?.decodeIfPresent(Int.self, forKey: .reviewDailyCap)) ?? 8
+        self.reviewDailyCap = Self.clampedReviewDailyCap(decodedCap)
+        if let rawMode = try? container?.decodeIfPresent(String.self, forKey: .reviewRatingMode),
+           let mode = ReviewRatingMode(rawValue: rawMode) {
+            self.reviewRatingMode = mode
+        } else {
+            self.reviewRatingMode = .four
+        }
+        self.showReviewDueBadge = (try? container?.decodeIfPresent(Bool.self, forKey: .showReviewDueBadge)) ?? false
+        self.weeklyDiagnosisNote = try? container?.decodeIfPresent(String.self, forKey: .weeklyDiagnosisNote)
+        self.weeklyDiagnosisNoteAt = try? container?.decodeIfPresent(String.self, forKey: .weeklyDiagnosisNoteAt)
         var cleanedOverrides: [String: TonePreset] = [:]
         if let rawOverrides = try? container?.decodeIfPresent([String: String].self, forKey: .sceneToneOverrides) {
             for (appID, rawTone) in rawOverrides {

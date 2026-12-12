@@ -83,7 +83,7 @@ private struct HistoryContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // Hidden ⌘1–⌘6 section-switching and ⌘F search-focus shortcuts
+            // Hidden ⌘1–⌘7 section-switching and ⌘F search-focus shortcuts
             HStack(spacing: 0) {
                 ForEach(HistorySection.allCases) { section in
                     Button(section.title) {
@@ -164,6 +164,7 @@ private struct HistoryContent: View {
                                     title: section.title,
                                     icon: section.icon,
                                     isSelected: model.section == section,
+                                    shortcutHint: section == .reviewPractice ? model.reviewBadgeText : nil,
                                     onSelect: { selectSection(section) }
                                 )
                             }
@@ -227,6 +228,11 @@ private struct HistoryContent: View {
             return "\(hits) 次错因命中"
         case .translationVault:
             return "\(model.savedExpressionItems.count) 条素材 · \(model.translationHistoryItems.count) 条译文"
+        case .reviewPractice:
+            if let badge = model.reviewBadgeText {
+                return badge
+            }
+            return "本地读写诊断与温习"
         case .usage:
             return "本地调用与 Token 统计"
         case .hidden:
@@ -256,6 +262,8 @@ private struct HistoryContent: View {
                 WeaknessSidebarView(model: model)
             case .translationVault:
                 TranslationVaultSidebarView(model: model)
+            case .reviewPractice:
+                ReviewPracticeSidebarView(model: model)
             case .usage:
                 EmptyView()
             case .hidden:
@@ -666,6 +674,8 @@ private struct HistoryContent: View {
             WeaknessDetailView(model: model)
         case .translationVault:
             TranslationVaultDetailView(model: model)
+        case .reviewPractice:
+            ReviewPracticeDetailView(model: model)
         case .usage:
             EmptyView()
         case .hidden:

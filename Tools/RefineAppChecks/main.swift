@@ -22,6 +22,7 @@ enum RefineAppChecks {
         await instantSelectionTranslationEndToEnd()
         await translationHistoryAndCorpusVaultEndToEnd()
         await weaknessArchiveAndMicroTeachingEndToEnd()
+        await readWriteFSRSReviewEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -1199,6 +1200,150 @@ enum RefineAppChecks {
             expect(archiveLoaded, "english archive still loads beside weakness archive")
         } catch {
             expect(false, "weaknessArchiveAndMicroTeachingEndToEnd threw \(error)")
+        }
+    }
+
+    private static func readWriteFSRSReviewEndToEnd() async {
+        expect(HistorySection.reviewPractice.title == "复盘与练习", "review section title is 复盘与练习")
+        expect(HistorySection.reviewPractice.shortcutDigit == "5", "review section uses ⌘5")
+        expect(HistorySection.usage.shortcutDigit == "6", "usage section moves to ⌘6")
+        expect(HistorySection.hidden.shortcutDigit == "7", "hidden section moves to ⌘7")
+        expect(CandidatePreferences.default.showReviewDueBadge == false, "due badge stays off by default")
+
+        let panelSource = (try? String(contentsOfFile: "RefineMacApp/FloatingPanel/PolishPanelView.swift", encoding: .utf8)) ?? ""
+        expect(!panelSource.contains("现在练一道"), "polish/translation panel has no practice entry")
+        expect(!panelSource.contains("加入温习计划"), "polish/translation panel has no review enqueue entry")
+        expect(!panelSource.contains("待温习"), "floating panel does not show a review reminder")
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("refine-app-review-\(UUID().uuidString)", isDirectory: true)
+        let dbURL = dir.appendingPathComponent("refine.sqlite")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        do {
+            let db = try DatabaseManager(databaseURL: dbURL)
+            let records = GRDBPolishRecordRepository(pool: db.pool)
+            let knowledge = GRDBKnowledgePointRepository(pool: db.pool)
+            let translations = GRDBTranslationRecordRepository(pool: db.pool)
+            let expressions = GRDBSavedExpressionRepository(pool: db.pool)
+            let usage = GRDBUsageEventRepository(pool: db.pool)
+            let diagnosisRepo = GRDBReadWriteDiagnosisRepository(pool: db.pool)
+            let reviewRepo = GRDBReviewCardRepository(pool: db.pool)
+            let defaults = UserDefaults(suiteName: "refine-review-\(UUID().uuidString)")!
+            let preferenceStore = CandidatePreferenceStore(defaults: defaults)
+
+            let adopted = try await records.insertAdopted(
+                PolishRecord.pendingDraft(
+                    sourceText: "Please mitigate the rollout risk.",
+                    polishedText: "Please mitigate the rollout risk carefully.",
+                    tone: .technical,
+                    targetLocale: nil,
+                    provider: .openai,
+                    model: "m",
+                    sourceAppBundleID: "com.tinyspeck.slackmacgap",
+                    sourceAppName: "Slack"
+                ),
+                at: "2026-12-12T10:00:00Z",
+                startExtraction: false
+            )
+            try await knowledge.insert([
+                KnowledgePoint(
+                    id: "kp-app-1",
+                    polishRecordID: adopted.id,
+                    kind: "phrasing",
+                    title: "mitigate",
+                    sourceSpan: "mitigate the rollout risk",
+                    preferredText: "mitigate the rollout risk",
+                    rationale: "keep collocation",
+                    confidence: 0.9,
+                    schemaVersion: "2",
+                    extractorProvider: "openai",
+                    extractorModel: "m",
+                    createdAt: "2026-12-12T10:00:00Z",
+                    updatedAt: "2026-12-12T10:00:00Z",
+                    deletedAt: nil,
+                    errorCategory: "collocation_idiom"
+                ),
+            ])
+            for index in 0..<2 {
+                try await translations.insert(
+                    TranslationRecord(
+                        id: "tr-app-\(index)",
+                        queryText: "mitigate",
+                        normalizedQuery: "mitigate",
+                        inputMode: .wordOrPhrase,
+                        targetLocale: "zh-Hans",
+                        translatedText: "缓解",
+                        sourceAppName: "Slack",
+                        createdAt: "2026-12-12T10:0\(index):00Z",
+                        updatedAt: "2026-12-12T10:0\(index):00Z"
+                    )
+                )
+            }
+            _ = try await expressions.saveOrUpdate(
+                SavedExpression(
+                    id: "expr-app-1",
+                    kind: .sentence,
+                    expressionText: "Happy to jump on a quick call.",
+                    normalizedText: "happy to jump on a quick call.",
+                    meaningOrTranslation: "方便的话可以快速通个电话",
+                    sourceContext: "Happy to jump on a quick call after standup.",
+                    sourceAppName: "Slack",
+                    createdAt: "2026-12-12T10:00:00Z",
+                    updatedAt: "2026-12-12T10:00:00Z"
+                )
+            )
+
+            let history = HistoryModel(
+                repository: records,
+                knowledge: knowledge,
+                usageEvents: usage,
+                translationRecords: translations,
+                savedExpressions: expressions,
+                diagnosisRepository: diagnosisRepo,
+                reviewCards: reviewRepo,
+                candidatePreferences: preferenceStore
+            )
+            history.section = .reviewPractice
+            let loaded = await waitUntil { history.reviewPhase == .loaded }
+            expect(loaded, "review section loads local diagnosis")
+            expect(history.diagnosis.stubbornBlindSpots.contains(where: { $0.normalizedQuery == "mitigate" }), "opening diagnosis shows stubborn overlap")
+            expect(history.diagnosis.unusedExpressions.contains(where: { $0.id == "expr-app-1" }), "opening diagnosis shows unused saved expression")
+            let usageAfterOpen = try await usage.fetchEvents()
+            expect(!usageAfterOpen.contains(where: { $0.loopType == .reviewAssist }), "opening diagnosis does not emit a review_assist usage event")
+            expect(try await reviewRepo.dueCount(now: Timestamp.string()) == 0, "opening diagnosis does not auto-enqueue cards")
+            expect(history.reviewBadgeText == nil, "default badge stays hidden")
+
+            history.startPracticeFromExpression(
+                history.diagnosis.unusedExpressions.first { $0.id == "expr-app-1" }!
+            )
+            expect(history.practiceSession != nil, "one-off practice can start from a saved expression")
+            history.submitPracticeAnswer()
+            history.leavePracticeSession()
+            expect(try await reviewRepo.logs(cardID: "missing").isEmpty, "one-off practice writes no review logs")
+
+            history.enqueueExpression(history.diagnosisInputs.savedExpressions.first { $0.id == "expr-app-1" }!)
+            let enrolled = await waitUntil { history.reviewDueCount == 1 }
+            expect(enrolled, "explicit enqueue creates a due card")
+            expect(history.reviewBadgeText == nil, "badge stays hidden until the setting is enabled")
+
+            preferenceStore.update { $0.showReviewDueBadge = true }
+            history.applyReviewPreferenceChange()
+            let badgeReady = await waitUntil { history.reviewBadgeText == "待温习 1" }
+            expect(badgeReady, "enabled badge reports unhidden due count")
+
+            history.requestHideSavedExpression(id: "expr-app-1")
+            history.confirmPendingHide()
+            let hidden = await waitUntil {
+                history.reviewDueCount == 0
+                    && !history.diagnosis.unusedExpressions.contains(where: { $0.id == "expr-app-1" })
+            }
+            expect(hidden, "hiding a source refreshes diagnosis and due count")
+            history.restoreSavedExpression(id: "expr-app-1")
+            let restored = await waitUntil { history.reviewDueCount == 1 }
+            expect(restored, "restoring a source returns the due count")
+        } catch {
+            expect(false, "readWriteFSRSReviewEndToEnd threw \(error)")
         }
     }
 }

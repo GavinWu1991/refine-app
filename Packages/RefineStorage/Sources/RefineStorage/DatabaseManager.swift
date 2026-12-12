@@ -32,6 +32,7 @@ public final class DatabaseManager: Sendable {
         V9KnowledgeAndVoiceConsolidation.register(on: &migrator)
         V10TranslationHistoryAndCorpusVault.register(on: &migrator)
         V11WeaknessArchiveAndMicroLearning.register(on: &migrator)
+        V12ReadWriteFSRSReview.register(on: &migrator)
         if let targetMigration {
             try migrator.migrate(pool, upTo: targetMigration)
         } else {

@@ -65,6 +65,7 @@ enum RefineCoreChecks {
         runInstantTranslationChecks()
         runTranslationVaultChecks()
         runWeaknessArchiveAndMicroLearningChecks()
+        runReadWriteFSRSReviewChecks()
         print("RefineCore checks passed")
     }
 }
@@ -1707,4 +1708,362 @@ private func voicePositiveSamplesExcludeErrorCategories() {
     errorTerm.kind = "term"
     expect(VoiceKnowledgeEligibility.isEligiblePositiveSample(term), "empty-category term remains eligible")
     expect(!VoiceKnowledgeEligibility.isEligiblePositiveSample(errorTerm), "error-category term is excluded")
+}
+
+private func runReadWriteFSRSReviewChecks() {
+    reviewPreferenceDefaultsAndDecode()
+    diagnosisOverlapRecallAndFalsePositive()
+    diagnosisUnusedExpressionsAndNormalization()
+    diagnosisPortraitInsufficientSamples()
+    microPracticeFactoryFixtures()
+    reviewSchedulerOrderingReplayAndTwoGrade()
+    reviewQueueDailyCapTruncation()
+    reviewAssistSchemaParsing()
+}
+
+private func reviewPreferenceDefaultsAndDecode() {
+    let defaults = CandidatePreferences.default
+    expect(defaults.reviewDailyCap == 8, "default daily cap is 8")
+    expect(defaults.reviewRatingMode == .four, "default rating mode is four")
+    expect(defaults.showReviewDueBadge == false, "due badge stays off by default")
+    expect(CandidatePreferences.clampedReviewDailyCap(3) == 5, "cap clamps below 5")
+    expect(CandidatePreferences.clampedReviewDailyCap(12) == 10, "cap clamps above 10")
+    let decoded = try? JSONDecoder().decode(CandidatePreferences.self, from: Data("{}".utf8))
+    expect(decoded?.reviewDailyCap == 8, "missing cap falls back to 8")
+    expect(decoded?.reviewRatingMode == .four, "missing rating mode falls back to four")
+    expect(decoded?.showReviewDueBadge == false, "missing badge flag falls back to false")
+    expect(UsageLoopType.reviewAssist.rawValue == "review_assist", "review assist loop type stores review_assist")
+    expect(UsageLoopType.reviewAssist.title == "复盘辅助", "review assist title is 复盘辅助")
+}
+
+private func diagnosisOverlapRecallAndFalsePositive() {
+    let now = Date(timeIntervalSince1970: 1_781_222_400)
+    let hit = ReadWriteDiagnosis.build(
+        from: ReadWriteDiagnosisInputs(
+            lookupSignals: [
+                HighFrequencyLookupSignal(normalizedQuery: "mitigate", lookupCount: 2, lastSeenAt: "2026-12-12T10:00:00Z", sampleContexts: ["mitigate"]),
+            ],
+            knowledgeEntries: [
+                makeReviewEntry(id: "kp-hit", span: "Mitigate the risk", preferred: "mitigate the risk", category: "collocation_idiom", source: "We should mitigate the risk."),
+            ]
+        ),
+        now: now
+    )
+    expect(hit.stubbornBlindSpots.map(\.normalizedQuery) == ["mitigate"], "lookup overlap recalls stubborn blind spot")
+
+    let miss = ReadWriteDiagnosis.build(
+        from: ReadWriteDiagnosisInputs(
+            lookupSignals: [
+                HighFrequencyLookupSignal(normalizedQuery: "cache", lookupCount: 2, lastSeenAt: "2026-12-12T10:00:00Z"),
+            ],
+            knowledgeEntries: [
+                makeReviewEntry(id: "kp-miss", span: "discuss about", preferred: "discuss", category: "preposition", source: "Please discuss about it."),
+            ]
+        ),
+        now: now
+    )
+    expect(miss.stubbornBlindSpots.isEmpty, "unrelated lookup does not become a stubborn blind spot")
+
+    let longQuery = String(repeating: "a", count: 61)
+    let long = ReadWriteDiagnosis.build(
+        from: ReadWriteDiagnosisInputs(
+            lookupSignals: [
+                HighFrequencyLookupSignal(normalizedQuery: longQuery, lookupCount: 3, lastSeenAt: "2026-12-12T10:00:00Z"),
+            ],
+            knowledgeEntries: [
+                makeReviewEntry(id: "kp-long", span: longQuery, preferred: longQuery, category: "sentence_structure", source: longQuery),
+            ]
+        ),
+        now: now
+    )
+    expect(long.stubbornBlindSpots.isEmpty, "long queries stay out of stubborn overlap")
+
+    let empty = ReadWriteDiagnosis.build(
+        from: ReadWriteDiagnosisInputs(
+            lookupSignals: [
+                HighFrequencyLookupSignal(normalizedQuery: "   ", lookupCount: 4, lastSeenAt: "2026-12-12T10:00:00Z"),
+            ],
+            knowledgeEntries: [
+                makeReviewEntry(id: "kp-empty", span: "mitigate", preferred: "mitigate", category: "collocation_idiom", source: "mitigate"),
+            ]
+        ),
+        now: now
+    )
+    expect(empty.stubbornBlindSpots.isEmpty, "empty normalized query is skipped")
+}
+
+private func diagnosisUnusedExpressionsAndNormalization() {
+    let unused = SavedExpression(
+        id: "expr-unused",
+        kind: .collocation,
+        expressionText: "Backpressure",
+        normalizedText: "backpressure",
+        meaningOrTranslation: "背压",
+        sourceAppName: "GitLab",
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z"
+    )
+    let used = SavedExpression(
+        id: "expr-used",
+        kind: .vocabulary,
+        expressionText: "idempotent",
+        normalizedText: "idempotent",
+        meaningOrTranslation: "幂等",
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z"
+    )
+    let diagnosis = ReadWriteDiagnosis.build(
+        from: ReadWriteDiagnosisInputs(
+            savedExpressions: [unused, used],
+            polishRecords: [
+                makeReviewPolish(id: "pr-used", source: "Please keep Idempotent retries."),
+            ]
+        ),
+        now: Date()
+    )
+    expect(diagnosis.unusedExpressions.map(\.id) == ["expr-unused"], "unused expression ignores case and keeps unmatched items")
+}
+
+private func diagnosisPortraitInsufficientSamples() {
+    let translations = (0..<2).map { index in
+        makeReviewTranslation(id: "tr-s\(index)", query: "tone", app: "Slack")
+    } + (0..<3).map { index in
+        makeReviewTranslation(id: "tr-g\(index)", query: "rebase", app: "GitLab")
+    }
+    let entries = (0..<2).map { index in
+        makeReviewEntry(id: "kp-s\(index)", span: "thanks", preferred: "thanks", category: "tone_register", source: "thanks", app: "Slack")
+    } + (0..<3).map { index in
+        makeReviewEntry(id: "kp-g\(index)", span: "API", preferred: "API", category: "tech_terminology", source: "Call API.", app: "GitLab")
+    }
+    let diagnosis = ReadWriteDiagnosis.build(
+        from: ReadWriteDiagnosisInputs(translationRecords: translations, knowledgeEntries: entries),
+        now: Date()
+    )
+    let slack = diagnosis.appPortraits.first { $0.appName == "Slack" }
+    let gitlab = diagnosis.appPortraits.first { $0.appName == "GitLab" }
+    expect(slack?.readingInsufficient == true && slack?.topLookupQueries.isEmpty == true, "slack reading side stays insufficient below 3")
+    expect(slack?.writingInsufficient == true && slack?.topErrorCategories.isEmpty == true, "slack writing side stays insufficient below 3")
+    expect(gitlab?.readingInsufficient == false && gitlab?.topLookupQueries.contains("rebase") == true, "gitlab reading ranking appears at 3 samples")
+    expect(gitlab?.writingInsufficient == false && gitlab?.topErrorCategories.contains(.techTerminology) == true, "gitlab writing ranking appears at 3 samples")
+
+    let unknown = ReadWriteDiagnosis.build(
+        from: ReadWriteDiagnosisInputs(
+            translationRecords: [makeReviewTranslation(id: "tr-u", query: "foo", app: "  ")]
+        ),
+        now: Date()
+    )
+    expect(unknown.appPortraits.first?.appName == "未知应用", "empty app name becomes 未知应用")
+}
+
+private func microPracticeFactoryFixtures() {
+    let cloze = MicroPracticeFactory.makeCloze(
+        sentence: "Please mitigate the rollout risk.",
+        target: "mitigate",
+        hintZh: "降低风险"
+    )
+    expect(cloze.status == .ready && cloze.promptText.contains("______") && cloze.answerText == "mitigate", "cloze blanks the target in the original sentence")
+
+    let missing = MicroPracticeFactory.makeCloze(sentence: "Ship on Monday.", target: "mitigate", hintZh: "降低风险")
+    expect(missing.status == .unavailable, "cloze without a stable blank becomes unavailable")
+
+    let entry = makeReviewEntry(
+        id: "kp-spot",
+        span: "discuss about",
+        preferred: "discuss",
+        category: "preposition",
+        source: "Please discuss about the timeline.",
+        polished: "Please discuss the timeline.",
+        rationaleZh: "discuss 后不加 about"
+    )
+    let spot = MicroPracticeFactory.makeSpotFix(from: entry)
+    expect(spot.promptText == "Please discuss about the timeline.", "spot-fix prompt is the original sentence")
+    expect(spot.answerText == "Please discuss the timeline." && spot.contrastText == "Please discuss the timeline.", "spot-fix answer is the polished sentence")
+    expect(spot.rationaleZh == "discuss 后不加 about", "spot-fix keeps the existing rationale")
+
+    let expression = SavedExpression(
+        id: "expr-recall",
+        kind: .sentence,
+        expressionText: "Happy to jump on a quick call.",
+        normalizedText: "happy to jump on a quick call.",
+        meaningOrTranslation: "方便的话可以快速通个电话",
+        sourceContext: "Slack thread",
+        sourceAppName: "Slack",
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z"
+    )
+    let recall = MicroPracticeFactory.makeActiveRecall(from: expression)
+    expect(recall.promptText == "方便的话可以快速通个电话", "active recall prompt is the Chinese intent")
+    expect(recall.answerText == "Happy to jump on a quick call.", "active recall answer is the saved sentence")
+    expect(recall.hintZh.contains("Slack"), "active recall hint keeps the source scene")
+
+    let payload = ReviewPromptPayload(
+        cardType: .cloze,
+        promptText: "Please ______ the rollout risk.",
+        hintZh: "降低风险",
+        answerText: "mitigate"
+    )
+    let card = ReviewCard(
+        id: "card-frozen",
+        sourceKind: .savedExpression,
+        sourceID: "expr-recall",
+        cardType: .cloze,
+        promptPayload: payload,
+        dueAt: "2026-12-12T10:00:00Z",
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z"
+    )
+    let replay = MicroPracticeFactory.make(from: card)
+    expect(replay.promptText == payload.promptText && replay.answerText == payload.answerText, "review card replay uses the frozen payload")
+}
+
+private func reviewSchedulerOrderingReplayAndTwoGrade() {
+    let reviewedAt = Timestamp.date(from: "2026-12-12T00:00:00Z") ?? Date()
+    let base = ReviewCard(
+        id: "card-review",
+        sourceKind: .savedExpression,
+        sourceID: "expr-1",
+        cardType: .activeRecall,
+        promptPayload: ReviewPromptPayload(cardType: .activeRecall, promptText: "意图", hintZh: "场景", answerText: "answer"),
+        fsrsState: .review,
+        stability: 4,
+        difficulty: 5,
+        reps: 3,
+        lapses: 0,
+        dueAt: "2026-12-12T00:00:00Z",
+        lastReviewedAt: "2026-12-10T00:00:00Z",
+        createdAt: "2026-12-01T00:00:00Z",
+        updatedAt: "2026-12-10T00:00:00Z"
+    )
+    let again = try! ReviewScheduler.apply(card: base, rating: .again, reviewedAt: reviewedAt, durationMs: 1200, ratingMode: .four)
+    let good = try! ReviewScheduler.apply(card: base, rating: .good, reviewedAt: reviewedAt, durationMs: 1200, ratingMode: .four)
+    let easy = try! ReviewScheduler.apply(card: base, rating: .easy, reviewedAt: reviewedAt, durationMs: 1200, ratingMode: .four)
+    expect(again.card.dueAt < good.card.dueAt, "review-state again is due earlier than good")
+    expect(easy.card.dueAt > good.card.dueAt, "review-state easy is due later than good")
+    expect(again.card.reps == 4 && again.card.lapses == 1, "valid rating increments reps and again increments lapses")
+
+    let replay = try! ReviewScheduler.apply(card: base, rating: .good, reviewedAt: reviewedAt, durationMs: 1200, ratingMode: .four)
+    expect(replay.card.dueAt == good.card.dueAt, "identical inputs replay the same due time")
+    expect(replay.card.stability == good.card.stability && replay.card.difficulty == good.card.difficulty, "identical inputs replay the same FSRS numbers")
+
+    do {
+        _ = try ReviewScheduler.apply(card: base, rating: .hard, reviewedAt: reviewedAt, durationMs: nil, ratingMode: .two)
+        expect(false, "two-grade mode should reject hard")
+    } catch ReviewSchedulerError.ratingNotAllowed {
+        expect(true, "two-grade mode rejects hard")
+    } catch {
+        expect(false, "two-grade rejection uses ratingNotAllowed")
+    }
+}
+
+private func reviewQueueDailyCapTruncation() {
+    let cards = (0..<7).map { index in
+        ReviewCard(
+            id: "due-\(index)",
+            sourceKind: .savedExpression,
+            sourceID: "expr-\(index)",
+            cardType: .cloze,
+            promptPayload: ReviewPromptPayload(cardType: .cloze, promptText: "p", hintZh: "h", answerText: "a"),
+            dueAt: "2026-12-12T0\(index):00:00Z",
+            createdAt: "2026-12-12T00:00:00Z",
+            updatedAt: "2026-12-12T00:00:00Z"
+        )
+    }
+    let snapshot = ReviewQueueBuilder.snapshot(dueCards: Array(cards.prefix(5)), dueCount: 7, dailyCap: 5)
+    expect(snapshot.recommended.count == 5, "daily cap keeps only 5 recommended cards")
+    expect(snapshot.overflowCount == 2, "overflow counts remaining due cards")
+    expect(snapshot.dueCount == 7, "due count stays untruncated")
+}
+
+private func reviewAssistSchemaParsing() {
+    let weekly = try? ReviewAssistSchema.parseWeeklyNote(from: Data("""
+    {"summary_zh":"本周先把收藏表达写进草稿。","focus_items":["mitigate 仍会写错"]}
+    """.utf8))
+    expect(weekly?.summaryZh.contains("草稿") == true && weekly?.focusItems.count == 1, "weekly note parser accepts summary and focus items")
+
+    let distractors = try? ReviewAssistSchema.parseDistractors(
+        from: Data("""
+        {"distractors":["mitigating","mitigation of","in mitigate"]}
+        """.utf8),
+        answer: "mitigate"
+    )
+    expect(distractors?.count == 3, "distractor parser requires exactly 3 unique options")
+
+    let comment = try? ReviewAssistSchema.parseComment(from: Data("""
+    {"comment_zh":"意思清楚，搭配还可以更自然。"}
+    """.utf8))
+    expect(comment?.isEmpty == false, "comment parser requires non-empty Chinese comment")
+}
+
+private func makeReviewEntry(
+    id: String,
+    span: String,
+    preferred: String,
+    category: String,
+    source: String,
+    polished: String = "polished",
+    app: String = "Slack",
+    rationaleZh: String? = nil
+) -> KnowledgeArchiveEntry {
+    KnowledgeArchiveEntry(
+        point: KnowledgePoint(
+            id: id,
+            polishRecordID: "pr-\(id)",
+            kind: "phrasing",
+            title: preferred,
+            sourceSpan: span,
+            preferredText: preferred,
+            rationale: rationaleZh,
+            rationaleZh: rationaleZh,
+            confidence: 0.9,
+            schemaVersion: "2",
+            extractorProvider: "openai",
+            extractorModel: "gpt-test",
+            createdAt: "2026-12-12T10:00:00Z",
+            updatedAt: "2026-12-12T10:00:00Z",
+            deletedAt: nil,
+            errorCategory: category,
+            patternTitle: preferred
+        ),
+        sourceText: source,
+        polishedText: polished,
+        sourceAppBundleID: "com.example.\(app)",
+        sourceAppName: app,
+        recordCreatedAt: "2026-12-12T10:00:00Z",
+        adoptedAt: "2026-12-12T10:00:00Z"
+    )
+}
+
+private func makeReviewPolish(id: String, source: String) -> PolishRecord {
+    PolishRecord(
+        id: id,
+        sourceText: source,
+        polishedText: source,
+        sourceAppBundleID: "com.example.app",
+        sourceAppName: "Mail",
+        tone: "technical",
+        targetLocale: nil,
+        provider: "openai",
+        model: "gpt-test",
+        promptVersion: "3",
+        adoptionState: AdoptionState.adopted,
+        adoptedAt: "2026-12-12T10:00:00Z",
+        extractionState: ExtractionState.succeeded,
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z",
+        deletedAt: nil
+    )
+}
+
+private func makeReviewTranslation(id: String, query: String, app: String) -> TranslationRecord {
+    TranslationRecord(
+        id: id,
+        queryText: query,
+        normalizedQuery: QueryNormalizer.normalize(query),
+        inputMode: .wordOrPhrase,
+        targetLocale: "zh-Hans",
+        translatedText: query,
+        sourceAppName: app,
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z"
+    )
 }

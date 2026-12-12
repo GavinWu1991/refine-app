@@ -321,6 +321,18 @@ struct TranslationVaultDetailView: View {
                                 }
                                 .buttonStyle(.glass)
                                 .controlSize(.small)
+
+                                Button("现在练一道") {
+                                    model.startPracticeFromExpression(expr)
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+
+                                Button("加入温习计划") {
+                                    model.enqueueExpression(expr)
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)

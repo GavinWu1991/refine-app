@@ -271,9 +271,17 @@ struct WeaknessDetailView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            Button("查看完整对比") {
-                if let recordID = entry.point.polishRecordID {
-                    model.openSourceRecord(id: recordID)
+            HStack(spacing: 8) {
+                Button("查看完整对比") {
+                    if let recordID = entry.point.polishRecordID {
+                        model.openSourceRecord(id: recordID)
+                    }
+                }
+                Button("现在练一道") {
+                    model.startPracticeFromWeakness(entry)
+                }
+                Button("加入温习计划") {
+                    model.enqueueWeakness(entry)
                 }
             }
             .buttonStyle(.glass)

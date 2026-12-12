@@ -10,6 +10,7 @@ struct KeySetupView: View {
     var body: some View {
         if let model = bootstrap.keys {
             KeySetupContent(
+                bootstrap: bootstrap,
                 model: model,
                 shortcuts: model.shortcuts,
                 candidatePreferences: bootstrap.candidatePreferences,
@@ -36,6 +37,7 @@ struct KeySetupView: View {
 }
 
 private struct KeySetupContent: View {
+    let bootstrap: AppBootstrap
     @Bindable var model: KeySetupModel
     @Bindable var shortcuts: ShortcutRecorderModel
     var candidatePreferences: CandidatePreferenceStore
@@ -70,7 +72,11 @@ private struct KeySetupContent: View {
                             candidatePreferences: candidatePreferences,
                             styleLibrary: styleLibrary,
                             onOpenStyleOrdering: { selectTab(.styles, stylesAnchor: .styleOrdering) },
-                            onOpenSceneTones: { selectTab(.styles, stylesAnchor: .sceneTones) }
+                            onOpenSceneTones: { selectTab(.styles, stylesAnchor: .sceneTones) },
+                            onReviewPreferencesChanged: { [weak bootstrap] in
+                                bootstrap?.history?.applyReviewPreferenceChange()
+                                bootstrap?.refreshReviewBadge()
+                            }
                         )
                     case .shortcuts:
                         ShortcutsAndPermissionsView(
