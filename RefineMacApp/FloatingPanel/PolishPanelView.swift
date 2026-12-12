@@ -412,6 +412,13 @@ struct PolishPanelView: View {
                     text: model.translationDirection == .toChinese ? "外 → 中" : "中 → 英",
                     tone: .neutral
                 )
+                if model.translationLookupCount >= QueryNormalizer.blindSpotThreshold {
+                    GlassStatusBadge(
+                        text: "第 \(model.translationLookupCount) 次查询",
+                        tone: .warning
+                    )
+                    .accessibilityIdentifier("refine.panel.translationLookupBadge")
+                }
                 Spacer(minLength: 4)
                 if model.translationPhase != .idle && model.translationPhase != .oversized {
                     Button(model.translationInputKind == .wordOrPhrase ? "按句子翻译" : "按词组解析") {
@@ -483,6 +490,20 @@ struct PolishPanelView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
+
+                        if model.translationPhase == .completed,
+                           !meaning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            HStack(spacing: 6) {
+                                Spacer(minLength: 0)
+                                Button(model.isTranslationMeaningSaved ? "已收藏" : "收藏") {
+                                    model.saveTranslationMeaningToVault()
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.mini)
+                                .disabled(model.isTranslationMeaningSaved)
+                                .accessibilityIdentifier("refine.panel.saveTranslationMeaning")
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -513,11 +534,21 @@ struct PolishPanelView: View {
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                                    Button(model.translationItemCopiedID == item.id ? "已复制" : "复制") {
-                                        model.copyTranslationItem(item)
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        Button(model.translationItemCopiedID == item.id ? "已复制" : "复制") {
+                                            model.copyTranslationItem(item)
+                                        }
+                                        .buttonStyle(.glass)
+                                        .controlSize(.mini)
+
+                                        let itemSaved = model.savedTranslationItemIDs.contains(item.id)
+                                        Button(itemSaved ? "已收藏" : "收藏") {
+                                            model.saveTranslationItemToVault(item)
+                                        }
+                                        .buttonStyle(.glass)
+                                        .controlSize(.mini)
+                                        .disabled(itemSaved)
                                     }
-                                    .buttonStyle(.glass)
-                                    .controlSize(.mini)
                                 }
                             }
                         }

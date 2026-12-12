@@ -63,6 +63,7 @@ enum RefineCoreChecks {
         runSceneToneAndSkipChecks()
         await runConsolidationChecks()
         runInstantTranslationChecks()
+        runTranslationVaultChecks()
         print("RefineCore checks passed")
     }
 }

@@ -92,6 +92,11 @@ final class PolishPanelModel {
     private(set) var translationDirection: TranslationDirection = .toChinese
     private(set) var translationUsageReadout: TabUsageReadout?
     private(set) var translationItemCopiedID: String?
+    private(set) var translationLookupCount: Int = 0
+    private(set) var isTranslationMeaningSaved = false
+    private(set) var savedTranslationItemIDs: Set<String> = []
+    private var lastSavedTranslationRecordID: String?
+    private var lastTranslationCredentials: LLMCredentials?
     private var translationTask: Task<Void, Never>?
     private var translationToken: UUID?
     private(set) var coordinator = StyleSessionCoordinatorState()
@@ -324,6 +329,8 @@ final class PolishPanelModel {
 
     private let records: any PolishRecordRepository
     private let usageEvents: (any UsageEventRepository)?
+    private let translationRecords: (any TranslationRecordRepository)?
+    private let savedExpressions: (any SavedExpressionRepository)?
     private let credentials: any ModelCredentialProviding
     private let providers: any ProviderSnapshotProviding
     private let routingPolicyProvider: @Sendable () -> ModelRoutingPolicy
@@ -356,6 +363,8 @@ final class PolishPanelModel {
     init(
         records: any PolishRecordRepository,
         usageEvents: (any UsageEventRepository)? = nil,
+        translationRecords: (any TranslationRecordRepository)? = nil,
+        savedExpressions: (any SavedExpressionRepository)? = nil,
         credentials: any ModelCredentialProviding,
         providers: any ProviderSnapshotProviding,
         replacer: any TextReplacing,
@@ -374,6 +383,8 @@ final class PolishPanelModel {
     ) {
         self.records = records
         self.usageEvents = usageEvents
+        self.translationRecords = translationRecords
+        self.savedExpressions = savedExpressions
         self.credentials = credentials
         self.providers = providers
         self.replacer = replacer
@@ -1203,6 +1214,72 @@ final class PolishPanelModel {
         translationPhase = .idle
         translationUsageReadout = nil
         translationItemCopiedID = nil
+        translationLookupCount = 0
+        isTranslationMeaningSaved = false
+        savedTranslationItemIDs = []
+        lastSavedTranslationRecordID = nil
+        lastTranslationCredentials = nil
+    }
+
+    func saveTranslationMeaningToVault() {
+        guard let result = translationResult,
+              let savedExpressions
+        else { return }
+        let meaning = result.meaningText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !meaning.isEmpty else { return }
+
+        let rawSource = result.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = QueryNormalizer.normalize(rawSource)
+        let effectiveNormalized = normalized.isEmpty ? rawSource.lowercased() : normalized
+        let kind: SavedExpressionKind = result.inputKind == .wordOrPhrase ? .vocabulary : .sentence
+        let now = Timestamp.string()
+        let expression = SavedExpression(
+            translationRecordID: lastSavedTranslationRecordID,
+            kind: kind,
+            expressionText: rawSource,
+            normalizedText: effectiveNormalized,
+            meaningOrTranslation: meaning,
+            examples: result.items.compactMap(\.example),
+            sourceContext: rawSource,
+            sourceAppBundleID: bundleID,
+            sourceAppName: appName,
+            lookupCountSnapshot: max(1, translationLookupCount),
+            createdAt: now,
+            updatedAt: now
+        )
+        isTranslationMeaningSaved = true
+        Task {
+            _ = try? await savedExpressions.saveOrUpdate(expression)
+        }
+    }
+
+    func saveTranslationItemToVault(_ item: TranslationExpressionItem) {
+        guard let savedExpressions else { return }
+        let exprText = item.expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !exprText.isEmpty else { return }
+
+        let normalized = QueryNormalizer.normalize(exprText)
+        let effectiveNormalized = normalized.isEmpty ? exprText.lowercased() : normalized
+        let kind: SavedExpressionKind = translationInputKind == .wordOrPhrase ? .collocation : .highlightPattern
+        let now = Timestamp.string()
+        let expression = SavedExpression(
+            translationRecordID: lastSavedTranslationRecordID,
+            kind: kind,
+            expressionText: exprText,
+            normalizedText: effectiveNormalized,
+            meaningOrTranslation: item.explanation,
+            examples: item.example.map { [$0] } ?? [],
+            sourceContext: translationResult?.sourceText,
+            sourceAppBundleID: bundleID,
+            sourceAppName: appName,
+            lookupCountSnapshot: 1,
+            createdAt: now,
+            updatedAt: now
+        )
+        savedTranslationItemIDs.insert(item.id)
+        Task {
+            _ = try? await savedExpressions.saveOrUpdate(expression)
+        }
     }
 
     private func startTranslation(from rawText: String, overrideKind: TranslationInputKind?) {
@@ -1272,11 +1349,30 @@ final class PolishPanelModel {
         let token = UUID()
         translationToken = token
         translationPhase = .streaming
+        lastTranslationCredentials = readyCredentials
         translationResult = TranslationResult(
             sourceText: rawText,
             inputKind: kind,
             direction: direction
         )
+
+        let normalizedQuery = QueryNormalizer.normalize(rawText)
+        let blindSpotEligible = QueryNormalizer.isEligibleForBlindSpot(text: rawText, inputKind: kind)
+        let translationRepo = translationRecords
+        let savedRepo = savedExpressions
+        let currentSourceAppBundleID = bundleID
+        let currentSourceAppName = appName
+        let shouldAutoSaveHistory = preferences.autoSaveTranslationHistory
+
+        if blindSpotEligible, !normalizedQuery.isEmpty, let translationRepo {
+            Task { [weak self] in
+                let count = (try? await translationRepo.lookupCount(forNormalizedQuery: normalizedQuery)) ?? 0
+                await MainActor.run {
+                    guard let self, self.translationToken == token else { return }
+                    self.translationLookupCount = count
+                }
+            }
+        }
 
         let streamClient = clientFactory(readyCredentials.wireProtocol)
         let request = PolishRequest(
@@ -1377,6 +1473,47 @@ final class PolishPanelModel {
                     usage: finalUsage,
                     createdAt: Timestamp.string()
                 ))
+
+                let meaningKind: SavedExpressionKind = kind == .wordOrPhrase ? .vocabulary : .sentence
+                if let savedRepo, !normalizedQuery.isEmpty {
+                    let alreadySaved = (try? await savedRepo.isSaved(normalizedText: normalizedQuery, kind: meaningKind)) ?? false
+                    await MainActor.run {
+                        guard self.translationToken == token else { return }
+                        self.isTranslationMeaningSaved = alreadySaved
+                    }
+                }
+
+                let trimmedMeaning = restoredMeaning.trimmingCharacters(in: .whitespacesAndNewlines)
+                if shouldAutoSaveHistory, !trimmedMeaning.isEmpty, let translationRepo {
+                    let now = Timestamp.string()
+                    let record = TranslationRecord(
+                        queryText: rawText,
+                        normalizedQuery: normalizedQuery,
+                        inputMode: kind,
+                        sourceLocale: direction == .toChinese ? "en" : "zh-Hans",
+                        targetLocale: direction == .toChinese ? "zh-Hans" : "en",
+                        translatedText: trimmedMeaning,
+                        structuredItems: restoredItems,
+                        sourceAppBundleID: currentSourceAppBundleID,
+                        sourceAppName: currentSourceAppName,
+                        provider: readyCredentials.provider.rawValue,
+                        model: readyCredentials.model,
+                        promptVersion: "translation-v1",
+                        createdAt: now,
+                        updatedAt: now
+                    )
+                    try? await translationRepo.insert(record)
+                    let updatedCount = blindSpotEligible && !normalizedQuery.isEmpty
+                        ? ((try? await translationRepo.lookupCount(forNormalizedQuery: normalizedQuery)) ?? 0)
+                        : 0
+                    await MainActor.run {
+                        guard self.translationToken == token else { return }
+                        self.lastSavedTranslationRecordID = record.id
+                        if updatedCount > 0 {
+                            self.translationLookupCount = updatedCount
+                        }
+                    }
+                }
             } catch {
                 if PolishFailure.isCancellation(error) || Task.isCancelled {
                     return

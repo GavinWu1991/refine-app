@@ -23,6 +23,7 @@ enum RefineStorageChecks {
             try await v8BilingualKnowledgeAndAdvancedSearch()
             try await syntaxFixRecordIsSearchable()
             try await v9KnowledgeAndVoiceConsolidation()
+            try await v10TranslationHistoryAndCorpusVault()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -1483,4 +1484,172 @@ private func v9KnowledgeAndVoiceConsolidation() async throws {
 
     let ungrouped = try await pointsRepo.ungroupedOrSingletonPoints(includeAll: true)
     expect(ungrouped.isEmpty, "user_manual points excluded from automatic re-org")
+}
+
+private func v10TranslationHistoryAndCorpusVault() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v10-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let dbURL = tempDir.appendingPathComponent("refine.sqlite")
+    let db = try DatabaseManager(databaseURL: dbURL)
+
+    // 1. Verify Sync-Ready table constraints (no WITHOUT ROWID, no non-PK UNIQUE, no FK, no CHECK)
+    try await db.pool.read { conn in
+        for table in ["translation_records", "saved_expressions"] {
+            let ddl = try String.fetchOne(
+                conn,
+                sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                arguments: [table]
+            ) ?? ""
+            expect(!ddl.uppercased().contains("WITHOUT ROWID"), "\(table) must not use WITHOUT ROWID")
+            expect(!ddl.uppercased().contains("FOREIGN KEY"), "\(table) must not declare FOREIGN KEY")
+            expect(!ddl.uppercased().contains("CHECK"), "\(table) must not declare CHECK")
+            let indexSQLs = try String.fetchAll(
+                conn,
+                sql: "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL",
+                arguments: [table]
+            )
+            for idxSQL in indexSQLs {
+                expect(!idxSQL.uppercased().contains("UNIQUE"), "\(table) must not have non-PK UNIQUE index")
+            }
+        }
+    }
+
+    let transRepo = GRDBTranslationRecordRepository(pool: db.pool)
+    let exprRepo = GRDBSavedExpressionRepository(pool: db.pool)
+    let now1 = "2026-12-12T10:00:00Z"
+    let now2 = "2026-12-12T10:05:00Z"
+
+    // 2. Insert translation records & verify FTS5 + lookupCount + soft-delete/restore
+    let tr1 = TranslationRecord(
+        id: "tr-1",
+        queryText: "idempotent",
+        normalizedQuery: QueryNormalizer.normalize("idempotent"),
+        inputMode: .wordOrPhrase,
+        sourceLocale: "en",
+        targetLocale: "zh-Hans",
+        translatedText: "adj. 幂等的",
+        structuredItems: [TranslationExpressionItem(expression: "idempotent API", explanation: "幂等接口", example: nil)],
+        sourceAppBundleID: "com.apple.Safari",
+        sourceAppName: "Safari",
+        createdAt: now1,
+        updatedAt: now1
+    )
+    let tr2 = TranslationRecord(
+        id: "tr-2",
+        queryText: "Idempotent.",
+        normalizedQuery: QueryNormalizer.normalize("Idempotent."),
+        inputMode: .wordOrPhrase,
+        sourceLocale: "en",
+        targetLocale: "zh-Hans",
+        translatedText: "adj. 幂等的（重复执行结果一致）",
+        sourceAppBundleID: "com.tinyspeck.slackmacgap",
+        sourceAppName: "Slack",
+        createdAt: now2,
+        updatedAt: now2
+    )
+    let longParagraph = String(repeating: "This is a very long technical paragraph about distributed consensus. ", count: 2)
+    let trLong1 = TranslationRecord(
+        id: "tr-long-1",
+        queryText: longParagraph,
+        normalizedQuery: QueryNormalizer.normalize(longParagraph),
+        inputMode: .sentenceOrParagraph,
+        sourceLocale: "en",
+        targetLocale: "zh-Hans",
+        translatedText: "分布式共识长段落。",
+        createdAt: now1,
+        updatedAt: now1
+    )
+    let trLong2 = TranslationRecord(
+        id: "tr-long-2",
+        queryText: longParagraph,
+        normalizedQuery: QueryNormalizer.normalize(longParagraph),
+        inputMode: .sentenceOrParagraph,
+        sourceLocale: "en",
+        targetLocale: "zh-Hans",
+        translatedText: "分布式共识长段落。",
+        createdAt: now2,
+        updatedAt: now2
+    )
+    try await transRepo.insert(tr1)
+    try await transRepo.insert(tr2)
+    try await transRepo.insert(trLong1)
+    try await transRepo.insert(trLong2)
+
+    let countIdempotent = try await transRepo.lookupCount(forNormalizedQuery: "idempotent")
+    expect(countIdempotent == 2, "idempotent lookupCount is 2")
+
+    let signals = try await transRepo.highFrequencySignals(minCount: 2, limit: 10)
+    expect(signals.count == 1 && signals[0].normalizedQuery == "idempotent", "only short idempotent triggers blind-spot signal; >60 char paragraph excluded")
+
+    let ftsHits = try await transRepo.search("幂等", limit: 10)
+    expect(ftsHits.count == 2, "FTS5 matches 2 records")
+    let specialHits = try await transRepo.search("Idempotent.", limit: 10)
+    expect(!specialHits.isEmpty, "FTS5 safely escapes punctuation")
+
+    // Soft-delete tr-2 -> drops from FTS5 and blind-spot count drops to 1
+    try await transRepo.softDelete(id: "tr-2", at: "2026-12-12T10:10:00Z")
+    let afterHideCount = try await transRepo.lookupCount(forNormalizedQuery: "idempotent")
+    expect(afterHideCount == 1, "soft-deleted record excluded from lookupCount")
+    let afterHideSignals = try await transRepo.highFrequencySignals(minCount: 2, limit: 10)
+    expect(afterHideSignals.isEmpty, "soft-deleted record drops blind spot below threshold")
+    let afterHideSearch = try await transRepo.search("幂等", limit: 10)
+    expect(afterHideSearch.count == 1, "soft-deleted record removed from FTS5")
+    let hiddenTrans = try await transRepo.hidden(limit: 10)
+    expect(hiddenTrans.map(\.id) == ["tr-2"], "hidden() returns tr-2")
+
+    try await transRepo.restore(id: "tr-2", at: "2026-12-12T10:11:00Z")
+    let afterRestoreCount = try await transRepo.lookupCount(forNormalizedQuery: "idempotent")
+    expect(afterRestoreCount == 2, "restored record increments lookupCount back to 2")
+
+    // 3. SavedExpression idempotent saveOrUpdate, FTS5, and soft-delete/restore
+    let e1 = SavedExpression(
+        id: "expr-1",
+        translationRecordID: "tr-1",
+        kind: .vocabulary,
+        expressionText: "idempotent",
+        normalizedText: "idempotent",
+        meaningOrTranslation: "幂等的",
+        examples: ["Make retries idempotent."],
+        sourceContext: "Initial context",
+        sourceAppName: "Safari",
+        lookupCountSnapshot: 1,
+        createdAt: now1,
+        updatedAt: now1
+    )
+    let saved1 = try await exprRepo.saveOrUpdate(e1)
+    expect(saved1.id == "expr-1", "first save inserts expr-1")
+
+    let e2 = SavedExpression(
+        id: "expr-2-dup",
+        translationRecordID: "tr-2",
+        kind: .vocabulary,
+        expressionText: "Idempotent.",
+        normalizedText: "idempotent",
+        meaningOrTranslation: "adj. 幂等的（重复执行结果一致）",
+        examples: ["Idempotent API design"],
+        sourceContext: "Updated Slack context",
+        sourceAppName: "Slack",
+        lookupCountSnapshot: 2,
+        createdAt: now2,
+        updatedAt: now2
+    )
+    let saved2 = try await exprRepo.saveOrUpdate(e2)
+    expect(saved2.id == "expr-1", "duplicate normalizedText + kind updates existing row instead of inserting")
+    expect(saved2.lookupCountSnapshot == 2, "lookupCountSnapshot bumped to 2")
+    expect(saved2.sourceContext == "Updated Slack context", "sourceContext updated")
+
+    let allExprs = try await exprRepo.list(kindFilter: nil, limit: 20)
+    expect(allExprs.count == 1, "only 1 active saved expression exists")
+    let exprSearch = try await exprRepo.search("Slack", kindFilter: .vocabulary, limit: 10)
+    expect(exprSearch.count == 1, "saved_expressions_fts finds updated context")
+
+    try await exprRepo.softDelete(id: "expr-1", at: "2026-12-12T10:12:00Z")
+    expect(try await exprRepo.list(kindFilter: nil, limit: 20).isEmpty, "soft-deleted expression excluded from list")
+    expect(try await !exprRepo.isSaved(normalizedText: "idempotent", kind: .vocabulary), "soft-deleted expression reports not saved")
+    expect(try await exprRepo.hidden(limit: 10).map(\.id) == ["expr-1"], "hidden() returns expr-1")
+    try await exprRepo.restore(id: "expr-1", at: "2026-12-12T10:13:00Z")
+    expect(try await exprRepo.isSaved(normalizedText: "idempotent", kind: .vocabulary), "restored expression reports saved")
 }

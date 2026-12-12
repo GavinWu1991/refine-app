@@ -10,7 +10,7 @@ public enum TranslationDirection: String, Sendable, Equatable, Codable {
     case toEnglish = "to_english"
 }
 
-public struct TranslationExpressionItem: Sendable, Equatable, Identifiable {
+public struct TranslationExpressionItem: Sendable, Equatable, Identifiable, Codable {
     public var id: String
     public var expression: String
     public var explanation: String

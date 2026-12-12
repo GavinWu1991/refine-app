@@ -222,10 +222,12 @@ private struct HistoryContent: View {
             return "\(model.records.count) 条润色记录"
         case .archive:
             return "\(model.archive.clusters.count) 组高频表达"
+        case .translationVault:
+            return "\(model.savedExpressionItems.count) 条素材 · \(model.translationHistoryItems.count) 条译文"
         case .usage:
             return "本地调用与 Token 统计"
         case .hidden:
-            return "\(model.hiddenRecords.count + model.hiddenPoints.count) 项已隐藏"
+            return "\(model.hiddenRecords.count + model.hiddenPoints.count + model.hiddenTranslationRecords.count + model.hiddenSavedExpressions.count) 项已隐藏"
         }
     }
 
@@ -247,6 +249,8 @@ private struct HistoryContent: View {
                 timelineSidebar
             case .archive:
                 ArchiveSidebarView(model: model)
+            case .translationVault:
+                TranslationVaultSidebarView(model: model)
             case .usage:
                 EmptyView()
             case .hidden:
@@ -653,6 +657,8 @@ private struct HistoryContent: View {
             timelineDetailPane
         case .archive:
             ArchiveDetailView(model: model)
+        case .translationVault:
+            TranslationVaultDetailView(model: model)
         case .usage:
             EmptyView()
         case .hidden:
