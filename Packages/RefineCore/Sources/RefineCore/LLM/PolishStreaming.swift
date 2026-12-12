@@ -6,6 +6,8 @@ public struct PolishRequest: Sendable {
     public var targetLocale: String?
     public var voiceProfileSummary: String?
     public var allowsSkip: Bool
+    public var systemPromptOverride: String?
+    public var userMessageOverride: String?
     public var credentials: LLMCredentials
 
     public var tone: TonePreset {
@@ -18,6 +20,8 @@ public struct PolishRequest: Sendable {
         targetLocale: String?,
         voiceProfileSummary: String? = nil,
         allowsSkip: Bool = false,
+        systemPromptOverride: String? = nil,
+        userMessageOverride: String? = nil,
         credentials: LLMCredentials
     ) {
         self.sourceText = sourceText
@@ -25,6 +29,8 @@ public struct PolishRequest: Sendable {
         self.targetLocale = targetLocale
         self.voiceProfileSummary = voiceProfileSummary
         self.allowsSkip = allowsSkip
+        self.systemPromptOverride = systemPromptOverride
+        self.userMessageOverride = userMessageOverride
         self.credentials = credentials
     }
 
@@ -84,6 +90,8 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
             voiceProfileSummary: request.voiceProfileSummary,
             allowsSkip: request.allowsSkip
         )
+        let systemPrompt = request.systemPromptOverride ?? composed.systemPrompt
+        let userMessage = request.userMessageOverride ?? composed.userMessage
         var streamOptions: [String: Any] = ["include_usage": true]
         if request.credentials.supportsStreamObfuscationOption {
             streamOptions["include_obfuscation"] = false
@@ -94,8 +102,8 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
             "stream": true,
             "stream_options": streamOptions,
             "messages": [
-                ["role": "system", "content": composed.systemPrompt],
-                ["role": "user", "content": composed.userMessage],
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": userMessage],
             ],
         ]
         guard let data = try? LLMHTTP.jsonBody(body) else {
@@ -145,14 +153,16 @@ public struct AnthropicClient: PolishStreaming, Sendable {
             voiceProfileSummary: request.voiceProfileSummary,
             allowsSkip: request.allowsSkip
         )
+        let systemPrompt = request.systemPromptOverride ?? composed.systemPrompt
+        let userMessage = request.userMessageOverride ?? composed.userMessage
         let body: [String: Any] = [
             "model": request.credentials.model,
             "max_tokens": 4096,
             "temperature": 0,
             "stream": true,
-            "system": composed.systemPrompt,
+            "system": systemPrompt,
             "messages": [
-                ["role": "user", "content": composed.userMessage],
+                ["role": "user", "content": userMessage],
             ],
         ]
         guard let data = try? LLMHTTP.jsonBody(body) else {

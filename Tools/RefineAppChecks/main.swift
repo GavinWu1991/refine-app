@@ -19,6 +19,7 @@ enum RefineAppChecks {
         await displayChoiceDoesNotChangeOutboundOrStoredHistory()
         await habitRecommendationPreferencesAndBadge()
         await knowledgeAndVoiceConsolidationEndToEnd()
+        await instantSelectionTranslationEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -743,5 +744,153 @@ enum RefineAppChecks {
         } catch {
             expect(false, "knowledgeAndVoiceConsolidationEndToEnd threw \(error)")
         }
+    }
+
+    private static func instantSelectionTranslationEndToEnd() async {
+        // 1. Streaming translation + read-only copy (0 writeback)
+        let stream = FakePolishStream()
+        let replacer = FakeTextReplacer()
+        var copiedTexts: [String] = []
+        let model = makeModel(
+            stream: stream,
+            replacer: replacer,
+            copiedOut: { copiedTexts.append($0) }
+        )
+
+        stream.enqueue(
+            styleID: PolishStyleID.technical,
+            .success(
+                chunks: [
+                    "[SECTION:MEANING]\n",
+                    "n. 部署流水线\n",
+                    "[SECTION:ITEMS]\n",
+                    "- CI/CD pipeline :: 持续集成与部署流水线 :: Our deployment pipeline runs on every PR.\n",
+                ],
+                chunkDelayMs: 5
+            )
+        )
+
+        let sel = CapturePresentation.make(
+            rawText: "deployment pipeline",
+            route: .direct,
+            bundleIdentifier: "com.tinyspeck.slackmacgap",
+            appName: "Slack",
+            frame: nil,
+            anchorID: nil
+        )
+        model.applyForTranslation(sel)
+        expect(model.panelMode == .translate, "applyForTranslation enters translate mode")
+        expect(model.translationPhase == .streaming, "starts streaming translation")
+        expect(model.translationInputKind == .wordOrPhrase, "short English phrase classified as wordOrPhrase")
+        expect(model.translationDirection == .toChinese, "English classified as toChinese")
+
+        let firstDone = await waitUntil { model.translationPhase == .completed }
+        expect(firstDone, "translation reaches completed")
+        expect(model.translationResult?.meaningText == "n. 部署流水线", "meaningText populated")
+        expect(model.translationResult?.items.count == 1, "1 expression item parsed")
+
+        model.copyTranslationMeaning()
+        expect(copiedTexts.last == "n. 部署流水线", "copyTranslationMeaning copies main meaning")
+        if let firstItem = model.translationResult?.items.first {
+            model.copyTranslationItem(firstItem)
+            expect(copiedTexts.last == "CI/CD pipeline", "copyTranslationItem copies expression")
+        }
+        expect(replacer.calls.isEmpty, "translation never calls TextReplacer writeback")
+
+        // 2. Toggle input kind re-runs translation (and exercises unstructured fallback)
+        stream.enqueue(
+            styleID: PolishStyleID.technical,
+            .success(chunks: ["这是一段非结构化回退翻译。"], chunkDelayMs: 5)
+        )
+        model.toggleTranslationInputKind()
+        expect(model.translationInputKind == .sentenceOrParagraph, "toggle flips kind")
+        expect(model.translationPhase == .streaming, "toggle starts fresh translation stream")
+        let fallbackDone = await waitUntil { model.translationPhase == .completed }
+        expect(fallbackDone, "unstructured fallback completes")
+        expect(model.translationResult?.usedUnstructuredFallback == true, "marks usedUnstructuredFallback")
+        expect(model.translationResult?.meaningText == "这是一段非结构化回退翻译。", "fallback keeps full meaning")
+
+        // 3. Esc cancel & consecutive trigger auto-cancel & mid-stream mode switch
+        stream.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "[SECTION:MEANING]\npartial"))
+        model.applyForTranslation(sel)
+        let escStreaming = await waitUntil { model.translationPhase == .streaming }
+        expect(escStreaming, "starts stream before Esc")
+        model.cancelAndDismiss()
+        expect(model.translationPhase == .idle, "Esc cancels translation")
+
+        stream.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "[SECTION:MEANING]\nfirst"))
+        model.applyForTranslation(sel)
+        stream.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "[SECTION:MEANING]\nsecond"))
+        let secondSel = CapturePresentation.make(
+            rawText: "测试一下",
+            route: .direct,
+            bundleIdentifier: "com.apple.Notes",
+            appName: "Notes",
+            frame: nil,
+            anchorID: nil
+        )
+        model.applyForTranslation(secondSel)
+        expect(model.translationDirection == .toEnglish, "Chinese selection detects toEnglish")
+        expect(model.translationPhase == .streaming, "consecutive trigger starts new stream")
+        model.switchPanelMode(.polish)
+        expect(model.panelMode == .polish, "switchPanelMode switches to polish")
+        expect(model.translationPhase == .idle, "switchPanelMode cancels in-flight translation")
+        model.cancelAndDismiss()
+
+        // 4. Oversized > 2000 chars guard & translateOversizedPrefix
+        let oversized = String(repeating: "a", count: 2_050)
+        model.applyForTranslation(CapturePresentation.make(
+            rawText: oversized,
+            route: .direct,
+            bundleIdentifier: "com.apple.Notes",
+            appName: "Notes",
+            frame: nil,
+            anchorID: nil
+        ))
+        expect(model.translationPhase == .oversized, "oversized selection pauses at .oversized")
+        stream.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "[SECTION:MEANING]\nprefix"))
+        model.translateOversizedPrefix()
+        expect(model.translationPhase == .streaming, "translateOversizedPrefix starts streaming")
+        expect(model.translationResult?.sourceText.count == 2_000, "translateOversizedPrefix translates 2000-char prefix")
+        model.cancelTranslation()
+
+        // 5. Draft mode + Cmd+Return
+        model.applyForTranslation(CapturePresentation.make(
+            rawText: "",
+            route: .direct,
+            bundleIdentifier: "com.apple.Notes",
+            appName: "Notes",
+            frame: nil,
+            anchorID: nil
+        ))
+        expect(model.translationPhase == .idle, "blank draft stays idle")
+        stream.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "[SECTION:MEANING]\n搞定"))
+        model.sourceText = "ship it"
+        model.handleDraftCommandReturn()
+        expect(model.translationPhase == .streaming, "draft Cmd+Return starts translation")
+        model.cancelTranslation()
+
+        // 6. GlobalShortcutStore translate defaults, conflicts, disable/reset
+        let savedDefault = GlobalShortcutStore.current
+        let savedSyntax = GlobalShortcutStore.syntaxFix
+        let savedTranslate = GlobalShortcutStore.translate
+        defer {
+            GlobalShortcutStore.save(savedDefault)
+            if let savedSyntax { GlobalShortcutStore.saveSyntaxFix(savedSyntax) }
+            if let savedTranslate {
+                GlobalShortcutStore.saveTranslate(savedTranslate)
+            } else {
+                GlobalShortcutStore.disableTranslate()
+            }
+        }
+        GlobalShortcutStore.resetTranslateToDefault()
+        expect(GlobalShortcutStore.translate == GlobalShortcut.translateDefault, "translate default is Shift+Cmd+T")
+        expect(GlobalShortcutStore.conflictsWithTranslate(GlobalShortcut.translateDefault), "conflictsWithTranslate detects default")
+        GlobalShortcutStore.disableTranslate()
+        expect(GlobalShortcutStore.translate == nil, "disableTranslate clears binding")
+        expect(!GlobalShortcutStore.conflictsWithTranslate(GlobalShortcut.translateDefault), "disabled translate does not conflict")
+        GlobalShortcutStore.resetTranslateToDefault()
+        expect(GlobalShortcutStore.translate == GlobalShortcut.translateDefault, "resetTranslateToDefault restores Shift+Cmd+T")
+        expect(replacer.calls.isEmpty, "all translation paths keep zero writebacks")
     }
 }

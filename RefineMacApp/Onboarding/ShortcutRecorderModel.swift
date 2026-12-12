@@ -5,6 +5,7 @@ import RefineMacSystem
 enum GlobalShortcutSlot {
     case polish
     case syntaxFix
+    case translate
 }
 
 @MainActor
@@ -23,6 +24,8 @@ final class ShortcutRecorderModel {
             display = GlobalShortcutStore.current.display
         case .syntaxFix:
             display = GlobalShortcutStore.syntaxFix?.display ?? "未设置"
+        case .translate:
+            display = GlobalShortcutStore.translate?.display ?? "已停用"
         }
     }
 
@@ -52,6 +55,37 @@ final class ShortcutRecorderModel {
         }
     }
 
+    var isTranslateEnabled: Bool {
+        GlobalShortcutStore.translate != nil
+    }
+
+    func disableTranslate() {
+        guard slot == .translate else { return }
+        GlobalShortcutStore.disableTranslate()
+        HotkeyManager.reregister()
+        display = "已停用"
+        message = nil
+        stop()
+    }
+
+    func resetTranslateToDefault() {
+        guard slot == .translate else { return }
+        let candidate = GlobalShortcut.translateDefault
+        if GlobalShortcutStore.sameBinding(candidate, GlobalShortcutStore.current) {
+            message = "默认组合 ⇧⌘T 已被唤起润色占用，请手动录制其他快捷键。"
+            return
+        }
+        if let syntax = GlobalShortcutStore.syntaxFix, GlobalShortcutStore.sameBinding(candidate, syntax) {
+            message = "默认组合 ⇧⌘T 已被语法纠错占用，请手动录制其他快捷键。"
+            return
+        }
+        GlobalShortcutStore.resetTranslateToDefault()
+        HotkeyManager.reregister()
+        display = candidate.display
+        message = nil
+        stop()
+    }
+
     private func consume(keyCode: UInt16, flags: NSEvent.ModifierFlags, glyph: String) -> Bool {
         guard isRecording else { return false }
         if keyCode == 53 {
@@ -73,9 +107,25 @@ final class ShortcutRecorderModel {
         case .syntaxFix where GlobalShortcutStore.sameBinding(shortcut, GlobalShortcutStore.current):
             message = "这个组合已经用于唤起润色，请另选一个。"
             return true
+        case .syntaxFix where GlobalShortcutStore.conflictsWithTranslate(shortcut):
+            message = "这个组合已经用于划词翻译，请另选一个。"
+            return true
+        case .translate where GlobalShortcutStore.sameBinding(shortcut, GlobalShortcutStore.current):
+            message = "这个组合已经用于唤起润色，请另选一个。"
+            return true
+        case .translate:
+            if let syntax = GlobalShortcutStore.syntaxFix, GlobalShortcutStore.sameBinding(shortcut, syntax) {
+                message = "这个组合已经用于语法纠错，请另选一个。"
+                return true
+            }
+            GlobalShortcutStore.saveTranslate(shortcut)
         case .polish:
             if let syntax = GlobalShortcutStore.syntaxFix, GlobalShortcutStore.sameBinding(shortcut, syntax) {
                 message = "这个组合已经用于语法纠错，请另选一个。"
+                return true
+            }
+            if GlobalShortcutStore.conflictsWithTranslate(shortcut) {
+                message = "这个组合已经用于划词翻译，请另选一个。"
                 return true
             }
             GlobalShortcutStore.save(shortcut)

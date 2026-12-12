@@ -13,6 +13,19 @@ public enum SyntaxFixResolution: Sendable, Equatable {
     case noProvider
 }
 
+public enum TranslationRoute: Sendable, Equatable {
+    /// Use the same provider and model as the primary fast/recommended loop.
+    case followFast
+    /// Dedicated override for instant selection translation.
+    case custom(providerID: ProviderPresetID, model: String)
+}
+
+public enum TranslationResolution: Sendable, Equatable {
+    case ready(ResolvedRouteTarget)
+    case unavailable
+    case noProvider
+}
+
 public enum SlowLoopRoute: Sendable, Equatable {
     case followFastLoop
     case custom(providerID: ProviderPresetID, model: String?)
@@ -25,19 +38,22 @@ public struct ModelRoutingPolicy: Sendable, Equatable {
     public var fastModelOverride: String?
     public var slowLoopRoute: SlowLoopRoute
     public var syntaxFixRoute: SyntaxFixRoute
+    public var translationRoute: TranslationRoute
 
     public init(
         isHybridEnabled: Bool = false,
         fastProviderID: ProviderPresetID? = nil,
         fastModelOverride: String? = nil,
         slowLoopRoute: SlowLoopRoute = .followFastLoop,
-        syntaxFixRoute: SyntaxFixRoute = .followFast
+        syntaxFixRoute: SyntaxFixRoute = .followFast,
+        translationRoute: TranslationRoute = .followFast
     ) {
         self.isHybridEnabled = isHybridEnabled
         self.fastProviderID = fastProviderID
         self.fastModelOverride = fastModelOverride
         self.slowLoopRoute = slowLoopRoute
         self.syntaxFixRoute = syntaxFixRoute
+        self.translationRoute = translationRoute
     }
 }
 

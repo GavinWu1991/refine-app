@@ -11,6 +11,10 @@ public enum HotkeyManager {
         HotkeyCenter.shared.setSyntaxHandler(handler)
     }
 
+    public static func onTranslate(_ handler: @escaping @Sendable () -> Void) {
+        HotkeyCenter.shared.setTranslateHandler(handler)
+    }
+
     public static func reregister() {
         HotkeyCenter.shared.reregister()
     }
@@ -22,8 +26,10 @@ private final class HotkeyCenter: @unchecked Sendable {
     private let lock = NSLock()
     private var polishHandler: (@Sendable () -> Void)?
     private var syntaxHandler: (@Sendable () -> Void)?
+    private var translateHandler: (@Sendable () -> Void)?
     private var polishHotKey: EventHotKeyRef?
     private var syntaxHotKey: EventHotKeyRef?
+    private var translateHotKey: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
     private var globalKeyUp: Any?
     private var localKeyUp: Any?
@@ -31,6 +37,7 @@ private final class HotkeyCenter: @unchecked Sendable {
     private let signature: OSType = 0x5246_4E45
     private let polishID: UInt32 = 1
     private let syntaxID: UInt32 = 2
+    private let translateID: UInt32 = 3
 
     func setPolishHandler(_ handler: @escaping @Sendable () -> Void) {
         lock.lock()
@@ -50,18 +57,31 @@ private final class HotkeyCenter: @unchecked Sendable {
         registerSyntaxShortcutIfNeeded()
     }
 
+    func setTranslateHandler(_ handler: @escaping @Sendable () -> Void) {
+        lock.lock()
+        translateHandler = handler
+        lock.unlock()
+        installHandlerIfNeeded()
+        installKeyUpMonitors()
+        registerTranslateShortcutIfNeeded()
+    }
+
     func reregister() {
         lock.lock()
         let polish = polishHotKey
         let syntax = syntaxHotKey
+        let translate = translateHotKey
         polishHotKey = nil
         syntaxHotKey = nil
+        translateHotKey = nil
         pressedID = nil
         lock.unlock()
         if let polish { UnregisterEventHotKey(polish) }
         if let syntax { UnregisterEventHotKey(syntax) }
+        if let translate { UnregisterEventHotKey(translate) }
         registerPolishShortcutIfNeeded()
         registerSyntaxShortcutIfNeeded()
+        registerTranslateShortcutIfNeeded()
     }
 
     private func installHandlerIfNeeded() {
@@ -129,6 +149,26 @@ private final class HotkeyCenter: @unchecked Sendable {
         lock.unlock()
     }
 
+    private func registerTranslateShortcutIfNeeded() {
+        lock.lock()
+        let already = translateHotKey != nil
+        lock.unlock()
+        guard !already, let shortcut = GlobalShortcutStore.translate else { return }
+        var registered: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            shortcut.keyCode,
+            shortcut.modifiers,
+            EventHotKeyID(signature: signature, id: translateID),
+            GetEventDispatcherTarget(),
+            0,
+            &registered
+        )
+        guard status == noErr, let registered else { return }
+        lock.lock()
+        translateHotKey = registered
+        lock.unlock()
+    }
+
     fileprivate func handle(_ event: EventRef?) -> OSStatus {
         guard let event else { return OSStatus(eventNotHandledErr) }
         let kind = Int(GetEventKind(event))
@@ -185,6 +225,8 @@ private final class HotkeyCenter: @unchecked Sendable {
             fireIfPressed(polishID)
         case syntaxID where code == GlobalShortcutStore.syntaxFix?.keyCode:
             fireIfPressed(syntaxID)
+        case translateID where code == GlobalShortcutStore.translate?.keyCode:
+            fireIfPressed(translateID)
         default:
             break
         }
@@ -197,7 +239,12 @@ private final class HotkeyCenter: @unchecked Sendable {
             return
         }
         pressedID = nil
-        let handler = id == syntaxID ? syntaxHandler : polishHandler
+        let handler: (@Sendable () -> Void)?
+        switch id {
+        case syntaxID: handler = syntaxHandler
+        case translateID: handler = translateHandler
+        default: handler = polishHandler
+        }
         lock.unlock()
         handler?()
     }

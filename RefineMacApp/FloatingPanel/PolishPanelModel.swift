@@ -2,6 +2,19 @@ import Foundation
 import RefineCore
 import RefineMacSystem
 
+enum PanelMode: String, Sendable, Equatable, CaseIterable {
+    case polish
+    case translate
+}
+
+enum TranslationPhase: Equatable {
+    case idle
+    case streaming
+    case completed
+    case oversized
+    case failed(String)
+}
+
 /// What the panel is showing right now, apart from the per-style tab sessions.
 enum PanelPhase: Equatable {
     /// Nothing started yet (draft mode, or a draft waiting for the user to press 润色).
@@ -72,6 +85,15 @@ final class PolishPanelModel {
         return PanelChromeCopy.shieldOnHits(count)
     }
     private(set) var phase: PanelPhase = .idle
+    private(set) var panelMode: PanelMode = .polish
+    private(set) var translationPhase: TranslationPhase = .idle
+    private(set) var translationResult: TranslationResult?
+    private(set) var translationInputKind: TranslationInputKind = .wordOrPhrase
+    private(set) var translationDirection: TranslationDirection = .toChinese
+    private(set) var translationUsageReadout: TabUsageReadout?
+    private(set) var translationItemCopiedID: String?
+    private var translationTask: Task<Void, Never>?
+    private var translationToken: UUID?
     private(set) var coordinator = StyleSessionCoordinatorState()
     private(set) var openingChoice: OpeningStyleChoice?
     private var forceRewriteStyleID: String?
@@ -204,6 +226,18 @@ final class PolishPanelModel {
 
     var hasNonEmptyDraft: Bool {
         origin == .draft && !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func warmupTranslationBaseURL() -> URL? {
+        let policy = routingPolicyProvider()
+        let states = providers.providerStates()
+        let fast = ProviderSelection.resolveFast(policy: policy, states: states)
+        switch ProviderSelection.resolveTranslation(policy: policy, fastTarget: fast, states: states) {
+        case .ready(let target):
+            return (try? credentials.credentials(for: target.providerID, modelOverride: target.modelOverride))?.baseURL
+        case .unavailable, .noProvider:
+            return nil
+        }
     }
 
     /// Base URL for a connection warmup, or nil when this entry has no usable provider.
@@ -365,6 +399,8 @@ final class PolishPanelModel {
         preferSyntaxFix: Bool = false
     ) {
         cancelSession()
+        cancelTranslation()
+        panelMode = .polish
         adoptTask?.cancel()
         adoptTask = nil
         activeAdoptToken = nil
@@ -766,6 +802,10 @@ final class PolishPanelModel {
     func handleDraftCommandReturn() {
         guard origin == .draft else { return }
         guard !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if panelMode == .translate {
+            startTranslation(from: sourceText, overrideKind: nil)
+            return
+        }
         if phase == .running && coordinator.hasTriggeredDraftPolish && sessionSourceText == sourceText {
             if selectedTab.isAdoptable {
                 adopt(selectedStyleID, copyOnly: true)
@@ -791,10 +831,18 @@ final class PolishPanelModel {
     }
 
     func performPrimaryAction() {
+        if panelMode == .translate {
+            copyTranslationMeaning()
+            return
+        }
         adopt(selectedStyleID, copyOnly: primaryActionCopies)
     }
 
     func performSecondaryAction() {
+        if panelMode == .translate {
+            copyTranslationMeaning()
+            return
+        }
         guard origin == .selection else { return }
         adopt(selectedStyleID, copyOnly: !preferences.returnCopies)
     }
@@ -1018,7 +1066,337 @@ final class PolishPanelModel {
         adoptTask = nil
         activeAdoptToken = nil
         cancelSession()
+        cancelTranslation()
         clearAnchor()
+    }
+
+    // MARK: - Instant Selection Translation
+
+    func applyForTranslation(
+        _ selection: CapturedSelection,
+        pointerLocation: (Double, Double) = (0, 0)
+    ) {
+        cancelSession()
+        cancelTranslation()
+        adoptTask?.cancel()
+        adoptTask = nil
+        activeAdoptToken = nil
+
+        panelMode = .translate
+        let nextOrigin: PolishSessionOrigin = selection.isDraft ? .draft : .selection
+        sourceText = selection.text
+        sessionSourceText = selection.text
+        capturedText = selection.text
+        anchorID = selection.anchorID
+        captureRoute = selection.route
+        origin = nextOrigin
+        appName = selection.appName
+        bundleID = selection.bundleIdentifier
+        isDraft = selection.isDraft
+        isPartialPreview = selection.isPartialPreview
+        isExpanded = true
+        anchor = CandidateAnchorKind.resolve(
+            selectionFrame: selection.frame,
+            fieldFrame: selection.fieldFrame,
+            pointerX: pointerLocation.0,
+            pointerY: pointerLocation.1
+        )
+        message = nil
+
+        if selection.isDraft || selection.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            translationPhase = .idle
+            translationResult = nil
+            return
+        }
+
+        if TranslationInputClassifier.isOversized(selection.text) {
+            translationInputKind = .sentenceOrParagraph
+            translationDirection = TranslationInputClassifier.detectDirection(selection.text)
+            translationResult = TranslationResult(
+                sourceText: selection.text,
+                inputKind: .sentenceOrParagraph,
+                direction: translationDirection
+            )
+            translationPhase = .oversized
+            return
+        }
+
+        startTranslation(from: selection.text, overrideKind: nil)
+    }
+
+    func switchPanelMode(_ target: PanelMode) {
+        guard target != panelMode else { return }
+        if target == .translate {
+            cancelSession()
+            panelMode = .translate
+            isExpanded = true
+            let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                translationPhase = .idle
+                translationResult = nil
+            } else if TranslationInputClassifier.isOversized(sourceText) {
+                translationPhase = .oversized
+            } else {
+                startTranslation(from: sourceText, overrideKind: nil)
+            }
+        } else {
+            cancelTranslation()
+            panelMode = .polish
+            let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                phase = .idle
+            } else {
+                startSession()
+            }
+        }
+    }
+
+    func toggleTranslationInputKind() {
+        guard panelMode == .translate else { return }
+        let nextKind: TranslationInputKind = translationInputKind == .wordOrPhrase
+            ? .sentenceOrParagraph
+            : .wordOrPhrase
+        let text = sessionSourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? sourceText
+            : sessionSourceText
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        startTranslation(from: text, overrideKind: nextKind)
+    }
+
+    func translateOversizedPrefix() {
+        guard panelMode == .translate else { return }
+        let prefix = String(sourceText.prefix(TranslationInputClassifier.oversizedCharacterThreshold))
+        startTranslation(from: prefix, overrideKind: .sentenceOrParagraph)
+    }
+
+    func copyTranslationMeaning() {
+        let raw = translationResult?.meaningText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else { return }
+        let restored = restoreDisplayText(raw)
+        copyText(restored)
+        cancelTranslation()
+        clearAnchor()
+        onAdoptedDismiss(
+            .copied,
+            anchor
+        )
+    }
+
+    func copyTranslationItem(_ item: TranslationExpressionItem) {
+        let restored = restoreDisplayText(item.expression)
+        copyText(restored)
+        translationItemCopiedID = item.id
+    }
+
+    private func restoreDisplayText(_ text: String) -> String {
+        guard let redaction = sessionRedaction, redaction.hasRedactions else { return text }
+        switch redactionEngine.restore(text, using: redaction.map) {
+        case .restored(let restored): return restored
+        case .incompletePlaceholders(_, let partial): return partial
+        }
+    }
+
+    func cancelTranslation() {
+        translationTask?.cancel()
+        translationTask = nil
+        translationToken = nil
+        translationPhase = .idle
+        translationUsageReadout = nil
+        translationItemCopiedID = nil
+    }
+
+    private func startTranslation(from rawText: String, overrideKind: TranslationInputKind?) {
+        cancelTranslation()
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            translationPhase = .idle
+            translationResult = nil
+            return
+        }
+
+        sessionSourceText = rawText
+        let kind = overrideKind ?? TranslationInputClassifier.classifyKind(trimmed)
+        let direction = TranslationInputClassifier.detectDirection(trimmed)
+        translationInputKind = kind
+        translationDirection = direction
+        translationItemCopiedID = nil
+
+        let policy = routingPolicyProvider()
+        let states = providers.providerStates()
+        let fastTarget = ProviderSelection.resolveFast(policy: policy, states: states)
+        let resolution = ProviderSelection.resolveTranslation(
+            policy: policy,
+            fastTarget: fastTarget,
+            states: states
+        )
+
+        let target: ResolvedRouteTarget
+        switch resolution {
+        case .ready(let ready):
+            target = ready
+        case .unavailable:
+            translationPhase = .failed("「划词即时翻译」专用模型当前不可用，请在模型设置中检查连接或重置为跟随主模型。")
+            return
+        case .noProvider:
+            translationPhase = .failed("尚未配置可用的模型连接，请先在设置中完成配置。")
+            return
+        }
+
+        guard let readyCredentials = try? credentials.credentials(
+            for: target.providerID,
+            modelOverride: target.modelOverride
+        ) else {
+            translationPhase = .failed("无法读取所选模型的凭据，请检查模型设置。")
+            return
+        }
+
+        let prefs = privacyPreferenceStore.preferences
+        let rules = compiledCustomRules()
+        let externalSpans = prefs.isEnabled ? externalPIIDetector(rawText, prefs) : []
+        let redaction = redactionEngine.redact(
+            rawText,
+            preferences: prefs,
+            customRules: rules,
+            externalSpans: externalSpans
+        )
+        sessionRedaction = redaction
+
+        let outboundText = redaction.hasRedactions ? redaction.redactedText : rawText
+        let composed = TranslationPrompts.compose(
+            text: outboundText,
+            kind: kind,
+            direction: direction,
+            sourceAppName: appName
+        )
+
+        let token = UUID()
+        translationToken = token
+        translationPhase = .streaming
+        translationResult = TranslationResult(
+            sourceText: rawText,
+            inputKind: kind,
+            direction: direction
+        )
+
+        let streamClient = clientFactory(readyCredentials.wireProtocol)
+        let request = PolishRequest(
+            sourceText: outboundText,
+            style: PolishStyle.builtIn(for: .technical),
+            targetLocale: nil,
+            systemPromptOverride: composed.systemPrompt,
+            userMessageOverride: composed.userMessage,
+            credentials: readyCredentials
+        )
+        let usageRepo = usageEvents
+        let startedAt = Date()
+
+        translationTask = Task { [weak self] in
+            var parser = TranslationStreamParser()
+            var firstDeltaAt: Date?
+            var reportedUsage: LLMTokenUsage?
+            var rawReceived = ""
+
+            do {
+                for try await chunk in streamClient.stream(request) {
+                    try Task.checkCancellation()
+                    guard let self, self.translationToken == token else { return }
+                    switch chunk {
+                    case .delta(let delta):
+                        if firstDeltaAt == nil && !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            firstDeltaAt = Date()
+                        }
+                        rawReceived.append(delta)
+                        parser.append(delta)
+                        let visibleMeaning: String
+                        if redaction.hasRedactions {
+                            visibleMeaning = parser.meaningText.isEmpty ? "" : self.restoreDisplayText(parser.meaningText)
+                        } else {
+                            visibleMeaning = parser.meaningText
+                        }
+                        self.translationResult = TranslationResult(
+                            sourceText: rawText,
+                            inputKind: kind,
+                            direction: direction,
+                            meaningText: visibleMeaning,
+                            items: parser.items,
+                            usedUnstructuredFallback: false,
+                            isComplete: false
+                        )
+                    case .usage(let usage):
+                        reportedUsage = usage
+                    case .finished:
+                        break
+                    }
+                }
+
+                try Task.checkCancellation()
+                guard let self, self.translationToken == token else { return }
+                let finished = parser.finish()
+                let restoredMeaning = self.restoreDisplayText(finished.meaningText)
+                let restoredItems = finished.items.map { item in
+                    TranslationExpressionItem(
+                        id: item.id,
+                        expression: self.restoreDisplayText(item.expression),
+                        explanation: self.restoreDisplayText(item.explanation),
+                        example: item.example.map { self.restoreDisplayText($0) }
+                    )
+                }
+
+                self.translationResult = TranslationResult(
+                    sourceText: rawText,
+                    inputKind: kind,
+                    direction: direction,
+                    meaningText: restoredMeaning,
+                    items: restoredItems,
+                    usedUnstructuredFallback: finished.usedUnstructuredFallback,
+                    isComplete: true
+                )
+                self.translationPhase = .completed
+
+                let elapsedMs = max(0, Int(Date().timeIntervalSince(startedAt) * 1000))
+                let ttftMs = firstDeltaAt.map { max(0, Int($0.timeIntervalSince(startedAt) * 1000)) }
+                let finalUsage = reportedUsage ?? TokenEstimator.estimateUsage(
+                    promptText: composed.systemPrompt + "\n" + composed.userMessage,
+                    completionText: rawReceived
+                )
+                self.translationUsageReadout = TabUsageReadout(
+                    durationMs: elapsedMs,
+                    ttftMs: ttftMs,
+                    totalTokens: finalUsage.totalTokens,
+                    isEstimated: finalUsage.source == .estimated
+                )
+
+                try? await usageRepo?.insert(LLMUsageEvent(
+                    polishRecordID: nil,
+                    loopType: .translation,
+                    provider: readyCredentials.provider.rawValue,
+                    model: readyCredentials.model,
+                    outcome: .succeeded,
+                    ttftMs: ttftMs,
+                    durationMs: elapsedMs,
+                    usage: finalUsage,
+                    createdAt: Timestamp.string()
+                ))
+            } catch {
+                if PolishFailure.isCancellation(error) || Task.isCancelled {
+                    return
+                }
+                guard let self, self.translationToken == token else { return }
+                let elapsedMs = max(0, Int(Date().timeIntervalSince(startedAt) * 1000))
+                try? await usageRepo?.insert(LLMUsageEvent(
+                    polishRecordID: nil,
+                    loopType: .translation,
+                    provider: readyCredentials.provider.rawValue,
+                    model: readyCredentials.model,
+                    outcome: .failed,
+                    durationMs: elapsedMs,
+                    usage: TokenEstimator.estimateUsage(promptText: composed.userMessage, completionText: rawReceived),
+                    createdAt: Timestamp.string()
+                ))
+                let desc = userMessage(for: error)
+                self.translationPhase = .failed(desc)
+            }
+        }
     }
 
     private func cancelSession() {

@@ -5,6 +5,7 @@ struct ShortcutsAndPermissionsView: View {
     @Bindable var model: KeySetupModel
     @Bindable var shortcuts: ShortcutRecorderModel
     @Bindable var syntaxFixShortcuts: ShortcutRecorderModel
+    @Bindable var translateShortcuts: ShortcutRecorderModel
 
     var body: some View {
         RefineSettingsGroup(icon: "gearshape", title: "系统集成") {
@@ -35,6 +36,40 @@ struct ShortcutsAndPermissionsView: View {
 
             if let syntaxMessage = syntaxFixShortcuts.message {
                 GlassNoticeBanner(syntaxMessage, tone: .warning, icon: "exclamationmark.triangle")
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "划词翻译快捷键",
+                description: "默认 ⇧⌘T。需要带上 Command 或 Control，且不能与润色或语法纠错快捷键相同"
+            ) {
+                HStack(spacing: 6) {
+                    Button(translateShortcuts.isRecording ? "请按下组合键…" : translateShortcuts.display) {
+                        translateShortcuts.begin()
+                    }
+                    .buttonStyle(.glass)
+
+                    if translateShortcuts.isTranslateEnabled {
+                        Button("停用") {
+                            translateShortcuts.disableTranslate()
+                        }
+                        .buttonStyle(.glass)
+                    }
+
+                    if !translateShortcuts.isTranslateEnabled || translateShortcuts.display != "⇧⌘T" {
+                        Button("恢复默认") {
+                            translateShortcuts.resetTranslateToDefault()
+                        }
+                        .buttonStyle(.glass)
+                    }
+                }
+            }
+
+            if let translateMessage = translateShortcuts.message {
+                GlassNoticeBanner(translateMessage, tone: .warning, icon: "exclamationmark.triangle")
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
             }

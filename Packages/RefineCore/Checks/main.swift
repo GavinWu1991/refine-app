@@ -62,6 +62,7 @@ enum RefineCoreChecks {
         runSmartModelRoutingChecks()
         runSceneToneAndSkipChecks()
         await runConsolidationChecks()
+        runInstantTranslationChecks()
         print("RefineCore checks passed")
     }
 }

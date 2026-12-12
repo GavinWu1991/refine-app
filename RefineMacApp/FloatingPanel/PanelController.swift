@@ -98,6 +98,30 @@ final class PanelController {
         show(selection, preferSyntaxFix: preferSyntaxFix)
     }
 
+    func recaptureForTranslation() async {
+        guard !isCapturing else { return }
+        isCapturing = true
+        defer { isCapturing = false }
+        model.cancelAndDismiss()
+        cancelConnectionWarmup()
+        if let baseURL = model.warmupTranslationBaseURL() {
+            connectionWarmup = PolishTransport.warm(baseURL: baseURL)
+        }
+        let target = tracker.refineIsFrontmost ? tracker.lastExternalPID : nil
+        let selection = await capture.captureSelection(targeting: target)
+        toastPanel.hideImmediately()
+        let mouse = NSEvent.mouseLocation
+        model.applyForTranslation(selection, pointerLocation: (Double(mouse.x), Double(mouse.y)))
+        panel.configureLayout(
+            isExpanded: true,
+            anchor: model.anchor,
+            compactTextHint: selection.isDraft ? nil : selection.text
+        )
+        panel.becomesKeyOnlyIfNeeded = !selection.isDraft
+        panel.presentWithMotion(orderKey: selection.isDraft)
+        dismissMonitor.setEnabled(true)
+    }
+
     private func show(_ selection: CapturedSelection, preferSyntaxFix: Bool = false) {
         toastPanel.hideImmediately()
         let mouse = NSEvent.mouseLocation

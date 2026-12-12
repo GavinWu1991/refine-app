@@ -110,6 +110,13 @@ struct PolishPanelView: View {
                 }
 
                 RefineIconChip(
+                    title: "译",
+                    helpText: "切换到划词翻译模式"
+                ) {
+                    model.switchPanelMode(.translate)
+                }
+
+                RefineIconChip(
                     systemImage: "arrow.up.left.and.arrow.down.right",
                     helpText: "展开原文与全部风格 Tab (⌘E)"
                 ) {
@@ -143,9 +150,16 @@ struct PolishPanelView: View {
 
     private var topChromeBar: some View {
         HStack(spacing: 6) {
-            Text(model.origin == .draft ? "草稿润色" : "全部风格候选")
-                .font(RefineTheme.Font.sectionTitle)
-                .foregroundStyle(.secondary)
+            RefineSegmentedControl(
+                selection: model.panelMode,
+                options: [
+                    .init(value: .polish, label: "润色"),
+                    .init(value: .translate, label: "翻译"),
+                ],
+                onSelect: { model.switchPanelMode($0) }
+            )
+            .fixedSize()
+            .accessibilityIdentifier("refine.panel.modeSwitch")
 
             Spacer(minLength: 4)
 
@@ -276,34 +290,38 @@ struct PolishPanelView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     expandedSourceSection
 
-                    if !model.accessibilityTrusted && model.origin == .selection {
-                        accessibilityNoticeBanner
-                    }
-
-                    RefineStyleTabBar(
-                        styles: model.orderedStyles,
-                        quickLimit: model.quickLimit,
-                        selectedStyleID: model.selectedStyleID,
-                        statuses: model.tabStatuses
-                    ) { styleID in
-                        model.selectStyle(styleID)
-                    }
-
-                    if let message = model.message, !message.isEmpty {
-                        Text(message)
-                            .font(RefineTheme.Font.hint)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("refine.panel.message")
-                    }
-
-                    if model.phase == .noProvider {
-                        noProviderBanner
-                    } else if model.phase == .partialPreview {
-                        Text(model.message ?? "选区过长，请缩短后再试。")
-                            .font(RefineTheme.Font.candidateBody)
-                            .foregroundStyle(.secondary)
+                    if model.panelMode == .translate {
+                        translationContentSection
                     } else {
-                        singleTabPreviewCard(tab: model.selectedTab)
+                        if !model.accessibilityTrusted && model.origin == .selection {
+                            accessibilityNoticeBanner
+                        }
+
+                        RefineStyleTabBar(
+                            styles: model.orderedStyles,
+                            quickLimit: model.quickLimit,
+                            selectedStyleID: model.selectedStyleID,
+                            statuses: model.tabStatuses
+                        ) { styleID in
+                            model.selectStyle(styleID)
+                        }
+
+                        if let message = model.message, !message.isEmpty {
+                            Text(message)
+                                .font(RefineTheme.Font.hint)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("refine.panel.message")
+                        }
+
+                        if model.phase == .noProvider {
+                            noProviderBanner
+                        } else if model.phase == .partialPreview {
+                            Text(model.message ?? "选区过长，请缩短后再试。")
+                                .font(RefineTheme.Font.candidateBody)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            singleTabPreviewCard(tab: model.selectedTab)
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -314,33 +332,64 @@ struct PolishPanelView: View {
             RefineHairline(opacity: GlassMetrics.separatorOpacity)
 
             HStack(spacing: 10) {
-                if model.origin == .selection {
-                    RefineKeyHint(key: "⌘E", label: "收起")
-                    RefineKeyHint(key: "⇧↩", label: model.secondaryActionTitle)
-                } else {
-                    RefineKeyHint(key: "⌘D", label: model.diffMode.title)
-                }
-                RefineKeyHint(key: "Esc")
-
-                if let usageText = model.selectedTabUsageReadoutText {
-                    Text(usageText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                if model.origin == .draft && !model.isPartialPreview && !model.hidesPrimaryAdopt {
-                    let canCopyNow = model.phase == .running && model.selectedTab.isAdoptable
-                    RefineAdoptChip(title: canCopyNow ? "复制" : "润色", keycap: "⌘↩") {
-                        onNeedsKeyWindow()
-                        model.handleDraftCommandReturn()
+                if model.panelMode == .translate {
+                    if model.origin == .draft {
+                        RefineKeyHint(key: "⌘↩", label: "翻译")
+                    } else {
+                        RefineKeyHint(key: "↩", label: "复制译文")
                     }
-                } else if model.phase == .running && !model.hidesPrimaryAdopt {
-                    RefineAdoptChip(title: model.primaryActionTitle, keycap: "↩") {
-                        model.performPrimaryAction()
+                    RefineKeyHint(key: "Esc")
+
+                    if let usageText = model.translationUsageReadout?.formattedText {
+                        Text(usageText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if model.origin == .draft && model.translationPhase != .streaming {
+                        RefineAdoptChip(title: "翻译", keycap: "⌘↩") {
+                            onNeedsKeyWindow()
+                            model.handleDraftCommandReturn()
+                        }
+                    } else if !(model.translationResult?.meaningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                        RefineAdoptChip(title: "复制译文", keycap: "↩") {
+                            model.copyTranslationMeaning()
+                        }
+                        .accessibilityIdentifier("refine.panel.copyTranslation")
+                    }
+                } else {
+                    if model.origin == .selection {
+                        RefineKeyHint(key: "⌘E", label: "收起")
+                        RefineKeyHint(key: "⇧↩", label: model.secondaryActionTitle)
+                    } else {
+                        RefineKeyHint(key: "⌘D", label: model.diffMode.title)
+                    }
+                    RefineKeyHint(key: "Esc")
+
+                    if let usageText = model.selectedTabUsageReadoutText {
+                        Text(usageText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if model.origin == .draft && !model.isPartialPreview && !model.hidesPrimaryAdopt {
+                        let canCopyNow = model.phase == .running && model.selectedTab.isAdoptable
+                        RefineAdoptChip(title: canCopyNow ? "复制" : "润色", keycap: "⌘↩") {
+                            onNeedsKeyWindow()
+                            model.handleDraftCommandReturn()
+                        }
+                    } else if model.phase == .running && !model.hidesPrimaryAdopt {
+                        RefineAdoptChip(title: model.primaryActionTitle, keycap: "↩") {
+                            model.performPrimaryAction()
+                        }
                     }
                 }
             }
@@ -348,6 +397,135 @@ struct PolishPanelView: View {
             .padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var translationContentSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                GlassStatusBadge(
+                    text: model.translationInputKind == .wordOrPhrase ? "划词释义" : "划句翻译",
+                    tone: .neutral,
+                    isBusy: model.translationPhase == .streaming
+                )
+                GlassStatusBadge(
+                    text: model.translationDirection == .toChinese ? "外 → 中" : "中 → 英",
+                    tone: .neutral
+                )
+                Spacer(minLength: 4)
+                if model.translationPhase != .idle && model.translationPhase != .oversized {
+                    Button(model.translationInputKind == .wordOrPhrase ? "按句子翻译" : "按词组解析") {
+                        model.toggleTranslationInputKind()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                    .accessibilityIdentifier("refine.panel.toggleTranslationKind")
+                }
+            }
+
+            switch model.translationPhase {
+            case .idle:
+                Text("输入待翻译或查词的内容，按 ⌘↩ 立即翻译。")
+                    .font(RefineTheme.Font.hint)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+
+            case .oversized:
+                GlassNoticeBanner(
+                    "选区超过 \(TranslationInputClassifier.oversizedCharacterThreshold) 字，为避免延迟与多余消耗已暂停发送。",
+                    tone: .warning,
+                    icon: "exclamationmark.triangle"
+                ) {
+                    Button("仅翻译前 \(TranslationInputClassifier.oversizedCharacterThreshold) 字") {
+                        model.translateOversizedPrefix()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                }
+
+            case .failed(let message):
+                GlassNoticeBanner(message, tone: .negative, icon: "exclamationmark.circle") {
+                    if message.contains("设置") {
+                        Button("打开设置") {
+                            onNeedsKeyWindow()
+                            onOpenSettings()
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.mini)
+                    }
+                }
+
+            case .streaming, .completed:
+                let result = model.translationResult
+                let meaning = result?.meaningText ?? ""
+
+                GlassCard {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if meaning.isEmpty && model.translationPhase == .streaming {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("正在翻译…")
+                                    .font(RefineTheme.Font.candidateBody)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text(meaning)
+                                .font(RefineTheme.Font.candidateBody)
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        if result?.usedUnstructuredFallback == true {
+                            Text("当前模型未返回分段标签，已完整展示主译文。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if let items = result?.items, !items.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(model.translationInputKind == .wordOrPhrase ? "高频地道搭配" : "亮点表达")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+
+                        ForEach(items) { item in
+                            GlassCard {
+                                HStack(alignment: .top, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.expression)
+                                            .font(.callout.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .textSelection(.enabled)
+                                        Text(item.explanation)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        if let example = item.example, !example.isEmpty {
+                                            Text(example)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .textSelection(.enabled)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    Button(model.translationItemCopiedID == item.id ? "已复制" : "复制") {
+                                        model.copyTranslationItem(item)
+                                    }
+                                    .buttonStyle(.glass)
+                                    .controlSize(.mini)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("refine.panel.translationSection")
     }
 
     private var noProviderBanner: some View {

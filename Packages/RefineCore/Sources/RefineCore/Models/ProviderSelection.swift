@@ -103,6 +103,29 @@ public enum ProviderSelection {
         }
     }
 
+    public static func resolveTranslation(
+        policy: ModelRoutingPolicy,
+        fastTarget: ResolvedRouteTarget?,
+        states: [ProviderState]
+    ) -> TranslationResolution {
+        switch policy.translationRoute {
+        case .followFast:
+            if let fastTarget {
+                return .ready(fastTarget)
+            }
+            return .noProvider
+        case .custom(let providerID, let model):
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let state = states.first(where: { $0.provider == providerID }),
+                  state.isUsable
+            else {
+                return .unavailable
+            }
+            return .ready(ResolvedRouteTarget(providerID: providerID, modelOverride: trimmed))
+        }
+    }
+
     public static func resolveSlow(
         policy: ModelRoutingPolicy,
         fastTarget: ResolvedRouteTarget?,

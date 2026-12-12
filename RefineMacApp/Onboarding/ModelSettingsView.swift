@@ -483,6 +483,48 @@ struct ModelSettingsView: View {
                     )
                 )
             }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "划词即时翻译",
+                description: "默认跟随润色。单独指定只作用于划词翻译。"
+            ) {
+                Picker("划词即时翻译模型", selection: Binding(
+                    get: { model.translationFollowsFast ? SyntaxTaskChoice.followPolish : SyntaxTaskChoice.custom },
+                    set: { choice in
+                        model.setTranslationFollowsFast(choice == .followPolish)
+                    }
+                )) {
+                    ForEach(SyntaxTaskChoice.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 180)
+            }
+            if let warning = model.translationRouteWarning {
+                taskWarning(warning)
+            }
+            if !model.translationFollowsFast {
+                RefineHairline()
+                providerPickerRow(
+                    title: "划词翻译平台",
+                    selection: Binding(
+                        get: { model.translationProviderID },
+                        set: { model.setTranslationProvider($0) }
+                    ),
+                    including: model.translationProviderID
+                )
+                RefineHairline()
+                modelFieldRow(
+                    title: "划词翻译模型名",
+                    text: Binding(
+                        get: { model.translationModel },
+                        set: { model.setTranslationModel($0) }
+                    )
+                )
+            }
         }
     }
 

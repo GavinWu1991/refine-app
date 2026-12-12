@@ -234,6 +234,11 @@ final class AppBootstrap {
                     await panel?.recapture(preferSyntaxFix: true)
                 }
             }
+            HotkeyManager.onTranslate {
+                Task { @MainActor in
+                    await panel?.recaptureForTranslation()
+                }
+            }
         } catch {
             launchError = userMessage(for: error)
         }
