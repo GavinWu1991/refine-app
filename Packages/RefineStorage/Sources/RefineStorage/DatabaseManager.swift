@@ -31,6 +31,7 @@ public final class DatabaseManager: Sendable {
         V8BilingualKnowledgePoints.register(on: &migrator)
         V9KnowledgeAndVoiceConsolidation.register(on: &migrator)
         V10TranslationHistoryAndCorpusVault.register(on: &migrator)
+        V11WeaknessArchiveAndMicroLearning.register(on: &migrator)
         if let targetMigration {
             try migrator.migrate(pool, upTo: targetMigration)
         } else {

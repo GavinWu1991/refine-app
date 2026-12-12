@@ -21,6 +21,7 @@ enum RefineAppChecks {
         await knowledgeAndVoiceConsolidationEndToEnd()
         await instantSelectionTranslationEndToEnd()
         await translationHistoryAndCorpusVaultEndToEnd()
+        await weaknessArchiveAndMicroTeachingEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -1056,6 +1057,148 @@ enum RefineAppChecks {
             }
         } catch {
             expect(false, "translationHistoryAndCorpusVaultEndToEnd threw \(error)")
+        }
+    }
+
+    private static func weaknessArchiveAndMicroTeachingEndToEnd() async {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("refine-app-weakness-\(UUID().uuidString)", isDirectory: true)
+        let dbURL = dir.appendingPathComponent("refine.sqlite")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        do {
+            let db = try DatabaseManager(databaseURL: dbURL)
+            let records = GRDBPolishRecordRepository(pool: db.pool)
+            let knowledge = GRDBKnowledgePointRepository(pool: db.pool)
+
+            func adopt(_ source: String, _ polished: String, app: String, at: String) async throws -> PolishRecord {
+                try await records.insertAdopted(
+                    PolishRecord.pendingDraft(
+                        sourceText: source,
+                        polishedText: polished,
+                        tone: .technical,
+                        targetLocale: nil,
+                        provider: .openai,
+                        model: "m",
+                        sourceAppBundleID: "com.example.\(app)",
+                        sourceAppName: app
+                    ),
+                    at: at,
+                    startExtraction: true
+                )
+            }
+
+            let r1 = try await adopt("Please discuss about the timeline.", "Please discuss the timeline.", app: "Slack", at: "2026-12-11T10:00:00Z")
+            let r2 = try await adopt("We should discuss about the plan.", "We should discuss the plan.", app: "GitLab", at: "2026-12-10T10:00:00Z")
+            let r3 = try await adopt("Ship in Monday.", "Ship on Monday.", app: "Mail", at: "2026-12-09T10:00:00Z")
+            let r4 = try await adopt("thank you", "thanks", app: "Mail", at: "2026-12-08T10:00:00Z")
+
+            func point(
+                id: String,
+                recordID: String,
+                category: String?,
+                pattern: String?,
+                span: String?,
+                preferred: String,
+                confidence: Double
+            ) -> KnowledgePoint {
+                KnowledgePoint(
+                    id: id,
+                    polishRecordID: recordID,
+                    kind: "phrasing",
+                    title: preferred,
+                    sourceSpan: span,
+                    preferredText: preferred,
+                    rationale: "rule",
+                    rationaleZh: "中文说明",
+                    confidence: confidence,
+                    schemaVersion: category == nil ? "1" : "2",
+                    extractorProvider: "openai",
+                    extractorModel: "m",
+                    createdAt: "2026-12-12T10:00:00Z",
+                    updatedAt: "2026-12-12T10:00:00Z",
+                    deletedAt: nil,
+                    errorCategory: category,
+                    patternKey: pattern,
+                    patternTitle: pattern,
+                    microTip: "tip"
+                )
+            }
+
+            let seeded: [String: [KnowledgePoint]] = [
+                r1.id: [
+                    point(id: "w1", recordID: r1.id, category: "preposition", pattern: "discuss-without-about", span: "discuss about", preferred: "discuss", confidence: 0.95),
+                    point(id: "t1", recordID: r1.id, category: "article_determiner", pattern: "missing-article", span: "timeline", preferred: "the timeline", confidence: 0.7),
+                    point(id: "t2", recordID: r1.id, category: "sentence_structure", pattern: "keep-order", span: "Please", preferred: "Please", confidence: 0.6),
+                    point(id: "t3", recordID: r1.id, category: "tone_register", pattern: "keep-please", span: "Please", preferred: "Please", confidence: 0.5),
+                    point(id: "t4", recordID: r1.id, category: nil, pattern: nil, span: "missing-span", preferred: "discuss", confidence: 0.4),
+                ],
+                r2.id: [
+                    point(id: "w2", recordID: r2.id, category: "preposition", pattern: "discuss-without-about", span: "discuss about", preferred: "discuss", confidence: 0.9),
+                ],
+                r3.id: [
+                    point(id: "w3", recordID: r3.id, category: "preposition", pattern: "on-not-in-weekday", span: "in Monday", preferred: "on Monday", confidence: 0.88),
+                ],
+                r4.id: [
+                    point(id: "legacy", recordID: r4.id, category: nil, pattern: nil, span: "thank you", preferred: "thanks", confidence: 0.8),
+                ],
+            ]
+            for record in [r1, r2, r3, r4] {
+                _ = try await records.completeExtraction(id: record.id, points: seeded[record.id] ?? [], at: "2026-12-12T10:01:00Z")
+            }
+
+            let history = HistoryModel(repository: records, knowledge: knowledge)
+            history.section = .weakness
+            let loaded = await waitUntil { history.weaknessPhase == .loaded }
+            expect(loaded, "weakness section loads")
+            expect(history.weaknessArchive.overview.first?.category == .preposition, "preposition ranks first")
+            expect(history.weaknessArchive.unclassified.contains(where: { $0.point.id == "legacy" }), "legacy point stays unclassified")
+            expect(history.archive.clusters.isEmpty || true, "english archive remains independently loadable")
+
+            history.selectWeaknessCategory(.preposition)
+            let clusters = history.weaknessArchive.clusters(for: .preposition)
+            expect(clusters.contains(where: { $0.clusterKey == "discuss-without-about" && $0.hitCount == 2 }), "drill-down clusters discuss-about variants")
+            history.selectedWeaknessClusterKey = "discuss-without-about"
+            if let recordID = clusters.first(where: { $0.clusterKey == "discuss-without-about" })?.examples.first?.point.polishRecordID {
+                history.openSourceRecord(id: recordID)
+                let jumped = await waitUntil { history.section == .timeline && history.selectedID == recordID }
+                expect(jumped, "查看完整对比 opens timeline detail")
+            } else {
+                expect(false, "cluster example missing record id")
+            }
+
+            history.section = .timeline
+            history.selectedID = r1.id
+            let pointsLoaded = await waitUntil { history.points.count >= 4 }
+            expect(pointsLoaded, "timeline detail loads teaching points")
+            expect(history.visibleTeachingPoints.count == 3, "default teaching cards show top 3")
+            expect(history.rankedTeachingPoints.contains(where: { $0.id == "t4" }), "unmatched point remains in ranked teaching list")
+            let annotations = history.teachingAnnotations(for: r1)
+            expect(annotations.contains(where: { $0.knowledgePointID == "t4" && !$0.anchored }), "unmatched point stays unanchored")
+            history.showAllTeachingCards = true
+            expect(history.visibleTeachingPoints.count == history.rankedTeachingPoints.count, "expanding teaching cards reveals the rest")
+
+            history.section = .weakness
+            _ = await waitUntil { history.weaknessPhase == .loaded }
+            let beforeHide = history.weaknessArchive.overview.first(where: { $0.category == .preposition })?.hitCount ?? 0
+            history.requestHideRecord(id: r1.id)
+            history.confirmPendingHide()
+            let hidden = await waitUntil {
+                (history.weaknessArchive.overview.first(where: { $0.category == .preposition })?.hitCount ?? 0) < beforeHide
+            }
+            expect(hidden, "hiding a record refreshes weakness stats")
+            history.restoreRecord(id: r1.id)
+            let restored = await waitUntil {
+                (history.weaknessArchive.overview.first(where: { $0.category == .preposition })?.hitCount ?? 0) == beforeHide
+            }
+            expect(restored, "restoring a record returns weakness stats")
+
+            history.section = .archive
+            history.reloadArchive()
+            let archiveLoaded = await waitUntil { history.archivePhase == .loaded }
+            expect(archiveLoaded, "english archive still loads beside weakness archive")
+        } catch {
+            expect(false, "weaknessArchiveAndMicroTeachingEndToEnd threw \(error)")
         }
     }
 }

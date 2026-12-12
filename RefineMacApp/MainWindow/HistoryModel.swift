@@ -29,6 +29,7 @@ enum HistorySectionGroup: String, CaseIterable, Identifiable, Equatable {
 enum HistorySection: String, CaseIterable, Identifiable {
     case timeline
     case archive
+    case weakness
     case translationVault
     case usage
     case hidden
@@ -37,7 +38,7 @@ enum HistorySection: String, CaseIterable, Identifiable {
 
     var group: HistorySectionGroup {
         switch self {
-        case .timeline, .archive, .translationVault:
+        case .timeline, .archive, .weakness, .translationVault:
             return .contentAndReview
         case .usage, .hidden:
             return .statsAndManage
@@ -48,6 +49,7 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "时间轴"
         case .archive: "英语提升档案"
+        case .weakness: "薄弱点档案"
         case .translationVault: "语料与翻译"
         case .usage: "用量统计"
         case .hidden: "已隐藏"
@@ -58,6 +60,7 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "clock"
         case .archive: "books.vertical"
+        case .weakness: "exclamationmark.bubble"
         case .translationVault: "character.book.closed"
         case .usage: "chart.bar"
         case .hidden: "eye.slash"
@@ -68,9 +71,10 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "1"
         case .archive: "2"
-        case .translationVault: "3"
-        case .usage: "4"
-        case .hidden: "5"
+        case .weakness: "3"
+        case .translationVault: "4"
+        case .usage: "5"
+        case .hidden: "6"
         }
     }
 }
@@ -183,6 +187,8 @@ final class HistoryModel {
                     if case .idle = phase { reloadTimeline() }
                 case .archive:
                     reloadArchive()
+                case .weakness:
+                    reloadWeakness()
                 case .translationVault:
                     reloadTranslationVault()
                 case .usage:
@@ -235,6 +241,8 @@ final class HistoryModel {
                 } else if selectedID == nil {
                     pinnedRecord = nil
                 }
+                showAllTeachingCards = false
+                highlightedTeachingPointID = nil
                 refreshPointsForSelection()
             }
         }
@@ -261,6 +269,19 @@ final class HistoryModel {
     var showAllArchiveSources = false
     private(set) var highlightedPointID: String?
     private(set) var archiveMissingNotice: String?
+
+    // Weakness archive state
+    private(set) var weaknessArchive: WeaknessArchive = .empty
+    private(set) var weaknessEntries: [KnowledgeArchiveEntry] = []
+    private(set) var weaknessPhase: HistoryPhase = .idle
+    var selectedWeaknessCategory: ErrorCategory?
+    var selectedWeaknessClusterKey: String?
+    var expandedWeaknessClusterKeys: Set<String> = []
+    var showUnclassifiedWeakness = false
+
+    // History-detail micro-teaching state
+    var showAllTeachingCards = false
+    var highlightedTeachingPointID: String?
 
     // Hidden state
     private(set) var hiddenRecords: [PolishRecord] = []
@@ -338,6 +359,7 @@ final class HistoryModel {
     private var pointsTask: Task<Void, Never>?
     private var usageTask: Task<Void, Never>?
     private var archiveTask: Task<Void, Never>?
+    private var weaknessTask: Task<Void, Never>?
     private var hiddenTask: Task<Void, Never>?
     private var hiddenDetailTask: Task<Void, Never>?
     private var openRecordTask: Task<Void, Never>?
@@ -465,6 +487,7 @@ final class HistoryModel {
                 self.actionError = "重新提炼双语失败（原有英文知识点已保留）：\(HistoryPresentation.extractionFailureMessage(failure.rawValue))"
             } else {
                 self.refreshPointsForSelection()
+                self.reloadWeakness()
             }
         }
     }
@@ -476,6 +499,9 @@ final class HistoryModel {
         reloadFilterFacets()
         if section == .archive || archivePhase == .loaded {
             reloadArchive()
+        }
+        if section == .weakness || weaknessPhase == .loaded {
+            reloadWeakness()
         }
         if section == .usage || usageDashboard.phase == .loaded {
             usageDashboard.reload()
@@ -493,6 +519,8 @@ final class HistoryModel {
             reloadFilterFacets()
         case .archive:
             reloadArchive()
+        case .weakness:
+            reloadWeakness()
         case .translationVault:
             reloadTranslationVault()
         case .usage:
@@ -613,6 +641,111 @@ final class HistoryModel {
                 guard !Task.isCancelled else { return }
                 self?.archivePhase = .failed(userMessage(for: error))
             }
+        }
+    }
+
+    func reloadWeakness() {
+        weaknessTask?.cancel()
+        if weaknessPhase != .loaded {
+            weaknessPhase = .loading
+        }
+        let needsPrepare = !hasLoadedOnce
+        weaknessTask = Task { [weak self, knowledge, prepareBeforeFirstLoad] in
+            do {
+                if needsPrepare {
+                    await prepareBeforeFirstLoad()
+                }
+                guard !Task.isCancelled else { return }
+                let entries = try await knowledge.fetchKnowledgeArchiveEntries()
+                guard !Task.isCancelled, let self else { return }
+                self.weaknessEntries = entries
+                self.weaknessArchive = WeaknessArchive.build(from: entries, now: Date())
+                self.weaknessPhase = .loaded
+                self.reconcileWeaknessSelection()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.weaknessPhase = .failed(userMessage(for: error))
+            }
+        }
+    }
+
+    func selectWeaknessCategory(_ category: ErrorCategory?) {
+        selectedWeaknessCategory = category
+        showUnclassifiedWeakness = false
+        selectedWeaknessClusterKey = weaknessArchive.clusters(for: category ?? .preposition).first?.clusterKey
+        if category == nil {
+            selectedWeaknessClusterKey = nil
+        }
+    }
+
+    func selectUnclassifiedWeakness() {
+        selectedWeaknessCategory = nil
+        showUnclassifiedWeakness = true
+        selectedWeaknessClusterKey = nil
+    }
+
+    func toggleWeaknessClusterExpansion(_ clusterKey: String) {
+        if expandedWeaknessClusterKeys.contains(clusterKey) {
+            expandedWeaknessClusterKeys.remove(clusterKey)
+        } else {
+            expandedWeaknessClusterKeys.insert(clusterKey)
+        }
+    }
+
+    func openWeaknessCluster(category: ErrorCategory, clusterKey: String) {
+        section = .weakness
+        selectedWeaknessCategory = category
+        showUnclassifiedWeakness = false
+        selectedWeaknessClusterKey = clusterKey
+        reloadWeakness()
+    }
+
+    var rankedTeachingPoints: [KnowledgePoint] {
+        points.sorted { lhs, rhs in
+            let left = lhs.confidence ?? 0
+            let right = rhs.confidence ?? 0
+            if left != right { return left > right }
+            return lhs.id < rhs.id
+        }
+    }
+
+    var visibleTeachingPoints: [KnowledgePoint] {
+        if showAllTeachingCards || rankedTeachingPoints.count <= 3 {
+            return rankedTeachingPoints
+        }
+        return Array(rankedTeachingPoints.prefix(3))
+    }
+
+    func teachingAnnotations(for record: PolishRecord) -> [DiffAnnotation] {
+        let polished = record.polishedText ?? ""
+        let diff = WordDiffEngine.diff(original: record.sourceText, polished: polished)
+        return DiffAnnotationMatcher.match(
+            original: record.sourceText,
+            polished: polished,
+            diff: diff,
+            points: points
+        )
+    }
+
+    func recurrenceCount(for point: KnowledgePoint) -> Int {
+        weaknessArchive.recurrenceCount(for: point)
+    }
+
+    private func reconcileWeaknessSelection() {
+        if showUnclassifiedWeakness { return }
+        if let category = selectedWeaknessCategory {
+            let clusters = weaknessArchive.clusters(for: category)
+            if let current = selectedWeaknessClusterKey, clusters.contains(where: { $0.clusterKey == current }) {
+                return
+            }
+            selectedWeaknessClusterKey = clusters.first?.clusterKey
+            return
+        }
+        if let first = weaknessArchive.overview.first(where: { $0.hitCount > 0 }) {
+            selectedWeaknessCategory = first.category
+            selectedWeaknessClusterKey = weaknessArchive.clusters(for: first.category).first?.clusterKey
         }
     }
 
@@ -750,6 +883,7 @@ final class HistoryModel {
                 }
                 self.reloadTimeline()
                 self.reloadArchive()
+                self.reloadWeakness()
                 self.reloadHidden()
             } catch is CancellationError {
                 return
@@ -772,6 +906,7 @@ final class HistoryModel {
                 }
                 self.refreshPointsForSelection()
                 self.reloadArchive()
+                self.reloadWeakness()
                 self.reloadHidden()
             } catch is CancellationError {
                 return
@@ -820,6 +955,7 @@ final class HistoryModel {
                 self.selectedID = nextSelectedID
                 self.reloadTimeline()
                 self.reloadArchive()
+                self.reloadWeakness()
                 self.reloadHidden()
             } catch is CancellationError {
                 return
@@ -842,6 +978,7 @@ final class HistoryModel {
                 }
                 self.refreshPointsForSelection()
                 self.reloadArchive()
+                self.reloadWeakness()
                 self.reloadHidden()
             } catch is CancellationError {
                 return

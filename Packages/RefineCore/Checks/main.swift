@@ -64,6 +64,7 @@ enum RefineCoreChecks {
         await runConsolidationChecks()
         runInstantTranslationChecks()
         runTranslationVaultChecks()
+        runWeaknessArchiveAndMicroLearningChecks()
         print("RefineCore checks passed")
     }
 }
@@ -235,7 +236,7 @@ private func fastLoopPromptsAreVersionThreeAndSlowLoopObligations() {
         expect(FastLoopPrompts.system.contains(surface), "fast loop system mentions \(surface)")
     }
 
-    expect(SlowLoopSchema.version == "1", "slow loop schema version remains 1")
+    expect(SlowLoopSchema.version == "2", "slow loop schema version is 2")
     let schema = SlowLoopSchema.schemaObject()
     let props = schema["properties"] as? [String: Any]
     let kp = props?["knowledge_points"] as? [String: Any]
@@ -1455,4 +1456,255 @@ private func guideStatusFormattingAndRules() {
             == "需要辅助功能权限才能读取其他应用里的选中文字。可以先在草稿里输入，或前往系统设置开启权限。",
         "unauthorized shortcut notice matches contract"
     )
+}
+
+private func runWeaknessArchiveAndMicroLearningChecks() {
+    patternKeyNormalizerRules()
+    slowLoopSchemaV2AndLegacyCompatibility()
+    weaknessOverviewRankingTrendAndApps()
+    weaknessPatternClusteringAndUnclassified()
+    diffAnnotationMatcherAnchoring()
+    voicePositiveSamplesExcludeErrorCategories()
+}
+
+private func patternKeyNormalizerRules() {
+    expect(PatternKeyNormalizer.normalize("  Discuss_Without About  ") == "discuss-without-about", "pattern key folds spaces and underscores")
+    expect(PatternKeyNormalizer.normalize("--On__Not--In--") == "on-not-in", "pattern key collapses hyphens")
+    expect(PatternKeyNormalizer.normalize("   ") == "", "blank pattern key becomes empty")
+}
+
+private func slowLoopSchemaV2AndLegacyCompatibility() {
+    let schema = SlowLoopSchema.schemaObject()
+    let versionEnum = (((schema["properties"] as? [String: Any])?["schema_version"] as? [String: Any])?["enum"] as? [String])
+    expect(versionEnum == ["2"], "wire schema emits version 2")
+    expect(SlowLoopSchema.systemWithInlineSchema.contains("\"schema_version\": \"2\""), "inline schema uses version 2")
+    expect(SlowLoopSchema.system.contains("discuss-without-about"), "system prompt lists recommended pattern keys")
+
+    let v2 = Data("""
+    {"schema_version":"2","knowledge_points":[{
+      "kind":"phrasing","title":"Discuss","title_zh":"讨论","source_span":"discuss about",
+      "preferred_text":"discuss","preferred_zh":"讨论","rationale":"No about","rationale_zh":"discuss 后不加 about",
+      "canonical_pattern":"discuss","canonical_rule_zh":"discuss 搭配","matched_concept_id":"",
+      "error_category":"preposition","pattern_key":"Discuss Without About","pattern_title":"discuss 后不加 about",
+      "micro_tip":"discuss + 宾语","confidence":0.91
+    }]}
+    """.utf8)
+    do {
+        let points = try SlowLoopValidator.validate(jsonData: v2, sourceText: "Please discuss about the timeline.")
+        expect(points.count == 1, "v2 payload accepted")
+        expect(points[0].errorCategory == "preposition", "v2 keeps error category")
+        expect(points[0].patternKey == "Discuss Without About", "validator keeps raw pattern key")
+        expect(points[0].microTip == "discuss + 宾语", "v2 keeps micro tip")
+    } catch {
+        expect(false, "v2 payload threw \(error)")
+    }
+
+    let legacy = Data(#"{"schema_version":"1","knowledge_points":[{"kind":"phrasing","title":"Greeting","source_span":"hi","preferred_text":"Hello","rationale":"Formal","confidence":1}]}"#.utf8)
+    do {
+        let points = try SlowLoopValidator.validate(jsonData: legacy)
+        expect(points.count == 1 && points[0].errorCategory == nil, "legacy v1 still parses without v2 keys")
+    } catch {
+        expect(false, "legacy v1 threw \(error)")
+    }
+
+    let emptyCategory = Data("""
+    {"schema_version":"2","knowledge_points":[{
+      "kind":"term","title":"SLO","title_zh":"SLO","source_span":"SLO",
+      "preferred_text":"SLO","preferred_zh":"","rationale":"Keep abbreviation","rationale_zh":"保留团队缩写",
+      "canonical_pattern":"SLO","canonical_rule_zh":"","matched_concept_id":"",
+      "error_category":"","pattern_key":"","pattern_title":"","micro_tip":"","confidence":0.8
+    }]}
+    """.utf8)
+    do {
+        let points = try SlowLoopValidator.validate(jsonData: emptyCategory)
+        expect(points.count == 1 && points[0].errorCategory == nil, "empty error category stays a positive preference")
+    } catch {
+        expect(false, "empty category threw \(error)")
+    }
+
+    let unknown = Data("""
+    {"schema_version":"2","knowledge_points":[{
+      "kind":"phrasing","title":"Bad","title_zh":"坏","source_span":"x",
+      "preferred_text":"y","preferred_zh":"","rationale":"","rationale_zh":"",
+      "canonical_pattern":"y","canonical_rule_zh":"","matched_concept_id":"",
+      "error_category":"not_a_category","pattern_key":"x","pattern_title":"x","micro_tip":"","confidence":0.8
+    }]}
+    """.utf8)
+    do {
+        _ = try SlowLoopValidator.validate(jsonData: unknown)
+        expect(false, "unknown category should drop the item")
+    } catch let error as SlowLoopValidationError {
+        expect(error == .emptyAfterFilter, "unknown category drops item")
+    } catch {
+        expect(false, "unknown category unexpected \(error)")
+    }
+
+    let missingV2 = Data("""
+    {"schema_version":"2","knowledge_points":[{
+      "kind":"phrasing","title":"Missing","title_zh":"缺","source_span":"x",
+      "preferred_text":"y","preferred_zh":"","rationale":"","rationale_zh":"",
+      "canonical_pattern":"y","canonical_rule_zh":"","matched_concept_id":"","confidence":0.8
+    }]}
+    """.utf8)
+    do {
+        _ = try SlowLoopValidator.validate(jsonData: missingV2)
+        expect(false, "v2 missing required keys should drop")
+    } catch let error as SlowLoopValidationError {
+        expect(error == .emptyAfterFilter, "v2 missing keys drop item")
+    } catch {
+        expect(false, "missing v2 keys unexpected \(error)")
+    }
+
+    var items: [String] = []
+    for i in 1...9 {
+        items.append("""
+        {"kind":"term","title":"Title \(i)","title_zh":"标题","source_span":"","preferred_text":"Pref \(i)","preferred_zh":"","rationale":"","rationale_zh":"","canonical_pattern":"Pref \(i)","canonical_rule_zh":"","matched_concept_id":"","error_category":"","pattern_key":"","pattern_title":"","micro_tip":"","confidence":0.8}
+        """)
+    }
+    let capped = Data("{\"schema_version\":\"2\",\"knowledge_points\":[\(items.joined(separator: ","))]}".utf8)
+    do {
+        let points = try SlowLoopValidator.validate(jsonData: capped)
+        expect(points.count == 8, "v2 still caps at 8 points")
+    } catch {
+        expect(false, "v2 cap threw \(error)")
+    }
+
+    let mismatch = Data("""
+    {"schema_version":"2","knowledge_points":[{
+      "kind":"phrasing","title":"Span","title_zh":"片段","source_span":"not-in-source",
+      "preferred_text":"discuss","preferred_zh":"","rationale":"","rationale_zh":"说明",
+      "canonical_pattern":"discuss","canonical_rule_zh":"","matched_concept_id":"",
+      "error_category":"preposition","pattern_key":"discuss-without-about","pattern_title":"discuss","micro_tip":"","confidence":0.7
+    }]}
+    """.utf8)
+    do {
+        let points = try SlowLoopValidator.validate(jsonData: mismatch, sourceText: "Please discuss about the timeline.")
+        expect(points.count == 1 && points[0].sourceSpan == "not-in-source", "source span mismatch still saves")
+    } catch {
+        expect(false, "mismatch span threw \(error)")
+    }
+}
+
+private func makeWeaknessPoint(
+    id: String,
+    recordID: String,
+    category: String?,
+    patternKey: String?,
+    preferred: String,
+    sourceSpan: String?,
+    createdAt: String,
+    title: String = "Title"
+) -> KnowledgePoint {
+    KnowledgePoint(
+        id: id,
+        polishRecordID: recordID,
+        kind: "phrasing",
+        title: title,
+        sourceSpan: sourceSpan,
+        preferredText: preferred,
+        rationale: "rule",
+        rationaleZh: "中文说明",
+        confidence: 0.9,
+        schemaVersion: "2",
+        extractorProvider: "openai",
+        extractorModel: "m",
+        createdAt: createdAt,
+        updatedAt: createdAt,
+        deletedAt: nil,
+        errorCategory: category,
+        patternKey: patternKey,
+        patternTitle: patternKey,
+        microTip: "tip"
+    )
+}
+
+private func makeWeaknessEntry(
+    point: KnowledgePoint,
+    app: String?,
+    at: String,
+    source: String = "Please discuss about the timeline."
+) -> KnowledgeArchiveEntry {
+    KnowledgeArchiveEntry(
+        point: point,
+        sourceText: source,
+        polishedText: "Please discuss the timeline.",
+        sourceAppBundleID: app == nil ? nil : "com.example.\(app!)",
+        sourceAppName: app,
+        recordCreatedAt: at,
+        adoptedAt: at
+    )
+}
+
+private func weaknessOverviewRankingTrendAndApps() {
+    let now = Timestamp.date(from: "2026-12-12T12:00:00Z")!
+    let entries = [
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "p1", recordID: "r1", category: "preposition", patternKey: "discuss-without-about", preferred: "discuss", sourceSpan: "discuss about", createdAt: "2026-12-11T10:00:00Z"), app: "Slack", at: "2026-12-11T10:00:00Z"),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "p2", recordID: "r2", category: "preposition", patternKey: "discuss-without-about", preferred: "discuss", sourceSpan: "discuss about", createdAt: "2026-12-10T10:00:00Z"), app: "Slack", at: "2026-12-10T10:00:00Z"),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "p3", recordID: "r3", category: "preposition", patternKey: "on-not-in-weekday", preferred: "on Monday", sourceSpan: "in Monday", createdAt: "2026-12-02T10:00:00Z"), app: "GitLab", at: "2026-12-02T10:00:00Z"),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "p4", recordID: "r4", category: "article_determiner", patternKey: "missing-article", preferred: "the API", sourceSpan: "API", createdAt: "2026-12-11T11:00:00Z"), app: nil, at: "2026-12-11T11:00:00Z"),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "p5", recordID: "r5", category: "verb_tense", patternKey: "there-are-not-there-have", preferred: "there are", sourceSpan: "there have", createdAt: "2026-11-20T10:00:00Z"), app: "Mail", at: "2026-11-20T10:00:00Z"),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "legacy", recordID: "r6", category: nil, patternKey: nil, preferred: "thanks", sourceSpan: "thank you", createdAt: "2026-12-11T09:00:00Z"), app: "Mail", at: "2026-12-11T09:00:00Z"),
+    ]
+    let archive = WeaknessArchive.build(from: entries, now: now)
+    expect(archive.overview.count == 7, "overview always lists 7 categories")
+    expect(archive.overview[0].category == .preposition && archive.overview[0].hitCount == 3, "preposition ranks first")
+    expect(archive.overview[0].isTopHighlight && archive.overview[1].isTopHighlight, "top categories highlighted")
+    expect(archive.overview[0].trend == .recentHigh, "recent rise shows recentHigh")
+    expect(archive.overview.first(where: { $0.category == .verbTense })?.trend == .hidden, "fewer than 3 hits in 14 days hides trend")
+    expect(archive.overview.first(where: { $0.category == .articleDeterminer })?.appShares.first?.appName == "未知应用", "empty app name maps to 未知应用")
+    expect(archive.unclassified.map(\.point.id) == ["legacy"], "nil category stays unclassified")
+    expect(!archive.overview.contains(where: { $0.hitCount == 1 && $0.category == .toneRegister && archive.unclassified.isEmpty }), "unclassified does not inflate ranking")
+
+    let equalTrendEntries = [
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "e1", recordID: "er1", category: "tone_register", patternKey: "soften", preferred: "could you", sourceSpan: "you must", createdAt: "2026-12-11T10:00:00Z"), app: "Slack", at: "2026-12-11T10:00:00Z"),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "e2", recordID: "er2", category: "tone_register", patternKey: "soften", preferred: "could you", sourceSpan: "you must", createdAt: "2026-12-03T10:00:00Z"), app: "Slack", at: "2026-12-03T10:00:00Z"),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "e3", recordID: "er3", category: "tone_register", patternKey: "soften", preferred: "could you", sourceSpan: "you must", createdAt: "2026-12-04T10:00:00Z"), app: "Slack", at: "2026-12-04T10:00:00Z"),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "e4", recordID: "er4", category: "tone_register", patternKey: "soften", preferred: "could you", sourceSpan: "you must", createdAt: "2026-12-10T10:00:00Z"), app: "Slack", at: "2026-12-10T10:00:00Z"),
+    ]
+    let equalArchive = WeaknessArchive.build(from: equalTrendEntries, now: now)
+    expect(equalArchive.overview.first(where: { $0.category == .toneRegister })?.trend == .hidden, "equal recent/previous hides trend badge")
+}
+
+private func weaknessPatternClusteringAndUnclassified() {
+    let now = Date()
+    let entries = [
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "c1", recordID: "cr1", category: "preposition", patternKey: "discuss-without-about", preferred: "discuss", sourceSpan: "discuss about", createdAt: "2026-12-11T10:00:00Z"), app: "Slack", at: "2026-12-11T10:00:00Z", source: "Please discuss about the timeline."),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "c2", recordID: "cr2", category: "preposition", patternKey: "Discuss_Without About", preferred: "discuss", sourceSpan: "discuss about the plan", createdAt: "2026-12-10T10:00:00Z"), app: "Slack", at: "2026-12-10T10:00:00Z", source: "We should discuss about the plan."),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "c3", recordID: "cr3", category: "preposition", patternKey: "on-not-in-weekday", preferred: "on Monday", sourceSpan: "in Monday", createdAt: "2026-12-09T10:00:00Z"), app: "GitLab", at: "2026-12-09T10:00:00Z", source: "Ship in Monday."),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "c4", recordID: "cr4", category: "preposition", patternKey: nil, preferred: "discuss", sourceSpan: "discuss about it", createdAt: "2026-12-08T10:00:00Z"), app: "Mail", at: "2026-12-08T10:00:00Z", source: "Let us discuss about it."),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "c5", recordID: "cr5", category: "article_determiner", patternKey: "discuss-without-about", preferred: "the API", sourceSpan: "API", createdAt: "2026-12-07T10:00:00Z"), app: "Mail", at: "2026-12-07T10:00:00Z", source: "Call API."),
+        makeWeaknessEntry(point: makeWeaknessPoint(id: "legacy2", recordID: "cr6", category: nil, patternKey: nil, preferred: "thanks", sourceSpan: nil, createdAt: "2026-12-06T10:00:00Z"), app: "Mail", at: "2026-12-06T10:00:00Z"),
+    ]
+    let archive = WeaknessArchive.build(from: entries, now: now)
+    let prep = archive.clusters(for: .preposition)
+    expect(prep.contains(where: { $0.clusterKey == "discuss-without-about" && $0.hitCount >= 2 }), "same pattern clusters across sentences")
+    expect(prep.contains(where: { $0.clusterKey == "on-not-in-weekday" && $0.hitCount == 1 }), "different pattern stays separate")
+    let fallback = prep.first(where: { $0.examples.contains(where: { $0.point.id == "c4" }) })
+    expect(fallback != nil && fallback?.clusterKey != "on-not-in-weekday", "empty pattern key falls back without joining unrelated cluster")
+    expect(archive.clusters(for: .articleDeterminer).allSatisfy { $0.clusterKey != "on-not-in-weekday" }, "clusters do not merge across categories")
+    expect(archive.unclassified.count == 1, "legacy point excluded from clusters")
+    expect(archive.overview.first(where: { $0.category == .preposition })?.hitCount == 4, "unclassified excluded from 7-category ranking")
+}
+
+private func diffAnnotationMatcherAnchoring() {
+    let original = "Please discuss about the timeline."
+    let polished = "Please discuss the timeline."
+    let diff = WordDiffEngine.diff(original: original, polished: polished)
+    let anchored = makeWeaknessPoint(id: "a1", recordID: "ar1", category: "preposition", patternKey: "discuss-without-about", preferred: "discuss", sourceSpan: "Discuss About", createdAt: "2026-12-12T10:00:00Z")
+    let unmatched = makeWeaknessPoint(id: "a2", recordID: "ar1", category: "preposition", patternKey: "x", preferred: "timeline", sourceSpan: "missing-span", createdAt: "2026-12-12T10:00:00Z")
+    let annotations = DiffAnnotationMatcher.match(original: original, polished: polished, diff: diff, points: [anchored, unmatched])
+    expect(annotations.map(\.knowledgePointID) == ["a1", "a2"], "matcher preserves input order")
+    expect(annotations[0].anchored, "case-insensitive source span anchors to a change")
+    expect(!annotations[1].anchored, "unmatched span stays unanchored")
+}
+
+private func voicePositiveSamplesExcludeErrorCategories() {
+    let positive = makeWeaknessPoint(id: "v1", recordID: "vr1", category: nil, patternKey: nil, preferred: "SLO", sourceSpan: "SLO", createdAt: "2026-12-12T10:00:00Z")
+    var term = positive
+    term.kind = "term"
+    let error = makeWeaknessPoint(id: "v2", recordID: "vr2", category: "preposition", patternKey: "discuss-without-about", preferred: "discuss", sourceSpan: "discuss about", createdAt: "2026-12-12T10:00:00Z")
+    var errorTerm = error
+    errorTerm.kind = "term"
+    expect(VoiceKnowledgeEligibility.isEligiblePositiveSample(term), "empty-category term remains eligible")
+    expect(!VoiceKnowledgeEligibility.isEligiblePositiveSample(errorTerm), "error-category term is excluded")
 }

@@ -109,6 +109,7 @@ public struct SynthesizeUserVoiceProfile: Sendable {
             preferences: redactionPreferences,
             customRules: customRules
         )
+        // Repository already excludes error-category samples; synthesis consumes only that filtered bundle.
         let validationPolicy: VoiceProfileValidationPolicy = resolved.isLocalLightweight
             ? .localLightweight
             : .standard

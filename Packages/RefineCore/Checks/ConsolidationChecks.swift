@@ -134,6 +134,10 @@ private func slowLoopValidatorAcceptsV1AndV2WithMatchedConcept() {
           "canonical_pattern": "thanks",
           "canonical_rule_zh": "用 thanks 替代 thank you",
           "matched_concept_id": "c-thanks",
+          "error_category": "",
+          "pattern_key": "",
+          "pattern_title": "",
+          "micro_tip": "",
           "confidence": 0.9
         }
       ]
