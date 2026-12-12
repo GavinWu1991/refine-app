@@ -34,6 +34,8 @@ final class AppBootstrap {
             let customStylesRepo = GRDBPolishStyleRepository(pool: database.pool)
             let voiceProfileRepo = GRDBUserVoiceProfileRepository(pool: database.pool)
             let usageEventsRepo = GRDBUsageEventRepository(pool: database.pool)
+            let translationRecordsRepo = GRDBTranslationRecordRepository(pool: database.pool)
+            let savedExpressionsRepo = GRDBSavedExpressionRepository(pool: database.pool)
             let redactionLibrary = CustomRedactionLibraryModel(
                 repository: customRulesRepo,
                 privacyPreferences: privacyPreferences
@@ -161,6 +163,8 @@ final class AppBootstrap {
                 concepts: conceptRepo,
                 consolidator: archiveConsolidator,
                 usageEvents: usageEventsRepo,
+                translationRecords: translationRecordsRepo,
+                savedExpressions: savedExpressionsRepo,
                 styleNamesProvider: { [weak styles] in
                     let all = styles?.catalog.orderedStyles ?? ResolvedStyleCatalog.defaultCatalog.orderedStyles
                     return Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.name) })
@@ -189,6 +193,8 @@ final class AppBootstrap {
                 model: PolishPanelModel(
                     records: records,
                     usageEvents: usageEventsRepo,
+                    translationRecords: translationRecordsRepo,
+                    savedExpressions: savedExpressionsRepo,
                     credentials: credentials,
                     providers: LiveProviderSnapshot(keys: keys, preferences: preferences),
                     replacer: TextReplacementService(),
@@ -232,6 +238,11 @@ final class AppBootstrap {
             HotkeyManager.onSyntaxFix {
                 Task { @MainActor in
                     await panel?.recapture(preferSyntaxFix: true)
+                }
+            }
+            HotkeyManager.onTranslate {
+                Task { @MainActor in
+                    await panel?.recaptureForTranslation()
                 }
             }
         } catch {

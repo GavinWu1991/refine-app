@@ -152,6 +152,39 @@ struct RefineIconChip: View {
     }
 }
 
+/// Compact SF Symbol icon button for Settings toolbars and rows, with system `.help` and non-activating `.hoverTip`.
+struct RefineIconButton: View {
+    var systemImage: String
+    var tooltip: String
+    var role: ButtonRole? = nil
+    var controlSize: ControlSize = .small
+    var isDisabled: Bool = false
+    var isBusy: Bool = false
+    var action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            Group {
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.system(size: controlSize == .mini ? 11 : 12, weight: .medium))
+                        .foregroundStyle(role == .destructive ? Color.red : Color.primary)
+                }
+            }
+            .frame(minWidth: controlSize == .mini ? 18 : 20, minHeight: controlSize == .mini ? 16 : 18)
+        }
+        .buttonStyle(.glass)
+        .controlSize(controlSize)
+        .disabled(isDisabled || isBusy)
+        .accessibilityLabel(tooltip)
+        .help(tooltip)
+        .hoverTip(tooltip)
+    }
+}
+
 /// Primary adopt action chip matching `.adopt-chip` while preserving `.primary` text contrast per AGENTS.md §6.
 struct RefineAdoptChip: View {
     var title: String

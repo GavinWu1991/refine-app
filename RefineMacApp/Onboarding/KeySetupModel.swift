@@ -38,6 +38,9 @@ final class KeySetupModel {
     var syntaxFixFollowsFast = true
     var syntaxFixProviderID: ProviderPresetID?
     var syntaxFixModel = ""
+    var translationFollowsFast = true
+    var translationProviderID: ProviderPresetID?
+    var translationModel = ""
     var advancedSettingsExpanded = false
     var confirmedQuickProvider: ProviderPresetID?
 
@@ -62,6 +65,7 @@ final class KeySetupModel {
     private var probeToken: UUID?
     let shortcuts = ShortcutRecorderModel(slot: .polish)
     let syntaxFixShortcuts = ShortcutRecorderModel(slot: .syntaxFix)
+    let translateShortcuts = ShortcutRecorderModel(slot: .translate)
 
     var isChecking: Bool {
         checkingProvider != nil
@@ -127,12 +131,24 @@ final class KeySetupModel {
         } else {
             syntaxRoute = .followFast
         }
+        let translationRoute: TranslationRoute
+        if translationFollowsFast {
+            translationRoute = .followFast
+        } else if let translationProviderID {
+            translationRoute = .custom(
+                providerID: translationProviderID,
+                model: translationModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        } else {
+            translationRoute = .followFast
+        }
         return ModelRoutingPolicy(
             isHybridEnabled: isHybridEnabled,
             fastProviderID: fastProviderID,
             fastModelOverride: trimmedFast.isEmpty ? nil : trimmedFast,
             slowLoopRoute: slowRoute,
-            syntaxFixRoute: syntaxRoute
+            syntaxFixRoute: syntaxRoute,
+            translationRoute: translationRoute
         )
     }
 
@@ -451,6 +467,26 @@ final class KeySetupModel {
         persistRoutingChanges()
     }
 
+    func setTranslationFollowsFast(_ follows: Bool) {
+        translationFollowsFast = follows
+        if !follows && translationProviderID == nil {
+            translationProviderID = usableProviders.first?.id
+        }
+        persistRoutingChanges()
+    }
+
+    func setTranslationProvider(_ provider: ProviderPresetID?) {
+        translationProviderID = provider
+        translationFollowsFast = false
+        persistRoutingChanges()
+    }
+
+    func setTranslationModel(_ value: String) {
+        translationModel = value
+        translationFollowsFast = false
+        persistRoutingChanges()
+    }
+
     func refreshSystemState() {
         accessibilityTrusted = AccessibilityPermission.isTrusted()
         refreshProviderStates()
@@ -574,6 +610,15 @@ final class KeySetupModel {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || !state(for: providerID).isUsable {
             return "这一次语法纠错不可用"
+        }
+        return nil
+    }
+
+    var translationRouteWarning: String? {
+        guard case .custom(let providerID, let model) = routingPolicy.translationRoute else { return nil }
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || !state(for: providerID).isUsable {
+            return "这一次划词翻译不可用"
         }
         return nil
     }
@@ -844,6 +889,7 @@ final class KeySetupModel {
             && fastModelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && slowLoopMode == .followFastLoop
             && syntaxFixFollowsFast
+            && translationFollowsFast
     }
 
     private enum QuickSetupApplication {
@@ -935,6 +981,16 @@ final class KeySetupModel {
             syntaxFixFollowsFast = false
             syntaxFixProviderID = providerID
             syntaxFixModel = model
+        }
+        switch policy.translationRoute {
+        case .followFast:
+            translationFollowsFast = true
+            translationProviderID = nil
+            translationModel = ""
+        case .custom(let providerID, let model):
+            translationFollowsFast = false
+            translationProviderID = providerID
+            translationModel = model
         }
         if provider != previous {
             provider = previous
@@ -1096,6 +1152,16 @@ final class KeySetupModel {
             syntaxFixFollowsFast = false
             syntaxFixProviderID = id
             syntaxFixModel = model
+        }
+        switch policy.translationRoute {
+        case .followFast:
+            translationFollowsFast = true
+            translationProviderID = nil
+            translationModel = ""
+        case .custom(let id, let model):
+            translationFollowsFast = false
+            translationProviderID = id
+            translationModel = model
         }
     }
 

@@ -22,17 +22,19 @@ struct VoiceProfileSettingsView: View {
                 ) {
                     HStack(spacing: GlassMetrics.controlSpacing) {
                         if notice.showsSettingsLink {
-                            Button("前往模型设置") {
+                            RefineIconButton(
+                                systemImage: "cpu",
+                                tooltip: "前往模型设置"
+                            ) {
                                 onOpenModelSettings()
                             }
-                            .buttonStyle(.glass)
-                            .controlSize(.small)
                         }
-                        Button("关闭") {
+                        RefineIconButton(
+                            systemImage: "xmark",
+                            tooltip: "关闭提示"
+                        ) {
                             model.dismissNotice()
                         }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
                     }
                 }
             }
@@ -278,47 +280,58 @@ struct VoiceProfileSettingsView: View {
 
             HStack(spacing: GlassMetrics.controlSpacing) {
                 if model.consolidatingTraitIDs.contains(trait.id) {
-                    Button("取消整理") {
+                    RefineIconButton(
+                        systemImage: "xmark.circle",
+                        tooltip: "取消整理此条特征"
+                    ) {
                         model.cancelSingleTraitConsolidation(traitID: trait.id)
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
                 } else {
-                    Button("重新整理此条") {
+                    RefineIconButton(
+                        systemImage: "arrow.triangle.2.circlepath",
+                        tooltip: "重新整理此条风格特征",
+                        isDisabled: isMuted
+                    ) {
                         model.consolidateSingleTrait(traitID: trait.id)
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                    .disabled(isMuted)
                 }
 
                 let mergeTargets = (model.snapshot?.traits ?? []).filter {
                     $0.id != trait.id && $0.deletedAt == nil && $0.state != .muted
                 }
                 if !isMuted && !mergeTargets.isEmpty {
-                    Menu("合并到…") {
+                    Menu {
                         ForEach(mergeTargets) { target in
                             Button(target.title) {
                                 model.mergeTrait(sourceTraitID: trait.id, into: target.id)
                             }
                         }
+                    } label: {
+                        Image(systemName: "arrow.triangle.merge")
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(minWidth: 20, minHeight: 18)
                     }
                     .buttonStyle(.glass)
                     .controlSize(.small)
+                    .accessibilityLabel("将此特征合并到其他已有特征")
+                    .help("将此特征合并到其他已有特征")
+                    .hoverTip("将此特征合并到其他已有特征")
                 }
 
-                Button(isMuted ? "恢复使用" : "暂停使用") {
+                RefineIconButton(
+                    systemImage: isMuted ? "play.circle" : "pause.circle",
+                    tooltip: isMuted ? "恢复使用此特征" : "暂停使用此特征"
+                ) {
                     model.setTraitMuted(traitID: trait.id, muted: !isMuted)
                 }
-                .buttonStyle(.glass)
-                .controlSize(.small)
 
-                Button("移除") {
+                RefineIconButton(
+                    systemImage: "trash",
+                    tooltip: "移除此条特征，并在后续后台合成中拦截等价偏好再次回流",
+                    role: .destructive
+                ) {
                     model.removeTrait(traitID: trait.id)
                 }
-                .buttonStyle(.glass)
-                .controlSize(.small)
-                .help("软删除此条特征，并在后续后台合成中拦截等价偏好再次回流")
             }
         }
         .padding(.horizontal, 14)
@@ -391,12 +404,14 @@ struct VoiceProfileSettingsView: View {
                 title: "清空画像并重新学习",
                 description: "清除当前个人表达特征与摘要，并重置自动合成水线；不会影响历史润色记录与薄弱点档案。"
             ) {
-                Button("清空重置") {
+                RefineIconButton(
+                    systemImage: "trash",
+                    tooltip: "清空个人表达画像并重新学习",
+                    role: .destructive,
+                    isDisabled: !hasTraits && (model.snapshot?.profile.lastSynthesizedAt == nil)
+                ) {
                     model.isResetConfirmationPresented = true
                 }
-                .buttonStyle(.glass)
-                .controlSize(.small)
-                .disabled(!hasTraits && (model.snapshot?.profile.lastSynthesizedAt == nil))
             }
         }
     }

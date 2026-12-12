@@ -13,6 +13,12 @@ public struct GlobalShortcut: Codable, Equatable, Sendable {
         display: "⇧⌘R"
     )
 
+    public static let translateDefault = GlobalShortcut(
+        keyCode: UInt32(kVK_ANSI_T),
+        modifiers: UInt32(cmdKey | shiftKey),
+        display: "⇧⌘T"
+    )
+
     public var hasCommand: Bool { modifiers & UInt32(cmdKey) != 0 }
     public var hasControl: Bool { modifiers & UInt32(controlKey) != 0 }
 }
@@ -20,6 +26,43 @@ public struct GlobalShortcut: Codable, Equatable, Sendable {
 public enum GlobalShortcutStore {
     private static let storageKey = "refine.shortcut.refinePolish"
     private static let syntaxFixKey = "refine.shortcut.syntaxFix"
+    private static let translateKey = "refine.shortcut.translate"
+    private static let translateDisabledKey = "refine.shortcut.translate.disabled"
+
+    public static var isTranslateDisabled: Bool {
+        UserDefaults.standard.bool(forKey: translateDisabledKey)
+    }
+
+    public static var translate: GlobalShortcut? {
+        if isTranslateDisabled {
+            return nil
+        }
+        guard let data = UserDefaults.standard.data(forKey: translateKey),
+              let shortcut = try? JSONDecoder().decode(GlobalShortcut.self, from: data),
+              shortcut.hasCommand || shortcut.hasControl
+        else { return .translateDefault }
+        return shortcut
+    }
+
+    public static func saveTranslate(_ shortcut: GlobalShortcut) {
+        UserDefaults.standard.set(false, forKey: translateDisabledKey)
+        guard let data = try? JSONEncoder().encode(shortcut) else { return }
+        UserDefaults.standard.set(data, forKey: translateKey)
+    }
+
+    public static func disableTranslate() {
+        UserDefaults.standard.set(true, forKey: translateDisabledKey)
+    }
+
+    public static func resetTranslateToDefault() {
+        UserDefaults.standard.set(false, forKey: translateDisabledKey)
+        UserDefaults.standard.removeObject(forKey: translateKey)
+    }
+
+    public static func conflictsWithTranslate(_ shortcut: GlobalShortcut) -> Bool {
+        guard let active = translate else { return false }
+        return sameBinding(active, shortcut)
+    }
 
     /// Bound grammar-correction shortcut, or `nil` when the user has not set one.
     public static var syntaxFix: GlobalShortcut? {

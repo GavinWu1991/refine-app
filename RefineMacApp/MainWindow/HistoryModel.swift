@@ -29,6 +29,7 @@ enum HistorySectionGroup: String, CaseIterable, Identifiable, Equatable {
 enum HistorySection: String, CaseIterable, Identifiable {
     case timeline
     case archive
+    case translationVault
     case usage
     case hidden
 
@@ -36,7 +37,7 @@ enum HistorySection: String, CaseIterable, Identifiable {
 
     var group: HistorySectionGroup {
         switch self {
-        case .timeline, .archive:
+        case .timeline, .archive, .translationVault:
             return .contentAndReview
         case .usage, .hidden:
             return .statsAndManage
@@ -47,6 +48,7 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "时间轴"
         case .archive: "英语提升档案"
+        case .translationVault: "语料与翻译"
         case .usage: "用量统计"
         case .hidden: "已隐藏"
         }
@@ -56,6 +58,7 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "clock"
         case .archive: "books.vertical"
+        case .translationVault: "character.book.closed"
         case .usage: "chart.bar"
         case .hidden: "eye.slash"
         }
@@ -65,8 +68,50 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "1"
         case .archive: "2"
-        case .usage: "3"
-        case .hidden: "4"
+        case .translationVault: "3"
+        case .usage: "4"
+        case .hidden: "5"
+        }
+    }
+}
+
+enum TranslationVaultTab: String, CaseIterable, Hashable, Identifiable {
+    case corpus
+    case history
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .corpus: "个人语料素材本"
+        case .history: "翻译历史"
+        }
+    }
+}
+
+enum CorpusCategoryFilter: String, CaseIterable, Hashable, Identifiable {
+    case all
+    case vocabAndCollocation
+    case sentencesAndHighlights
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: "全部"
+        case .vocabAndCollocation: "生词与搭配"
+        case .sentencesAndHighlights: "好句与亮点"
+        }
+    }
+}
+
+enum CorpusSortOrder: String, CaseIterable, Hashable, Identifiable {
+    case recent
+    case frequency
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .recent: "最近收藏"
+        case .frequency: "查词频次"
         }
     }
 }
@@ -74,16 +119,22 @@ enum HistorySection: String, CaseIterable, Identifiable {
 enum HiddenSelection: Hashable {
     case record(String)
     case point(String)
+    case translationRecord(String)
+    case savedExpression(String)
 }
 
 enum PendingHideAction: Identifiable, Equatable {
     case record(String)
     case point(String)
+    case translationRecord(String)
+    case savedExpression(String)
 
     var id: String {
         switch self {
         case .record(let id): "record:\(id)"
         case .point(let id): "point:\(id)"
+        case .translationRecord(let id): "translation:\(id)"
+        case .savedExpression(let id): "expression:\(id)"
         }
     }
 
@@ -91,6 +142,8 @@ enum PendingHideAction: Identifiable, Equatable {
         switch self {
         case .record: "隐藏这条记录？"
         case .point: "隐藏这条知识点？"
+        case .translationRecord: "隐藏这条翻译记录？"
+        case .savedExpression: "隐藏这条语料素材？"
         }
     }
 
@@ -98,6 +151,8 @@ enum PendingHideAction: Identifiable, Equatable {
         switch self {
         case .record: "隐藏记录"
         case .point: "隐藏知识点"
+        case .translationRecord: "隐藏翻译记录"
+        case .savedExpression: "隐藏素材"
         }
     }
 
@@ -107,6 +162,10 @@ enum PendingHideAction: Identifiable, Equatable {
             "隐藏后将从时间轴、搜索和英语提升档案中移出，之后可以随时在「已隐藏」里恢复。"
         case .point:
             "隐藏后将从历史详情和英语提升档案中移出，原记录保持不变，之后可以随时在「已隐藏」里恢复。"
+        case .translationRecord:
+            "隐藏后将从翻译历史、搜索与高频盲区统计中移出，之后可以随时在「已隐藏」里恢复。"
+        case .savedExpression:
+            "隐藏后将从个人语料素材本、搜索与导出中移出，之后可以随时在「已隐藏」里恢复。"
         }
     }
 }
@@ -124,6 +183,8 @@ final class HistoryModel {
                     if case .idle = phase { reloadTimeline() }
                 case .archive:
                     reloadArchive()
+                case .translationVault:
+                    reloadTranslationVault()
                 case .usage:
                     usageDashboard.reload()
                 case .hidden:
@@ -235,6 +296,39 @@ final class HistoryModel {
     private let concepts: (any KnowledgeConceptRepository)?
     private let consolidator: ConsolidateKnowledgeArchive?
     private let usageEvents: (any UsageEventRepository)?
+    private let translationRecordsRepo: (any TranslationRecordRepository)?
+    private let savedExpressionsRepo: (any SavedExpressionRepository)?
+
+    // Translation & Corpus Vault state
+    var translationVaultTab: TranslationVaultTab = .corpus
+    var corpusCategoryFilter: CorpusCategoryFilter = .all
+    var corpusSortOrder: CorpusSortOrder = .recent
+    var vaultSearchQuery: String = "" {
+        didSet {
+            if vaultSearchQuery != oldValue {
+                reloadTranslationVault(debounced: true)
+            }
+        }
+    }
+    var onlyHighFrequencyBlindSpots: Bool = false
+    private(set) var vaultPhase: HistoryPhase = .idle
+    private(set) var translationHistoryItems: [TranslationRecord] = []
+    private(set) var savedExpressionItems: [SavedExpression] = []
+    private(set) var hiddenTranslationRecords: [TranslationRecord] = []
+    private(set) var hiddenSavedExpressions: [SavedExpression] = []
+    private(set) var lookupCountsByNormalizedQuery: [String: Int] = [:]
+    private(set) var selectedTranslationUsageEvents: [LLMUsageEvent] = []
+    var selectedTranslationRecordID: String? {
+        didSet {
+            if selectedTranslationRecordID != oldValue {
+                refreshUsageForSelectedTranslationRecord()
+            }
+        }
+    }
+    var selectedSavedExpressionID: String?
+    var vaultNotice: String?
+    private var translationVaultTask: Task<Void, Never>?
+    private var translationUsageTask: Task<Void, Never>?
     private let prepareBeforeFirstLoad: @Sendable () async -> Void
     private let onRetryExtraction: @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void
     private let onReextractBilingual: @MainActor (PolishRecord, @escaping @MainActor @Sendable (ExtractionFailure?) -> Void) -> Void
@@ -260,6 +354,8 @@ final class HistoryModel {
         concepts: (any KnowledgeConceptRepository)? = nil,
         consolidator: ConsolidateKnowledgeArchive? = nil,
         usageEvents: (any UsageEventRepository)? = nil,
+        translationRecords: (any TranslationRecordRepository)? = nil,
+        savedExpressions: (any SavedExpressionRepository)? = nil,
         styleNamesProvider: @escaping @MainActor () -> [String: String] = { [:] },
         prepareBeforeFirstLoad: @escaping @Sendable () async -> Void = {},
         onRetryExtraction: @escaping @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void = { _, done in done() },
@@ -270,6 +366,8 @@ final class HistoryModel {
         self.concepts = concepts
         self.consolidator = consolidator
         self.usageEvents = usageEvents
+        self.translationRecordsRepo = translationRecords
+        self.savedExpressionsRepo = savedExpressions
         self.usageDashboard = UsageDashboardModel(
             repository: usageEvents,
             styleNamesProvider: styleNamesProvider
@@ -395,6 +493,8 @@ final class HistoryModel {
             reloadFilterFacets()
         case .archive:
             reloadArchive()
+        case .translationVault:
+            reloadTranslationVault()
         case .usage:
             usageDashboard.reload()
         case .hidden:
@@ -525,6 +625,8 @@ final class HistoryModel {
             do {
                 let recList = try await repository.userHiddenRecords()
                 let ptList = try await knowledge.userHiddenPoints()
+                let transHidden = (try? await self?.translationRecordsRepo?.hidden(limit: 200)) ?? []
+                let exprHidden = (try? await self?.savedExpressionsRepo?.hidden(limit: 200)) ?? []
                 guard !Task.isCancelled else { return }
 
                 var parents: [String: PolishRecord] = [:]
@@ -542,6 +644,8 @@ final class HistoryModel {
                 guard !Task.isCancelled, let self else { return }
                 self.hiddenRecords = recList
                 self.hiddenPoints = ptList
+                self.hiddenTranslationRecords = transHidden
+                self.hiddenSavedExpressions = exprHidden
                 self.hiddenParentRecords = parents
                 self.hiddenPhase = .loaded
                 self.reconcileHiddenSelection()
@@ -607,6 +711,14 @@ final class HistoryModel {
         pendingHide = .point(id)
     }
 
+    func requestHideTranslationRecord(id: String) {
+        pendingHide = .translationRecord(id)
+    }
+
+    func requestHideSavedExpression(id: String) {
+        pendingHide = .savedExpression(id)
+    }
+
     func confirmPendingHide() {
         guard let action = pendingHide else { return }
         pendingHide = nil
@@ -615,6 +727,10 @@ final class HistoryModel {
             performHideRecord(id: id)
         case .point(let id):
             performHidePoint(id: id)
+        case .translationRecord(let id):
+            performHideTranslationRecord(id: id)
+        case .savedExpression(let id):
+            performHideSavedExpression(id: id)
         }
     }
 
@@ -752,6 +868,10 @@ final class HistoryModel {
                 return
             case .point(let id) where hiddenPoints.contains(where: { $0.id == id }):
                 return
+            case .translationRecord(let id) where hiddenTranslationRecords.contains(where: { $0.id == id }):
+                return
+            case .savedExpression(let id) where hiddenSavedExpressions.contains(where: { $0.id == id }):
+                return
             default:
                 break
             }
@@ -760,6 +880,10 @@ final class HistoryModel {
             selectedHidden = .record(firstRecord.id)
         } else if let firstPoint = hiddenPoints.first {
             selectedHidden = .point(firstPoint.id)
+        } else if let firstTrans = hiddenTranslationRecords.first {
+            selectedHidden = .translationRecord(firstTrans.id)
+        } else if let firstExpr = hiddenSavedExpressions.first {
+            selectedHidden = .savedExpression(firstExpr.id)
         } else {
             selectedHidden = nil
         }
@@ -999,6 +1123,259 @@ final class HistoryModel {
                 }
             } catch {
                 self?.actionError = userMessage(for: error)
+            }
+        }
+    }
+
+    // MARK: - Translation History & Corpus Vault (029)
+
+    var filteredSavedExpressions: [SavedExpression] {
+        var list = savedExpressionItems.filter { item in
+            switch corpusCategoryFilter {
+            case .all:
+                return true
+            case .vocabAndCollocation:
+                return item.kind.isVocabularyOrCollocation
+            case .sentencesAndHighlights:
+                return !item.kind.isVocabularyOrCollocation
+            }
+        }
+        if onlyHighFrequencyBlindSpots {
+            list = list.filter { lookupCount(for: $0) >= QueryNormalizer.blindSpotThreshold }
+        }
+        switch corpusSortOrder {
+        case .recent:
+            list.sort { $0.updatedAt > $1.updatedAt }
+        case .frequency:
+            list.sort {
+                let lhs = lookupCount(for: $0)
+                let rhs = lookupCount(for: $1)
+                if lhs != rhs { return lhs > rhs }
+                return $0.updatedAt > $1.updatedAt
+            }
+        }
+        return list
+    }
+
+    var filteredTranslationHistory: [TranslationRecord] {
+        guard onlyHighFrequencyBlindSpots else { return translationHistoryItems }
+        return translationHistoryItems.filter { record in
+            QueryNormalizer.isEligibleForBlindSpot(text: record.queryText, inputKind: record.inputMode)
+                && (lookupCountsByNormalizedQuery[record.normalizedQuery] ?? 0) >= QueryNormalizer.blindSpotThreshold
+        }
+    }
+
+    var selectedSavedExpression: SavedExpression? {
+        guard let selectedSavedExpressionID else { return nil }
+        return filteredSavedExpressions.first { $0.id == selectedSavedExpressionID }
+    }
+
+    var selectedTranslationRecord: TranslationRecord? {
+        guard let selectedTranslationRecordID else { return nil }
+        return filteredTranslationHistory.first { $0.id == selectedTranslationRecordID }
+    }
+
+    func lookupCount(for expression: SavedExpression) -> Int {
+        max(expression.lookupCountSnapshot, lookupCountsByNormalizedQuery[expression.normalizedText] ?? 1)
+    }
+
+    func lookupCount(for record: TranslationRecord) -> Int {
+        guard QueryNormalizer.isEligibleForBlindSpot(text: record.queryText, inputKind: record.inputMode) else {
+            return 1
+        }
+        return max(1, lookupCountsByNormalizedQuery[record.normalizedQuery] ?? 1)
+    }
+
+    func refreshUsageForSelectedTranslationRecord() {
+        translationUsageTask?.cancel()
+        guard let recordID = selectedTranslationRecordID, let usageEvents else {
+            selectedTranslationUsageEvents = []
+            return
+        }
+        translationUsageTask = Task { [weak self, usageEvents] in
+            do {
+                let loaded = try await usageEvents.fetchByPolishRecordID(recordID)
+                guard !Task.isCancelled, let self, self.selectedTranslationRecordID == recordID else { return }
+                self.selectedTranslationUsageEvents = loaded
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self, self.selectedTranslationRecordID == recordID else { return }
+                self.selectedTranslationUsageEvents = []
+            }
+        }
+    }
+
+    func reloadTranslationVault(debounced: Bool = false) {
+        translationVaultTask?.cancel()
+        vaultNotice = nil
+        if vaultPhase != .loaded {
+            vaultPhase = .loading
+        }
+        let searchQuery = vaultSearchQuery
+        translationVaultTask = Task { [weak self, translationRecordsRepo, savedExpressionsRepo] in
+            if debounced {
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            do {
+                let recordsList = try await translationRecordsRepo?.search(searchQuery, limit: 200) ?? []
+                let expressionsList = try await savedExpressionsRepo?.search(searchQuery, kindFilter: nil, limit: 300) ?? []
+                let allQueries = recordsList.map(\.normalizedQuery) + expressionsList.map(\.normalizedText)
+                let counts = try await translationRecordsRepo?.lookupCounts(forNormalizedQueries: allQueries) ?? [:]
+                guard !Task.isCancelled, let self else { return }
+                self.translationHistoryItems = recordsList
+                self.savedExpressionItems = expressionsList
+                self.lookupCountsByNormalizedQuery = counts
+                self.vaultPhase = .loaded
+
+                if self.selectedSavedExpressionID == nil
+                    || !self.filteredSavedExpressions.contains(where: { $0.id == self.selectedSavedExpressionID }) {
+                    self.selectedSavedExpressionID = self.filteredSavedExpressions.first?.id
+                }
+                if self.selectedTranslationRecordID == nil
+                    || !self.filteredTranslationHistory.contains(where: { $0.id == self.selectedTranslationRecordID }) {
+                    self.selectedTranslationRecordID = self.filteredTranslationHistory.first?.id
+                }
+                self.refreshUsageForSelectedTranslationRecord()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.vaultPhase = .failed(userMessage(for: error))
+            }
+        }
+    }
+
+    func saveFromTranslationRecord(_ record: TranslationRecord) {
+        guard let savedExpressionsRepo else { return }
+        let kind: SavedExpressionKind = record.inputMode == .wordOrPhrase ? .vocabulary : .sentence
+        let now = Timestamp.string()
+        let expr = SavedExpression(
+            translationRecordID: record.id,
+            kind: kind,
+            expressionText: record.queryText,
+            normalizedText: record.normalizedQuery.isEmpty
+                ? QueryNormalizer.normalize(record.queryText)
+                : record.normalizedQuery,
+            meaningOrTranslation: record.translatedText,
+            examples: record.structuredItems.compactMap(\.example),
+            sourceContext: record.queryText,
+            sourceAppBundleID: record.sourceAppBundleID,
+            sourceAppName: record.sourceAppName,
+            lookupCountSnapshot: lookupCount(for: record),
+            createdAt: now,
+            updatedAt: now
+        )
+        Task { [weak self] in
+            do {
+                _ = try await savedExpressionsRepo.saveOrUpdate(expr)
+                await MainActor.run {
+                    self?.vaultNotice = "已存入个人语料素材本"
+                    self?.reloadTranslationVault()
+                }
+            } catch {
+                await MainActor.run {
+                    self?.actionError = userMessage(for: error)
+                }
+            }
+        }
+    }
+
+    func restoreTranslationRecord(id: String) {
+        guard let translationRecordsRepo else { return }
+        mutationTask?.cancel()
+        actionError = nil
+        mutationTask = Task { [weak self] in
+            do {
+                try await translationRecordsRepo.restore(id: id, at: Timestamp.string())
+                guard !Task.isCancelled, let self else { return }
+                if self.selectedHidden == .translationRecord(id) {
+                    self.selectedHidden = nil
+                }
+                self.reloadTranslationVault()
+                self.reloadHidden()
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.actionError = "没能恢复这条翻译记录，请稍后重试。"
+            }
+        }
+    }
+
+    func restoreSavedExpression(id: String) {
+        guard let savedExpressionsRepo else { return }
+        mutationTask?.cancel()
+        actionError = nil
+        mutationTask = Task { [weak self] in
+            do {
+                try await savedExpressionsRepo.restore(id: id, at: Timestamp.string())
+                guard !Task.isCancelled, let self else { return }
+                if self.selectedHidden == .savedExpression(id) {
+                    self.selectedHidden = nil
+                }
+                self.reloadTranslationVault()
+                self.reloadHidden()
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.actionError = "没能恢复这条语料素材，请稍后重试。"
+            }
+        }
+    }
+
+    func prepareVaultExport(format: CorpusVaultExportFormat) -> String? {
+        let active = filteredSavedExpressions
+        guard !active.isEmpty else {
+            vaultNotice = "暂无可导出的素材内容"
+            return nil
+        }
+        switch format {
+        case .markdown:
+            return CorpusVaultExporter.markdown(from: active)
+        case .csv:
+            return CorpusVaultExporter.csv(from: active)
+        }
+    }
+
+    private func performHideTranslationRecord(id: String) {
+        guard let translationRecordsRepo else { return }
+        mutationTask?.cancel()
+        actionError = nil
+        mutationTask = Task { [weak self] in
+            do {
+                try await translationRecordsRepo.softDelete(id: id, at: Timestamp.string())
+                guard !Task.isCancelled, let self else { return }
+                if self.selectedTranslationRecordID == id {
+                    self.selectedTranslationRecordID = nil
+                }
+                self.reloadTranslationVault()
+                self.reloadHidden()
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.actionError = "没能隐藏这条翻译记录，请稍后重试。"
+            }
+        }
+    }
+
+    private func performHideSavedExpression(id: String) {
+        guard let savedExpressionsRepo else { return }
+        mutationTask?.cancel()
+        actionError = nil
+        mutationTask = Task { [weak self] in
+            do {
+                try await savedExpressionsRepo.softDelete(id: id, at: Timestamp.string())
+                guard !Task.isCancelled, let self else { return }
+                if self.selectedSavedExpressionID == id {
+                    self.selectedSavedExpressionID = nil
+                }
+                self.reloadTranslationVault()
+                self.reloadHidden()
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.actionError = "没能隐藏这条语料素材，请稍后重试。"
             }
         }
     }

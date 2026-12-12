@@ -48,6 +48,20 @@ struct GeneralSettingsView: View {
                 .toggleStyle(.switch)
             }
 
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "自动保存翻译历史",
+                description: "关闭后不再自动记录划词翻译历史，仍可在浮窗手动收藏入个人素材本"
+            ) {
+                Toggle("自动保存翻译历史", isOn: Binding(
+                    get: { candidatePreferences.preferences.autoSaveTranslationHistory },
+                    set: { next in candidatePreferences.update { $0.autoSaveTranslationHistory = next } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
             Text("推荐图标只在当前档仍是这次自动推荐时出现。悬停会写出应用名和档名。")
                 .font(RefineTheme.Font.rowDesc)
                 .foregroundStyle(.secondary)
@@ -57,17 +71,19 @@ struct GeneralSettingsView: View {
 
             HStack(spacing: GlassMetrics.controlSpacing) {
                 if styleLibrary != nil {
-                    Button("管理风格") {
+                    RefineIconButton(
+                        systemImage: "slider.horizontal.3",
+                        tooltip: "管理润色风格与排序"
+                    ) {
                         onOpenStyleOrdering()
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
 
-                    Button("语气场景管理") {
+                    RefineIconButton(
+                        systemImage: "sparkles",
+                        tooltip: "管理各应用自动场景语气"
+                    ) {
                         onOpenSceneTones()
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
                 }
                 Spacer(minLength: 0)
             }

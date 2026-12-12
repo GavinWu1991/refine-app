@@ -5,6 +5,7 @@ struct ShortcutsAndPermissionsView: View {
     @Bindable var model: KeySetupModel
     @Bindable var shortcuts: ShortcutRecorderModel
     @Bindable var syntaxFixShortcuts: ShortcutRecorderModel
+    @Bindable var translateShortcuts: ShortcutRecorderModel
 
     var body: some View {
         RefineSettingsGroup(icon: "gearshape", title: "系统集成") {
@@ -41,6 +42,44 @@ struct ShortcutsAndPermissionsView: View {
 
             RefineHairline()
 
+            RefineSettingsRow(
+                title: "划词翻译快捷键",
+                description: "默认 ⇧⌘T。需要带上 Command 或 Control，且不能与润色或语法纠错快捷键相同"
+            ) {
+                HStack(spacing: 6) {
+                    Button(translateShortcuts.isRecording ? "请按下组合键…" : translateShortcuts.display) {
+                        translateShortcuts.begin()
+                    }
+                    .buttonStyle(.glass)
+
+                    if translateShortcuts.isTranslateEnabled {
+                        RefineIconButton(
+                            systemImage: "xmark.circle",
+                            tooltip: "停用划词翻译快捷键"
+                        ) {
+                            translateShortcuts.disableTranslate()
+                        }
+                    }
+
+                    if !translateShortcuts.isTranslateEnabled || translateShortcuts.display != "⇧⌘T" {
+                        RefineIconButton(
+                            systemImage: "arrow.counterclockwise",
+                            tooltip: "恢复默认快捷键 ⇧⌘T"
+                        ) {
+                            translateShortcuts.resetTranslateToDefault()
+                        }
+                    }
+                }
+            }
+
+            if let translateMessage = translateShortcuts.message {
+                GlassNoticeBanner(translateMessage, tone: .warning, icon: "exclamationmark.triangle")
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+
+            RefineHairline()
+
             RefineSettingsRow(title: "辅助功能") {
                 HStack(spacing: 6) {
                     GlassStatusBadge(
@@ -48,17 +87,19 @@ struct ShortcutsAndPermissionsView: View {
                         tone: model.accessibilityTrusted ? .positive : .warning
                     )
                     if !model.accessibilityTrusted {
-                        Button("前往设置") {
+                        RefineIconButton(
+                            systemImage: "arrow.up.forward.app",
+                            tooltip: "前往系统设置授予辅助功能权限"
+                        ) {
                             AccessibilityPermission.request()
                         }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
                     }
-                    Button("刷新") {
+                    RefineIconButton(
+                        systemImage: "arrow.clockwise",
+                        tooltip: "刷新辅助功能授权状态"
+                    ) {
                         model.refreshSystemState()
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
                 }
             }
         }

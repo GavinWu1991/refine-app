@@ -76,7 +76,8 @@ private struct KeySetupContent: View {
                         ShortcutsAndPermissionsView(
                             model: model,
                             shortcuts: shortcuts,
-                            syntaxFixShortcuts: model.syntaxFixShortcuts
+                            syntaxFixShortcuts: model.syntaxFixShortcuts,
+                            translateShortcuts: model.translateShortcuts
                         )
                     case .models:
                         ModelSettingsView(model: model)

@@ -26,6 +26,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
     public var styleIDByBundleID: [String: String]
     public var enableHabitRecommendation: Bool
     public var habitsByApp: [String: AppStyleHabit]
+    public var autoSaveTranslationHistory: Bool
 
     public static let `default` = CandidatePreferences()
 
@@ -42,7 +43,8 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         toneByBundleID: [String: TonePreset] = [:],
         styleIDByBundleID: [String: String]? = nil,
         enableHabitRecommendation: Bool = true,
-        habitsByApp: [String: AppStyleHabit] = [:]
+        habitsByApp: [String: AppStyleHabit] = [:],
+        autoSaveTranslationHistory: Bool = true
     ) {
         self.defaultTone = defaultTone
         self.defaultStyleID = defaultStyleID ?? PolishStyleID.styleID(for: defaultTone)
@@ -61,6 +63,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         }
         self.enableHabitRecommendation = enableHabitRecommendation
         self.habitsByApp = habitsByApp
+        self.autoSaveTranslationHistory = autoSaveTranslationHistory
     }
 
     public func tone(for bundleID: String?) -> TonePreset {
@@ -297,6 +300,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         case styleIDByBundleID
         case enableHabitRecommendation
         case habitsByApp
+        case autoSaveTranslationHistory
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -314,6 +318,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         try container.encode(styleIDByBundleID, forKey: .styleIDByBundleID)
         try container.encode(enableHabitRecommendation, forKey: .enableHabitRecommendation)
         try container.encode(habitsByApp, forKey: .habitsByApp)
+        try container.encode(autoSaveTranslationHistory, forKey: .autoSaveTranslationHistory)
     }
 
     public init(from decoder: Decoder) throws {
@@ -351,6 +356,7 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.pinSyntaxFixFirst = (try? container?.decodeIfPresent(Bool.self, forKey: .pinSyntaxFixFirst)) ?? false
         self.enableAutoSceneDetection = (try? container?.decodeIfPresent(Bool.self, forKey: .enableAutoSceneDetection)) ?? true
         self.enableSkipDetection = (try? container?.decodeIfPresent(Bool.self, forKey: .enableSkipDetection)) ?? true
+        self.autoSaveTranslationHistory = (try? container?.decodeIfPresent(Bool.self, forKey: .autoSaveTranslationHistory)) ?? true
         var cleanedOverrides: [String: TonePreset] = [:]
         if let rawOverrides = try? container?.decodeIfPresent([String: String].self, forKey: .sceneToneOverrides) {
             for (appID, rawTone) in rawOverrides {

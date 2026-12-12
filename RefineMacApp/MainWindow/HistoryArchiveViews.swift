@@ -698,7 +698,7 @@ struct HiddenSidebarView: View {
                     GlassStatusBadge(text: "加载中", tone: .neutral, isBusy: true)
                 } else {
                     GlassStatusBadge(
-                        text: "\(model.hiddenRecords.count + model.hiddenPoints.count) 项",
+                        text: "\(model.hiddenRecords.count + model.hiddenPoints.count + model.hiddenTranslationRecords.count + model.hiddenSavedExpressions.count) 项",
                         tone: .neutral,
                         monospaced: true
                     )
@@ -713,7 +713,10 @@ struct HiddenSidebarView: View {
                     model.reloadHidden()
                 }
                 Spacer()
-            } else if model.hiddenRecords.isEmpty && model.hiddenPoints.isEmpty {
+            } else if model.hiddenRecords.isEmpty
+                        && model.hiddenPoints.isEmpty
+                        && model.hiddenTranslationRecords.isEmpty
+                        && model.hiddenSavedExpressions.isEmpty {
                 Spacer(minLength: 16)
                 GlassCard {
                     VStack(alignment: .leading, spacing: 6) {
@@ -746,6 +749,70 @@ struct HiddenSidebarView: View {
                                 .padding(.top, model.hiddenRecords.isEmpty ? 0 : 6)
                             ForEach(model.hiddenPoints) { point in
                                 hiddenPointTile(point)
+                            }
+                        }
+
+                        if !model.hiddenTranslationRecords.isEmpty {
+                            Text("翻译历史")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 6)
+                            ForEach(model.hiddenTranslationRecords) { record in
+                                Button {
+                                    model.selectedHidden = .translationRecord(record.id)
+                                } label: {
+                                    let isSelected = model.selectedHidden == .translationRecord(record.id)
+                                    GlassCard {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(record.queryText)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text(record.translatedText)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: RefineTheme.Radius.card, style: .continuous)
+                                            .strokeBorder(isSelected ? RefineTheme.accent : .clear, lineWidth: 1.5)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if !model.hiddenSavedExpressions.isEmpty {
+                            Text("语料素材")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 6)
+                            ForEach(model.hiddenSavedExpressions) { expr in
+                                Button {
+                                    model.selectedHidden = .savedExpression(expr.id)
+                                } label: {
+                                    let isSelected = model.selectedHidden == .savedExpression(expr.id)
+                                    GlassCard {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(expr.expressionText)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text(expr.meaningOrTranslation)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: RefineTheme.Radius.card, style: .continuous)
+                                            .strokeBorder(isSelected ? RefineTheme.accent : .clear, lineWidth: 1.5)
+                                    )
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -892,6 +959,70 @@ struct HiddenDetailView: View {
             case .point(let id):
                 if let point = model.hiddenPoints.first(where: { $0.id == id }) {
                     hiddenPointDetail(point)
+                } else {
+                    emptyHiddenDetail
+                }
+            case .translationRecord(let id):
+                if let record = model.hiddenTranslationRecords.first(where: { $0.id == id }) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
+                            GlassSectionHeader(
+                                "已隐藏的翻译记录",
+                                subtitle: record.deletedAt.map { "隐藏于 \(HistoryPresentation.shortTimestamp($0))" },
+                                prominent: true
+                            ) {
+                                Button("恢复") {
+                                    model.restoreTranslationRecord(id: record.id)
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                            }
+                            GlassCard {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(record.queryText)
+                                        .font(.callout.weight(.semibold))
+                                    Text(record.translatedText)
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(GlassMetrics.pagePadding)
+                    }
+                    .scrollContentBackground(.hidden)
+                } else {
+                    emptyHiddenDetail
+                }
+            case .savedExpression(let id):
+                if let expr = model.hiddenSavedExpressions.first(where: { $0.id == id }) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
+                            GlassSectionHeader(
+                                "已隐藏的语料素材",
+                                subtitle: expr.deletedAt.map { "隐藏于 \(HistoryPresentation.shortTimestamp($0))" },
+                                prominent: true
+                            ) {
+                                Button("恢复") {
+                                    model.restoreSavedExpression(id: expr.id)
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                            }
+                            GlassCard {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(expr.expressionText)
+                                        .font(.callout.weight(.semibold))
+                                    Text(expr.meaningOrTranslation)
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(GlassMetrics.pagePadding)
+                    }
+                    .scrollContentBackground(.hidden)
                 } else {
                     emptyHiddenDetail
                 }

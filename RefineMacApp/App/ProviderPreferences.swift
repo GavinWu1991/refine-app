@@ -136,12 +136,26 @@ struct UserDefaultsProviderPreferences: Sendable {
         } else {
             syntaxRoute = .followFast
         }
+        let translationMode = UserDefaults.standard.string(forKey: "refine.routing.translation.mode") ?? "followFast"
+        let translationRoute: TranslationRoute
+        if translationMode == "custom",
+           let raw = UserDefaults.standard.string(forKey: "refine.routing.translation.provider")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty,
+           let model = UserDefaults.standard.string(forKey: "refine.routing.translation.model")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !model.isEmpty {
+            translationRoute = .custom(providerID: ProviderPresetID(rawValue: raw), model: model)
+        } else {
+            translationRoute = .followFast
+        }
         return ModelRoutingPolicy(
             isHybridEnabled: isHybrid,
             fastProviderID: fastProvider,
             fastModelOverride: (fastOverride?.isEmpty ?? true) ? nil : fastOverride,
             slowLoopRoute: slowRoute,
-            syntaxFixRoute: syntaxRoute
+            syntaxFixRoute: syntaxRoute,
+            translationRoute: translationRoute
         )
     }
 
@@ -180,15 +194,32 @@ struct UserDefaultsProviderPreferences: Sendable {
             UserDefaults.standard.removeObject(forKey: "refine.routing.syntaxFixModel")
         case .custom(let providerID, let model):
             let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
+            if trimmed.isEmpty {
                 UserDefaults.standard.set("followFast", forKey: "refine.routing.syntaxFixMode")
                 UserDefaults.standard.removeObject(forKey: "refine.routing.syntaxFixProviderID")
                 UserDefaults.standard.removeObject(forKey: "refine.routing.syntaxFixModel")
-                return
+            } else {
+                UserDefaults.standard.set("custom", forKey: "refine.routing.syntaxFixMode")
+                UserDefaults.standard.set(providerID.rawValue, forKey: "refine.routing.syntaxFixProviderID")
+                UserDefaults.standard.set(trimmed, forKey: "refine.routing.syntaxFixModel")
             }
-            UserDefaults.standard.set("custom", forKey: "refine.routing.syntaxFixMode")
-            UserDefaults.standard.set(providerID.rawValue, forKey: "refine.routing.syntaxFixProviderID")
-            UserDefaults.standard.set(trimmed, forKey: "refine.routing.syntaxFixModel")
+        }
+        switch policy.translationRoute {
+        case .followFast:
+            UserDefaults.standard.set("followFast", forKey: "refine.routing.translation.mode")
+            UserDefaults.standard.removeObject(forKey: "refine.routing.translation.provider")
+            UserDefaults.standard.removeObject(forKey: "refine.routing.translation.model")
+        case .custom(let providerID, let model):
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                UserDefaults.standard.set("followFast", forKey: "refine.routing.translation.mode")
+                UserDefaults.standard.removeObject(forKey: "refine.routing.translation.provider")
+                UserDefaults.standard.removeObject(forKey: "refine.routing.translation.model")
+            } else {
+                UserDefaults.standard.set("custom", forKey: "refine.routing.translation.mode")
+                UserDefaults.standard.set(providerID.rawValue, forKey: "refine.routing.translation.provider")
+                UserDefaults.standard.set(trimmed, forKey: "refine.routing.translation.model")
+            }
         }
     }
 

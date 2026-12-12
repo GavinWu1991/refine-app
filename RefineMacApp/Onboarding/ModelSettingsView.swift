@@ -68,12 +68,13 @@ struct ModelSettingsView: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    Button("恢复默认") {
+                    RefineIconButton(
+                        systemImage: "arrow.counterclockwise",
+                        tooltip: "恢复默认接口地址",
+                        isDisabled: model.isChecking
+                    ) {
                         model.resetDefaults()
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                    .disabled(model.isChecking)
                 }
 
                 if model.currentPreset.category == .local {
@@ -197,12 +198,13 @@ struct ModelSettingsView: View {
                                 tone: model.capabilityBadgeTone
                             )
                             Spacer()
-                            Button("重置缓存") {
+                            RefineIconButton(
+                                systemImage: "arrow.triangle.2.circlepath",
+                                tooltip: "重置结构化输出兼容缓存",
+                                isDisabled: model.cachedCapability == nil || model.isChecking
+                            ) {
                                 model.resetCapabilityCacheForCurrentEndpoint()
                             }
-                            .buttonStyle(.glass)
-                            .controlSize(.small)
-                            .disabled(model.cachedCapability == nil || model.isChecking)
                         }
 
                         Text(model.capabilityDetailText)
@@ -235,21 +237,31 @@ struct ModelSettingsView: View {
                     Button(model.isChecking ? "测试中…" : "保存并测试") {
                         Task { await model.save() }
                     }
+                    .buttonStyle(.glass)
                     .disabled(model.isChecking)
+                    .help("保存当前配置并测试连通性")
 
-                    Button("再次探测") {
+                    RefineIconButton(
+                        systemImage: "antenna.radiowaves.left.and.right",
+                        tooltip: "重新探测连接与可用模型",
+                        controlSize: .regular,
+                        isDisabled: !model.canRecheck
+                    ) {
                         Task { await model.recheck() }
                     }
-                    .disabled(!model.canRecheck)
 
                     Spacer()
 
-                    Button("删除密钥", role: .destructive) {
+                    RefineIconButton(
+                        systemImage: "trash",
+                        tooltip: "删除当前平台的 API 密钥",
+                        role: .destructive,
+                        controlSize: .regular,
+                        isDisabled: !model.hasStoredKey || model.isChecking
+                    ) {
                         model.deleteKey()
                     }
-                    .disabled(!model.hasStoredKey || model.isChecking)
                 }
-                .buttonStyle(.glass)
 
                 if let message = model.message, !message.isEmpty {
                     GlassNoticeBanner(message, tone: model.messageTone)
@@ -335,16 +347,21 @@ struct ModelSettingsView: View {
                     Button(model.isChecking ? "测试中…" : "保存并测试") {
                         Task { await model.save() }
                     }
+                    .buttonStyle(.glass)
                     .disabled(model.isChecking)
+                    .help("保存当前配置并测试连通性")
 
-                    Button("使用本地模型") {
+                    RefineIconButton(
+                        systemImage: "desktopcomputer",
+                        tooltip: "切换到本地模型（Ollama / LM Studio）",
+                        controlSize: .regular,
+                        isDisabled: model.isChecking
+                    ) {
                         model.focusLocalModels()
                     }
-                    .disabled(model.isChecking)
 
                     Spacer()
                 }
-                .buttonStyle(.glass)
 
                 if let message = model.message, !message.isEmpty {
                     GlassNoticeBanner(message, tone: model.messageTone)
@@ -480,6 +497,48 @@ struct ModelSettingsView: View {
                     text: Binding(
                         get: { model.syntaxFixModel },
                         set: { model.setSyntaxFixModel($0) }
+                    )
+                )
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "划词即时翻译",
+                description: "默认跟随润色。单独指定只作用于划词翻译。"
+            ) {
+                Picker("划词即时翻译模型", selection: Binding(
+                    get: { model.translationFollowsFast ? SyntaxTaskChoice.followPolish : SyntaxTaskChoice.custom },
+                    set: { choice in
+                        model.setTranslationFollowsFast(choice == .followPolish)
+                    }
+                )) {
+                    ForEach(SyntaxTaskChoice.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 180)
+            }
+            if let warning = model.translationRouteWarning {
+                taskWarning(warning)
+            }
+            if !model.translationFollowsFast {
+                RefineHairline()
+                providerPickerRow(
+                    title: "划词翻译平台",
+                    selection: Binding(
+                        get: { model.translationProviderID },
+                        set: { model.setTranslationProvider($0) }
+                    ),
+                    including: model.translationProviderID
+                )
+                RefineHairline()
+                modelFieldRow(
+                    title: "划词翻译模型名",
+                    text: Binding(
+                        get: { model.translationModel },
+                        set: { model.setTranslationModel($0) }
                     )
                 )
             }

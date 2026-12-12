@@ -114,11 +114,12 @@ struct CustomRedactionLibraryView: View {
 
                 Spacer(minLength: 8)
 
-                Button("+ 新增词条") {
+                RefineIconButton(
+                    systemImage: "plus",
+                    tooltip: "新增自定义脱敏词条"
+                ) {
                     model.startAddNew()
                 }
-                .buttonStyle(.glass)
-                .controlSize(.small)
             }
         }
     }
@@ -248,12 +249,13 @@ struct CustomRedactionLibraryView: View {
                     Text("没有匹配的脱敏词条")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
-                    Button("清空筛选") {
+                    RefineIconButton(
+                        systemImage: "line.3.horizontal.decrease.circle",
+                        tooltip: "清空当前搜索与分类筛选"
+                    ) {
                         model.searchQuery = ""
                         model.activeFilter = .all
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 18)
@@ -318,11 +320,12 @@ struct CustomRedactionLibraryView: View {
 
     private func undoDeleteBanner(_ deleted: CustomRedactionRule) -> some View {
         GlassNoticeBanner("已移除 1 条自定义脱敏词条。", tone: .neutral, icon: "trash") {
-            Button("撤销") {
+            RefineIconButton(
+                systemImage: "arrow.uturn.backward",
+                tooltip: "撤销刚才的删除"
+            ) {
                 model.undoLastDelete()
             }
-            .buttonStyle(.glass)
-            .controlSize(.small)
         }
     }
 
