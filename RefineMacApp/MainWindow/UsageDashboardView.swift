@@ -58,6 +58,9 @@ struct UsageDashboardView: View {
         }
         .scrollContentBackground(.hidden)
         .onAppear { model.onAppearIfNeeded() }
+        .sheet(isPresented: $model.isCustomPricingPresented) {
+            CustomPricingEditorSheet(model: model)
+        }
     }
 
     private var headerBar: some View {
@@ -71,6 +74,12 @@ struct UsageDashboardView: View {
                 options: UsageTimeRange.allCases.map { .init(value: $0, label: $0.title) },
                 onSelect: { model.timeRange = $0 }
             )
+
+            Button("自定义单价") {
+                model.isCustomPricingPresented = true
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
 
             Menu {
                 Button("导出 CSV 明细…") { model.exportCSV() }
@@ -123,10 +132,46 @@ struct UsageDashboardView: View {
             )
             kpiCard(
                 title: "本地参考预估费用",
-                value: String(format: "$%.4f", model.summary.estimatedCostUSD),
-                detail: "仅供参考，以服务商账单为准"
+                value: formattedTotalCost,
+                detail: costInsightsDetail
             )
         }
+    }
+
+    private var formattedTotalCost: String {
+        let insights = model.pricingInsights
+        let prefix = insights.hasEstimatedCost ? "~" : ""
+        var parts: [String] = []
+        if insights.hasUSD {
+            parts.append("\(prefix)$\(CostEstimateResult.formatNumber(insights.totalUSD))")
+        }
+        if insights.hasCNY {
+            parts.append("\(prefix)¥\(CostEstimateResult.formatNumber(insights.totalCNY))")
+        }
+        if parts.isEmpty {
+            return String(format: "$%.4f", model.summary.estimatedCostUSD)
+        }
+        return parts.joined(separator: " + ")
+    }
+
+    private var costInsightsDetail: String {
+        let insights = model.pricingInsights
+        var segments: [String] = []
+        if let avgUSD = insights.averageCostPerPolishUSD {
+            segments.append("均次 $\(CostEstimateResult.formatNumber(avgUSD))")
+        } else if let avgCNY = insights.averageCostPerPolishCNY {
+            segments.append("均次 ¥\(CostEstimateResult.formatNumber(avgCNY))")
+        }
+        if let per1kUSD = insights.costPer1KCharsUSD {
+            segments.append("千字 $\(CostEstimateResult.formatNumber(per1kUSD))")
+        } else if let per1kCNY = insights.costPer1KCharsCNY {
+            segments.append("千字 ¥\(CostEstimateResult.formatNumber(per1kCNY))")
+        }
+        if insights.hasCustomCost {
+            segments.append("含自定义单价")
+        }
+        segments.append("仅供参考，以服务商账单为准")
+        return segments.joined(separator: " · ")
     }
 
     private var adoptionRateDetail: String {

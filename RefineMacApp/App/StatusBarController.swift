@@ -87,6 +87,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(actionItem("润色选中文本", action: #selector(polishSelection)))
         menu.addItem(actionItem("历史", action: #selector(openHistory)))
         menu.addItem(actionItem("模型与设置…", action: #selector(openSettings)))
+        menu.addItem(actionItem("检查更新…", action: #selector(checkForUpdates)))
         menu.addItem(.separator())
 
         let statusLines = GuideStatus.menuLines(
@@ -127,6 +128,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc
     private func openSettings() {
         bootstrap.openSettings()
+    }
+
+    @objc
+    private func checkForUpdates() {
+        Task { await bootstrap.updateCoordinator.checkForUpdates(manual: true) }
     }
 
     @objc

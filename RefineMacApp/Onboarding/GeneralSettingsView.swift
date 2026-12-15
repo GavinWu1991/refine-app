@@ -4,6 +4,7 @@ import RefineCore
 struct GeneralSettingsView: View {
     var candidatePreferences: CandidatePreferenceStore
     var styleLibrary: StyleLibraryModel?
+    var updateCoordinator: UpdateCoordinator? = nil
     var onOpenStyleOrdering: () -> Void
     var onOpenSceneTones: () -> Void
     var onReviewPreferencesChanged: () -> Void = {}
@@ -212,6 +213,22 @@ struct GeneralSettingsView: View {
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
+            }
+
+            if let updateCoordinator {
+                RefineHairline()
+
+                RefineSettingsRow(
+                    title: "应用版本与更新",
+                    description: updateCoordinator.statusMessage ?? "当前版本 v\(updateCoordinator.currentVersionDisplay)"
+                ) {
+                    Button(updateCoordinator.isChecking ? "检查中…" : "检查更新") {
+                        Task { await updateCoordinator.checkForUpdates(manual: true) }
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .disabled(updateCoordinator.isChecking)
+                }
             }
         }
     }

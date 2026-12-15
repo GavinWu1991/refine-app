@@ -71,6 +71,7 @@ private struct KeySetupContent: View {
                         GeneralSettingsView(
                             candidatePreferences: candidatePreferences,
                             styleLibrary: styleLibrary,
+                            updateCoordinator: bootstrap.updateCoordinator,
                             onOpenStyleOrdering: { selectTab(.styles, stylesAnchor: .styleOrdering) },
                             onOpenSceneTones: { selectTab(.styles, stylesAnchor: .sceneTones) },
                             onReviewPreferencesChanged: { [weak bootstrap] in
@@ -86,7 +87,7 @@ private struct KeySetupContent: View {
                             translateShortcuts: model.translateShortcuts
                         )
                     case .models:
-                        ModelSettingsView(model: model)
+                        ModelSettingsView(model: model, remoteCatalog: bootstrap.remoteCatalog)
                     case .styles:
                         if let styleLibrary {
                             CustomStylesSettingsView(

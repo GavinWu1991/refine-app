@@ -18,21 +18,30 @@ final class UsageDashboardModel {
     private(set) var allEvents: [LLMUsageEvent] = []
     private(set) var filteredEvents: [LLMUsageEvent] = []
     private(set) var summary: UsageSummary = .empty
+    private(set) var pricingInsights: UsagePricingInsights = .empty
+    private(set) var customPrices: [CustomModelPrice] = []
     private(set) var modelRows: [UsageDimensionRow] = []
     private(set) var loopRows: [UsageDimensionRow] = []
     private(set) var styleRows: [UsageDimensionRow] = []
     private(set) var exportNotice: String?
     private(set) var exportError: String?
+    var isCustomPricingPresented = false
 
     private let repository: (any UsageEventRepository)?
+    private let customPricesRepository: (any CustomModelPriceRepository)?
+    private let remotePricingProvider: @MainActor () -> RemotePricingCatalog?
     private let styleNamesProvider: @MainActor () -> [String: String]
     private var loadTask: Task<Void, Never>?
 
     init(
         repository: (any UsageEventRepository)?,
+        customPricesRepository: (any CustomModelPriceRepository)? = nil,
+        remotePricingProvider: @escaping @MainActor () -> RemotePricingCatalog? = { nil },
         styleNamesProvider: @escaping @MainActor () -> [String: String] = { [:] }
     ) {
         self.repository = repository
+        self.customPricesRepository = customPricesRepository
+        self.remotePricingProvider = remotePricingProvider
         self.styleNamesProvider = styleNamesProvider
     }
 
@@ -55,11 +64,13 @@ final class UsageDashboardModel {
         if phase != .loaded {
             phase = .loading
         }
-        loadTask = Task { [weak self, repository] in
+        loadTask = Task { [weak self, repository, customPricesRepository] in
             do {
                 let fetched = try await repository.fetchEvents(since: nil, until: nil, includeDeleted: false)
+                let loadedCustom = (try? await customPricesRepository?.fetchActive()) ?? []
                 guard !Task.isCancelled, let self else { return }
                 self.allEvents = fetched
+                self.customPrices = loadedCustom
                 self.recompute()
                 self.phase = .loaded
             } catch is CancellationError {
@@ -76,9 +87,37 @@ final class UsageDashboardModel {
         let styleNames = styleNamesProvider()
         filteredEvents = filtered
         summary = UsageAggregator.summarize(filtered)
+        pricingInsights = DynamicPricingEngine.summarizeInsights(
+            events: filtered,
+            customPrices: customPrices,
+            remoteCatalog: remotePricingProvider()
+        )
         modelRows = UsageAggregator.breakdownByModel(filtered)
         loopRows = UsageAggregator.breakdownByLoopType(filtered)
         styleRows = UsageAggregator.breakdownByStyle(filtered, styleNames: styleNames)
+    }
+
+    func saveCustomPrice(_ price: CustomModelPrice) {
+        if let index = customPrices.firstIndex(where: { $0.id == price.id }) {
+            customPrices[index] = price
+        } else {
+            customPrices.insert(price, at: 0)
+        }
+        recompute()
+        guard let customPricesRepository else { return }
+        Task {
+            try? await customPricesRepository.upsert(price)
+        }
+    }
+
+    func deleteCustomPrice(id: String) {
+        customPrices.removeAll { $0.id == id }
+        recompute()
+        guard let customPricesRepository else { return }
+        let now = Timestamp.string()
+        Task {
+            try? await customPricesRepository.softDelete(id: id, at: now)
+        }
     }
 
     func exportCSV() {

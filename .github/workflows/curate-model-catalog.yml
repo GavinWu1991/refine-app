@@ -1,0 +1,76 @@
+name: Curate Remote Model & Pricing Catalogs
+
+on:
+  schedule:
+    - cron: '0 2 * * 1' # 每周一 UTC 02:00 定时采集校验
+  workflow_dispatch:
+
+concurrency:
+  group: curate-model-catalog
+  cancel-in-progress: true
+
+jobs:
+  curate-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 3. Run Curator Tests & Generate Validated Catalogs
+        run: |
+          python3 -m unittest discover -s Scripts/catalog -p "test_*.py"
+          mkdir -p ./build/catalogs ./build/existing
+          if [ -n "${{ vars.PUBLIC_DL_HOST }}" ]; then
+            curl -fsSL "${{ vars.PUBLIC_DL_HOST }}/config/models-catalog.json" -o ./build/existing/models-catalog.json || true
+            curl -fsSL "${{ vars.PUBLIC_DL_HOST }}/config/pricing-catalog.json" -o ./build/existing/pricing-catalog.json || true
+          fi
+          SUMMARY=$(python3 Scripts/catalog/curate_catalogs.py --mode fetch --output-dir ./build/catalogs --existing-dir ./build/existing)
+          echo "summary=$SUMMARY"
+          CHANGED=$(python3 -c 'import json, sys; print(str(json.loads(sys.argv[1])["changed"]).lower())' "$SUMMARY")
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+        id: curate
+
+      - name: 4. Sync Changed Catalogs to Tencent COS (/config/)
+        if: steps.curate.outputs.changed == 'true'
+        env:
+          COS_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+          COS_DL_BUCKET: ${{ vars.TENCENT_DL_BUCKET }}
+          COS_REGION: ${{ vars.TENCENT_REGION }}
+        run: |
+          if [ -z "$COS_SECRET_ID" ] || [ -z "$COS_SECRET_KEY" ] || [ -z "$COS_DL_BUCKET" ] || [ -z "$COS_REGION" ]; then
+            echo "❌ 缺少 COS 配置（请检查 TENCENT_SECRET_ID / TENCENT_SECRET_KEY / TENCENT_DL_BUCKET / TENCENT_REGION）。" >&2
+            exit 1
+          fi
+
+          wget -q https://cosbrowser.cloud.tencent.com/software/coscli/coscli-linux-amd64 -O /usr/local/bin/coscli
+          chmod +x /usr/local/bin/coscli
+
+          cat <<EOF > "$HOME/.cos.yaml"
+          cos:
+            base:
+              secretid: ${COS_SECRET_ID}
+              secretkey: ${COS_SECRET_KEY}
+              sessiontoken: ""
+              protocol: https
+            buckets:
+              - name: ${COS_DL_BUCKET}
+                alias: ${COS_DL_BUCKET}
+                region: ${COS_REGION}
+                endpoint: cos.${COS_REGION}.myqcloud.com
+          EOF
+          chmod 600 "$HOME/.cos.yaml"
+
+          coscli cp ./build/catalogs/models-catalog.json "cos://${COS_DL_BUCKET}/config/models-catalog.json" \
+            --meta "Content-Type:application/json; charset=utf-8#Cache-Control:public, max-age=300"
+          coscli cp ./build/catalogs/models-catalog.json.sha256 "cos://${COS_DL_BUCKET}/config/models-catalog.json.sha256" \
+            --meta "Content-Type:text/plain; charset=utf-8#Cache-Control:public, max-age=300"
+          coscli cp ./build/catalogs/pricing-catalog.json "cos://${COS_DL_BUCKET}/config/pricing-catalog.json" \
+            --meta "Content-Type:application/json; charset=utf-8#Cache-Control:public, max-age=300"
+          coscli cp ./build/catalogs/pricing-catalog.json.sha256 "cos://${COS_DL_BUCKET}/config/pricing-catalog.json.sha256" \
+            --meta "Content-Type:text/plain; charset=utf-8#Cache-Control:public, max-age=300"

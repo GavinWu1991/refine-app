@@ -15,6 +15,8 @@ final class AppBootstrap {
     private(set) var voiceProfile: VoiceProfileModel?
     let candidatePreferences = CandidatePreferenceStore()
     let privacyPreferences = PrivacyPreferenceStore()
+    let updateCoordinator = UpdateCoordinator()
+    let remoteCatalog = RemoteCatalogModel()
     private(set) var launchError: String?
     private(set) var setupComplete = false
     private(set) var activeModelSummary: String?
@@ -43,6 +45,7 @@ final class AppBootstrap {
             let savedExpressionsRepo = GRDBSavedExpressionRepository(pool: database.pool)
             let diagnosisRepo = GRDBReadWriteDiagnosisRepository(pool: database.pool)
             let reviewCardsRepo = GRDBReviewCardRepository(pool: database.pool)
+            let customPricesRepo = GRDBCustomModelPriceRepository(pool: database.pool)
             let redactionLibrary = CustomRedactionLibraryModel(
                 repository: customRulesRepo,
                 privacyPreferences: privacyPreferences
@@ -174,6 +177,10 @@ final class AppBootstrap {
                 savedExpressions: savedExpressionsRepo,
                 diagnosisRepository: diagnosisRepo,
                 reviewCards: reviewCardsRepo,
+                customPrices: customPricesRepo,
+                remotePricingProvider: { [weak self] in
+                    self?.remoteCatalog.pricingCatalog
+                },
                 candidatePreferences: candidatePreferences,
                 reviewAssistClient: ReviewAssistClient(
                     capabilityCache: capabilityCache,
@@ -265,6 +272,10 @@ final class AppBootstrap {
                 Task { @MainActor in
                     await panel?.recaptureForTranslation()
                 }
+            }
+            updateCoordinator.scheduleBackgroundChecks()
+            Task { [weak self] in
+                await self?.remoteCatalog.refresh(manual: false)
             }
         } catch {
             launchError = userMessage(for: error)

@@ -24,6 +24,7 @@ enum RefineAppChecks {
         await weaknessArchiveAndMicroTeachingEndToEnd()
         await readWriteFSRSReviewEndToEnd()
         await polishSpeedAccelerationEndToEnd()
+        await remoteUpdatesCatalogPricingEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -1421,6 +1422,99 @@ enum RefineAppChecks {
             expect(replacer.calls.isEmpty, "cancelling accelerated polish produces 0 writebacks")
         } catch {
             expect(false, "polishSpeedAccelerationEndToEnd threw \(error)")
+        }
+    }
+
+    private static func remoteUpdatesCatalogPricingEndToEnd() async {
+        do {
+            // 1. UpdateCoordinator state machine
+            let defaults = UserDefaults(suiteName: "com.refine.mac.updatetests.\(UUID().uuidString)")!
+            let checker = UpdateChecker(manifestURL: URL(string: "http://127.0.0.1:9/latest.json")!)
+            let updateCoordinator = UpdateCoordinator(checker: checker, defaults: defaults) { "1.0.0" }
+            await updateCoordinator.checkForUpdates(manual: false)
+            expect(updateCoordinator.availableUpdate == nil && updateCoordinator.statusMessage == nil, "silent offline update check leaves no error message")
+
+            // 2. RemoteCatalogModel recommendation & dismiss
+            let catalogModel = RemoteCatalogModel(defaults: defaults)
+            let sampleCatalog = RemoteModelCatalog(
+                catalogVersion: "2026.12.15.9",
+                generatedAt: "2026-12-15T00:00:00Z",
+                providers: [
+                    RemoteProviderModels(
+                        providerID: "openai",
+                        recommendedFastModel: "gpt-4.1-mini",
+                        recommendedSlowModel: "gpt-4.1",
+                        models: [RemoteModelEntry(id: "gpt-4.1-mini")]
+                    ),
+                ]
+            )
+            let diff = ModelRecommendationComparator.compare(
+                providerID: .openai,
+                currentModel: "gpt-4o-mini",
+                catalog: sampleCatalog,
+                dismissedKeys: catalogModel.dismissedKeys
+            )
+            expect(diff != nil, "recommendation diff detected")
+            catalogModel.dismiss(diff!)
+            let afterDismiss = ModelRecommendationComparator.compare(
+                providerID: .openai,
+                currentModel: "gpt-4o-mini",
+                catalog: sampleCatalog,
+                dismissedKeys: catalogModel.dismissedKeys
+            )
+            expect(afterDismiss == nil, "dismissed recommendation suppressed")
+
+            // 3. UsageDashboardModel recalculates immediately when CustomModelPrice saved/deleted
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("refine-pricing-appchecks-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("refine.sqlite"))
+            let usageRepo = GRDBUsageEventRepository(pool: db.pool)
+            let customPriceRepo = GRDBCustomModelPriceRepository(pool: db.pool)
+
+            let event = LLMUsageEvent(
+                id: UUID().uuidString.lowercased(),
+                requestID: UUID().uuidString.lowercased(),
+                loopType: .fast,
+                provider: "openai",
+                model: "gpt-4o-mini",
+                styleID: PolishStyleID.technical,
+                outcome: .succeeded,
+                durationMs: 300,
+                usage: LLMTokenUsage(promptTokens: 1_000_000, completionTokens: 0, totalTokens: 1_000_000, source: .providerReported),
+                billingMode: .byok,
+                idempotencyKey: UUID().uuidString.lowercased(),
+                createdAt: Timestamp.string()
+            )
+            try await usageRepo.insert(event)
+
+            let dashboard = UsageDashboardModel(
+                repository: usageRepo,
+                customPricesRepository: customPriceRepo,
+                remotePricingProvider: { nil }
+            )
+            dashboard.reload()
+            let loaded = await waitUntil { dashboard.phase == .loaded }
+            expect(loaded, "dashboard loaded")
+            let baselineUSD = dashboard.pricingInsights.totalUSD
+            expect(abs(baselineUSD - 0.15) < 0.0001, "baseline gpt-4o-mini cost is $0.15")
+
+            let custom = CustomModelPrice(
+                providerID: "openai",
+                modelPattern: "gpt-4o-mini",
+                currency: .usd,
+                inputPer1M: 4.0,
+                outputPer1M: 8.0
+            )
+            dashboard.saveCustomPrice(custom)
+            expect(abs(dashboard.pricingInsights.totalUSD - 4.0) < 0.0001, "saving custom price updates dashboard total to $4.00")
+
+            dashboard.deleteCustomPrice(id: custom.id)
+            expect(abs(dashboard.pricingInsights.totalUSD - 0.15) < 0.0001, "deleting custom price reverts dashboard total to $0.15")
+        } catch {
+            expect(false, "remoteUpdatesCatalogPricingEndToEnd threw \(error)")
         }
     }
 }

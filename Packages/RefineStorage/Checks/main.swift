@@ -26,6 +26,7 @@ enum RefineStorageChecks {
             try await v10TranslationHistoryAndCorpusVault()
             try await v11WeaknessArchiveAndMicroLearning()
             try await v12ReadWriteFSRSReview()
+            try await v13CustomModelPrices()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -1991,4 +1992,44 @@ private func v12ReadWriteFSRSReview() async throws {
     _ = try await voiceRepo.resetProfile(at: "2026-12-12T11:11:00Z")
     expect(try await review.card(id: first.card.id)?.id == beforeResetCards?.id, "voice reset leaves review cards intact")
     expect(try await review.logs(cardID: first.card.id).count == 1, "voice reset leaves review logs intact")
+}
+
+private func v13CustomModelPrices() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v13-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("refine.sqlite"))
+
+    let columns = try await db.pool.read { db in
+        try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('custom_model_prices')")
+    }
+    expect(columns.contains("deleted_at"), "custom_model_prices includes deleted_at")
+    expect(columns.contains("ck_system_fields"), "custom_model_prices includes ck_system_fields")
+
+    let ddl = try await db.pool.read { db in
+        try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'custom_model_prices'")
+    } ?? ""
+    expect(!ddl.uppercased().contains("UNIQUE"), "custom_model_prices has no non-PK UNIQUE")
+    expect(!ddl.uppercased().contains("FOREIGN KEY"), "custom_model_prices has no FOREIGN KEY")
+    expect(!ddl.uppercased().contains("CHECK"), "custom_model_prices has no CHECK")
+
+    let repo = GRDBCustomModelPriceRepository(pool: db.pool)
+    let entry = CustomModelPrice(
+        providerID: "openai",
+        modelPattern: "gpt-4o-mini",
+        currency: .usd,
+        inputPer1M: 0.25,
+        outputPer1M: 1.0,
+        cachedInputPer1M: 0.05,
+        reasoningPer1M: nil
+    )
+    try await repo.upsert(entry)
+    let active1 = try await repo.fetchActive()
+    expect(active1.count == 1 && active1.first?.id == entry.id, "upsert stores custom model price")
+
+    try await repo.softDelete(id: entry.id, at: "2026-12-15T12:05:00Z")
+    let active2 = try await repo.fetchActive()
+    expect(active2.isEmpty, "softDelete hides custom model price from fetchActive")
 }
