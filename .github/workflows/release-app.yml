@@ -68,6 +68,10 @@ jobs:
         env:
           PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST }}
         run: |
+          PUBLIC_DL_HOST="${PUBLIC_DL_HOST%/}"
+          if [ -n "$PUBLIC_DL_HOST" ] && [[ ! "$PUBLIC_DL_HOST" =~ ^https?:// ]]; then
+            PUBLIC_DL_HOST="https://${PUBLIC_DL_HOST}"
+          fi
           VERSION="${GITHUB_REF_NAME#v}"
           ZIP_NAME="Refine-v${VERSION}-macOS.zip"
 
@@ -103,8 +107,14 @@ jobs:
             exit 1
           fi
 
-          curl -sL https://cosbrowser.cloud.tencent.com/software/coscli/coscli-mac-arm64 -o /usr/local/bin/coscli
+          PUBLIC_DL_HOST="${PUBLIC_DL_HOST%/}"
+          if [ -n "$PUBLIC_DL_HOST" ] && [[ ! "$PUBLIC_DL_HOST" =~ ^https?:// ]]; then
+            PUBLIC_DL_HOST="https://${PUBLIC_DL_HOST}"
+          fi
+
+          curl -fsSL https://cosbrowser.cloud.tencent.com/software/coscli/coscli-darwin-arm64 -o /usr/local/bin/coscli
           chmod +x /usr/local/bin/coscli
+          coscli --version
 
           cat <<EOF > "$HOME/.cos.yaml"
           cos:

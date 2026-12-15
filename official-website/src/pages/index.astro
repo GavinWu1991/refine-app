@@ -1,8 +1,9 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 
-const rawHost = import.meta.env.PUBLIC_DL_HOST ?? '';
-const dlHost = rawHost.replace(/\/+$/, '');
+const rawHost = (import.meta.env.PUBLIC_DL_HOST ?? '').trim();
+const normalizedHost = rawHost && !/^https?:\/\//i.test(rawHost) ? `https://${rawHost}` : rawHost;
+const dlHost = normalizedHost.replace(/\/+$/, '');
 const hasDlHost = dlHost.length > 0;
 const installCommand = hasDlHost
   ? `curl -fsSL ${dlHost}/install.sh | bash`
