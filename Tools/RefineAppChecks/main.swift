@@ -65,6 +65,7 @@ enum RefineAppChecks {
         let defaults = sharedDefaults ?? UserDefaults(suiteName: suiteName!)!
         let prefStore = preferenceStore ?? CandidatePreferenceStore(defaults: defaults)
         let privacyStore = privacy ?? PrivacyPreferenceStore(defaults: defaults)
+        PolishResultCache.shared.invalidateAll()
 
         return PolishPanelModel(
             records: records,
@@ -1352,80 +1353,72 @@ enum RefineAppChecks {
         PolishResultCache.shared.invalidateAll()
         defer { PolishResultCache.shared.invalidateAll() }
 
-        final class CountingMockClient: PolishStreaming, @unchecked Sendable {
-            private let lock = NSLock()
-            private(set) var streamCount = 0
-
-            func stream(_ request: PolishRequest) -> AsyncThrowingStream<PolishChunk, Error> {
-                lock.lock()
-                streamCount += 1
-                lock.unlock()
-                return AsyncThrowingStream { continuation in
-                    let task = Task {
-                        try? await Task.sleep(for: .milliseconds(15))
-                        if request.style.id == PolishStyleID.formal {
-                            continuation.yield(.delta("Formal output"))
-                        } else {
-                            continuation.yield(.delta("Casual output"))
-                        }
-                        continuation.yield(.usage(LLMTokenUsage(promptTokens: 20, completionTokens: 10, totalTokens: 30, cachedTokens: nil, reasoningTokens: nil, source: .providerReported)))
-                        continuation.yield(.finished(truncated: false))
-                        continuation.finish()
-                    }
-                    continuation.onTermination = { @Sendable _ in task.cancel() }
-                }
-            }
-        }
-
         do {
-            let db = try AppDatabase.inMemory()
-            let records = GRDBPolishRecordRepository(pool: db.pool)
-            let usageRepo = GRDBUsageEventRepository(pool: db.pool)
-            let creds = StubCredentials(credentials: LLMCredentials(
-                provider: .openai,
-                wireProtocol: .openaiCompatible,
-                apiKey: "sk-test",
-                baseURL: URL(string: "https://api.openai.com/v1")!,
-                model: "gpt-4o-mini"
-            ))
-            let providers = ProviderPreferences()
-            let replacer = StubReplacer()
-            let countingClient = CountingMockClient()
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("refine-accel-checks-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
 
-            let model = PolishPanelModel(
-                records: records,
-                usageEvents: usageRepo,
-                credentials: creds,
-                providers: providers,
+            let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("refine.sqlite"))
+            let usageRepo = GRDBUsageEventRepository(pool: db.pool)
+            let replacer = FakeTextReplacer()
+            let stream = FakePolishStream()
+            stream.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Polished technical output"], chunkDelayMs: 5))
+
+            let model = makeModel(
+                stream: stream,
                 replacer: replacer,
-                clientFactory: { _ in ParallelChunkedPolishClient(base: countingClient) },
-                copyText: { _ in },
-                onAdopted: { _, _ in }
+                usageEvents: usageRepo
             )
 
-            // 1. Tone switch A -> B -> A hits session memory cache without duplicate network call or UsageEvent
+            // 1. First polish hits network once and writes 1 UsageEvent; re-invoke hits PolishResultCache with 0 extra calls/events
             let selection = CapturedSelection(
                 text: "please check this draft",
-                bounds: nil,
-                fieldFrame: nil,
-                sourceAppBundleID: "com.apple.Notes",
-                sourceAppName: "Notes",
-                captureMethod: .axDirect
+                bundleIdentifier: "com.apple.Notes",
+                appName: "Notes",
+                frame: nil,
+                isDraft: false,
+                route: .direct,
+                isPartialPreview: false
             )
             model.apply(selection)
             let firstDone = await waitUntil { model.selectedTab.status == .completed }
             expect(firstDone, "first polish completes")
-            let countAfterFirst = countingClient.streamCount
-            expect(countAfterFirst == 1, "first polish invoked network once")
+            expect(stream.requestCount == 1, "first polish invoked network once")
 
-            // Re-apply identical draft -> hits PolishResultCache directly with 0 extra network or usage writes
             model.apply(selection)
             let secondDone = await waitUntil { model.selectedTab.status == .completed }
             expect(secondDone, "cached re-invoke completes")
-            expect(countingClient.streamCount == countAfterFirst, "cached re-invoke makes 0 extra network calls")
+            expect(stream.requestCount == 1, "cached re-invoke makes 0 extra network calls")
             try? await Task.sleep(for: .milliseconds(40))
-            let events = try await usageRepo.fetchRecent(limit: 20)
+            let events = try await usageRepo.fetchEvents()
             expect(events.count == 1, "cache hit writes 0 duplicate UsageEvent records (got \(events.count))")
+
+            // 2. Parallel chunked polish mid-stream cancellation produces 0 writebacks
+            let longMulti = [
+                String(repeating: "First paragraph with https://refine.gavwu.top link. ", count: 16),
+                String(repeating: "Second paragraph with {{SECRET_API_KEY_1}} token. ", count: 16),
+            ].joined(separator: "\n\n")
+            let hangingStream = FakePolishStream()
+            hangingStream.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "Partial first chunk"))
+            let cancelModel = makeModel(
+                stream: hangingStream,
+                replacer: replacer
+            )
+            let longSelection = CapturedSelection(
+                text: longMulti,
+                bundleIdentifier: "com.apple.Notes",
+                appName: "Notes",
+                frame: nil,
+                isDraft: false,
+                route: .direct,
+                isPartialPreview: false
+            )
+            cancelModel.apply(longSelection)
+            let gotFirstDelta = await waitUntil { !cancelModel.selectedTab.text.isEmpty }
+            expect(gotFirstDelta, "mid-stream sees partial delta before cancel")
+            cancelModel.cancelAndDismiss()
+            expect(replacer.calls.isEmpty, "cancelling accelerated polish produces 0 writebacks")
         } catch {
             expect(false, "polishSpeedAccelerationEndToEnd threw \(error)")
         }
