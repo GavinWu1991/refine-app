@@ -1,4 +1,4 @@
-name: Build and Release Refine to Tencent COS
+name: Build and Release Refine to Cloudflare R2
 
 on:
   push:
@@ -90,51 +90,72 @@ jobs:
           }
           EOF
 
-      - name: 6. Upload Artifacts, Manifest & Install Script to Tencent COS
+      - name: 6. Upload Artifacts, Manifest & Install Script to Cloudflare R2
         env:
-          COS_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
-          COS_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
-          COS_DL_BUCKET: ${{ vars.TENCENT_DL_BUCKET }}
-          COS_REGION: ${{ vars.TENCENT_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          CF_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CF_R2_BUCKET: ${{ vars.CF_R2_BUCKET }}
           PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST }}
         run: |
-          if [ -z "$COS_SECRET_ID" ] || [ -z "$COS_SECRET_KEY" ] || [ -z "$COS_DL_BUCKET" ] || [ -z "$COS_REGION" ] || [ -z "$PUBLIC_DL_HOST" ]; then
-            echo "❌ 缺少 COS 或发布配置（请检查 TENCENT_SECRET_ID / TENCENT_SECRET_KEY / TENCENT_DL_BUCKET / TENCENT_REGION / PUBLIC_DL_HOST）。" >&2
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ] || [ -z "$CF_ACCOUNT_ID" ] || [ -z "$CF_R2_BUCKET" ] || [ -z "$PUBLIC_DL_HOST" ]; then
+            echo "❌ 缺少 Cloudflare R2 或发布配置（请检查 secrets.CF_R2_ACCESS_KEY_ID / secrets.CF_R2_SECRET_ACCESS_KEY / vars.CLOUDFLARE_ACCOUNT_ID / vars.CF_R2_BUCKET / vars.PUBLIC_DL_HOST）。" >&2
             exit 1
           fi
 
-          curl -sL https://cosbrowser.cloud.tencent.com/software/coscli/coscli-mac-arm64 -o /usr/local/bin/coscli
-          chmod +x /usr/local/bin/coscli
+          if ! command -v aws >/dev/null 2>&1; then
+            brew install awscli
+          fi
 
-          cat <<EOF > "$HOME/.cos.yaml"
-          cos:
-            base:
-              secretid: ${COS_SECRET_ID}
-              secretkey: ${COS_SECRET_KEY}
-              sessiontoken: ""
-              protocol: https
-            buckets:
-              - name: ${COS_DL_BUCKET}
-                alias: ${COS_DL_BUCKET}
-                region: ${COS_REGION}
-                endpoint: cos.${COS_REGION}.myqcloud.com
-          EOF
-          chmod 600 "$HOME/.cos.yaml"
-
+          R2_ENDPOINT="https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          PUBLIC_DL_HOST="${PUBLIC_DL_HOST%/}"
           VERSION="${GITHUB_REF_NAME#v}"
           ZIP_NAME="Refine-v${VERSION}-macOS.zip"
 
           # 上传安装包与 SHA256（不可变长缓存）
-          coscli cp "./build/$ZIP_NAME" "cos://${COS_DL_BUCKET}/releases/${ZIP_NAME}" \
-            --meta "Cache-Control:public, max-age=31536000, immutable"
-          coscli cp "./build/${ZIP_NAME}.sha256" "cos://${COS_DL_BUCKET}/releases/${ZIP_NAME}.sha256" \
-            --meta "Cache-Control:public, max-age=31536000, immutable"
+          aws s3 cp "./build/$ZIP_NAME" "s3://${CF_R2_BUCKET}/releases/${ZIP_NAME}" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/zip" \
+            --cache-control "public, max-age=31536000, immutable"
+          aws s3 cp "./build/${ZIP_NAME}.sha256" "s3://${CF_R2_BUCKET}/releases/${ZIP_NAME}.sha256" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "text/plain; charset=utf-8" \
+            --cache-control "public, max-age=31536000, immutable"
 
-          # 注入当前阶段 PUBLIC_DL_HOST 后再上传 install.sh，确保 Phase 1 -> Phase 2 零手工修改
+          # 注入当前阶段 PUBLIC_DL_HOST 后再上传 install.sh
           sed "s|__PUBLIC_DL_HOST__|${PUBLIC_DL_HOST}|g" ./Scripts/install.sh > ./build/install.sh
 
           # 覆盖 latest.json 与 install.sh（60 秒短缓存）
-          coscli cp "./build/latest.json" "cos://${COS_DL_BUCKET}/latest.json" \
-            --meta "Content-Type:application/json; charset=utf-8#Cache-Control:public, max-age=60"
-          coscli cp "./build/install.sh" "cos://${COS_DL_BUCKET}/install.sh" \
-            --meta "Content-Type:text/x-shellscript; charset=utf-8#Cache-Control:public, max-age=60"
+          aws s3 cp "./build/latest.json" "s3://${CF_R2_BUCKET}/latest.json" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=60"
+          aws s3 cp "./build/install.sh" "s3://${CF_R2_BUCKET}/install.sh" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "text/x-shellscript; charset=utf-8" \
+            --cache-control "public, max-age=60"
+
+      - name: 7. Purge Cloudflare Edge Cache for Manifest & Install Script (Optional)
+        env:
+          CF_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CF_PURGE_TOKEN: ${{ secrets.CLOUDFLARE_CACHE_PURGE_TOKEN }}
+          PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST }}
+        run: |
+          if [ -z "$CF_ZONE_ID" ] || [ -z "$CF_PURGE_TOKEN" ]; then
+            echo "ℹ️ 未配置 CLOUDFLARE_ZONE_ID 或 CLOUDFLARE_CACHE_PURGE_TOKEN，跳过边缘缓存主动刷新（将按 max-age=60 自动过期）。"
+            exit 0
+          fi
+
+          PUBLIC_DL_HOST="${PUBLIC_DL_HOST%/}"
+          PAYLOAD=$(jq -nc --arg u1 "${PUBLIC_DL_HOST}/latest.json" --arg u2 "${PUBLIC_DL_HOST}/install.sh" '{files: [$u1, $u2]}')
+          RESP=$(curl -fsSL -X POST "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/purge_cache" \
+            -H "Authorization: Bearer ${CF_PURGE_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$PAYLOAD")
+
+          if [ "$(printf '%s' "$RESP" | jq -r '.success')" != "true" ]; then
+            echo "❌ Cloudflare 缓存刷新失败: $RESP" >&2
+            exit 1
+          fi
+          echo "✅ 已刷新 latest.json 与 install.sh 边缘缓存。"
