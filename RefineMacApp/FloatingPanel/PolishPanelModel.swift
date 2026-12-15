@@ -376,7 +376,7 @@ final class PolishPanelModel {
         slowCredentialsProvider: @escaping @Sendable () -> LLMCredentials? = { nil },
         compiledCustomRules: @escaping @MainActor () -> CompiledCustomRules = { .empty },
         externalPIIDetector: @escaping @Sendable (String, RedactionPreferences) -> [ExternalRedactionSpan] = { _, _ in [] },
-        clientFactory: @escaping @Sendable (ProviderProtocol) -> any PolishStreaming = { AnthropicClient.make(wireProtocol: $0) },
+        clientFactory: @escaping @Sendable (ProviderProtocol) -> any PolishStreaming = { ParallelChunkedPolishClient(base: AnthropicClient.make(wireProtocol: $0)) },
         clearAnchor: @escaping @MainActor () -> Void = { CaptureAnchorStore.shared.clear() },
         copyText: @escaping @MainActor (String) -> Void,
         onAdopted: @escaping @MainActor (PolishRecord, LLMCredentials) -> Void
@@ -684,12 +684,14 @@ final class PolishPanelModel {
             promptText: composedPrompt.systemPrompt + "\n" + composedPrompt.userMessage,
             startedAt: Date()
         )
+        let accelerationMode: PolishAccelerationMode = styleID == PolishStyleID.syntaxFix ? .syntaxFix : .polish
         let stream = runner.runStyle(
             sessionID: id,
             client: clientFactory(ready.wireProtocol),
             sourceText: outboundSource,
             voiceProfileSummary: voiceProfileSummary,
             allowsSkip: allowsSkip,
+            accelerationMode: accelerationMode,
             credentials: ready,
             style: tab.style,
             attempt: attempt
@@ -1379,6 +1381,7 @@ final class PolishPanelModel {
             sourceText: outboundText,
             style: PolishStyle.builtIn(for: .technical),
             targetLocale: nil,
+            accelerationMode: .translation,
             systemPromptOverride: composed.systemPrompt,
             userMessageOverride: composed.userMessage,
             credentials: readyCredentials
@@ -1697,6 +1700,9 @@ final class PolishPanelModel {
             activeTelemetryByStyleID[event.styleID] = active
         case .finished(let truncated):
             activeTelemetryByStyleID.removeValue(forKey: event.styleID)
+            if event.isCacheHit {
+                return
+            }
             let outcome: UsageOutcome = truncated ? .truncated : .succeeded
             persistTelemetry(active, outcome: outcome, recordReadout: true)
         case .failed:
@@ -1982,7 +1988,7 @@ final class PolishPanelModel {
     }
 
     private static func client(for wireProtocol: ProviderProtocol) -> any PolishStreaming {
-        AnthropicClient.make(wireProtocol: wireProtocol)
+        ParallelChunkedPolishClient(base: AnthropicClient.make(wireProtocol: wireProtocol))
     }
 }
 

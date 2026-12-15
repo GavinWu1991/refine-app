@@ -23,6 +23,7 @@ enum RefineAppChecks {
         await translationHistoryAndCorpusVaultEndToEnd()
         await weaknessArchiveAndMicroTeachingEndToEnd()
         await readWriteFSRSReviewEndToEnd()
+        await polishSpeedAccelerationEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -64,6 +65,7 @@ enum RefineAppChecks {
         let defaults = sharedDefaults ?? UserDefaults(suiteName: suiteName!)!
         let prefStore = preferenceStore ?? CandidatePreferenceStore(defaults: defaults)
         let privacyStore = privacy ?? PrivacyPreferenceStore(defaults: defaults)
+        PolishResultCache.shared.invalidateAll()
 
         return PolishPanelModel(
             records: records,
@@ -1344,6 +1346,81 @@ enum RefineAppChecks {
             expect(restored, "restoring a source returns the due count")
         } catch {
             expect(false, "readWriteFSRSReviewEndToEnd threw \(error)")
+        }
+    }
+
+    private static func polishSpeedAccelerationEndToEnd() async {
+        PolishResultCache.shared.invalidateAll()
+        defer { PolishResultCache.shared.invalidateAll() }
+
+        do {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("refine-accel-checks-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("refine.sqlite"))
+            let usageRepo = GRDBUsageEventRepository(pool: db.pool)
+            let replacer = FakeTextReplacer()
+            let stream = FakePolishStream()
+            stream.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Polished technical output"], chunkDelayMs: 5))
+
+            let model = makeModel(
+                stream: stream,
+                replacer: replacer,
+                usageEvents: usageRepo
+            )
+
+            // 1. First polish hits network once and writes 1 UsageEvent; re-invoke hits PolishResultCache with 0 extra calls/events
+            let selection = CapturedSelection(
+                text: "please check this draft",
+                bundleIdentifier: "com.apple.Notes",
+                appName: "Notes",
+                frame: nil,
+                isDraft: false,
+                route: .direct,
+                isPartialPreview: false
+            )
+            model.apply(selection)
+            let firstDone = await waitUntil { model.selectedTab.status == .completed }
+            expect(firstDone, "first polish completes")
+            expect(stream.requestCount == 1, "first polish invoked network once")
+
+            model.apply(selection)
+            let secondDone = await waitUntil { model.selectedTab.status == .completed }
+            expect(secondDone, "cached re-invoke completes")
+            expect(stream.requestCount == 1, "cached re-invoke makes 0 extra network calls")
+            try? await Task.sleep(for: .milliseconds(40))
+            let events = try await usageRepo.fetchEvents()
+            expect(events.count == 1, "cache hit writes 0 duplicate UsageEvent records (got \(events.count))")
+
+            // 2. Parallel chunked polish mid-stream cancellation produces 0 writebacks
+            let longMulti = [
+                String(repeating: "First paragraph with https://refine.gavwu.top link. ", count: 16),
+                String(repeating: "Second paragraph with {{SECRET_API_KEY_1}} token. ", count: 16),
+            ].joined(separator: "\n\n")
+            let hangingStream = FakePolishStream()
+            hangingStream.enqueue(styleID: PolishStyleID.technical, .hangAfterFirst(firstChunk: "Partial first chunk"))
+            let cancelModel = makeModel(
+                stream: hangingStream,
+                replacer: replacer
+            )
+            let longSelection = CapturedSelection(
+                text: longMulti,
+                bundleIdentifier: "com.apple.Notes",
+                appName: "Notes",
+                frame: nil,
+                isDraft: false,
+                route: .direct,
+                isPartialPreview: false
+            )
+            cancelModel.apply(longSelection)
+            let gotFirstDelta = await waitUntil { !cancelModel.selectedTab.text.isEmpty }
+            expect(gotFirstDelta, "mid-stream sees partial delta before cancel")
+            cancelModel.cancelAndDismiss()
+            expect(replacer.calls.isEmpty, "cancelling accelerated polish produces 0 writebacks")
+        } catch {
+            expect(false, "polishSpeedAccelerationEndToEnd threw \(error)")
         }
     }
 }

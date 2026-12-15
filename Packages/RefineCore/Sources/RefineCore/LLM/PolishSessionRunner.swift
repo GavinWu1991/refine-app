@@ -54,6 +54,8 @@ public struct PolishSessionRunner: Sendable {
         targetLocale: String? = nil,
         voiceProfileSummary: String? = nil,
         allowsSkip: Bool = false,
+        accelerationMode: PolishAccelerationMode = .polish,
+        resultCache: PolishResultCache? = .shared,
         credentials: LLMCredentials,
         style: PolishStyle,
         attempt: Int = 1
@@ -66,6 +68,7 @@ public struct PolishSessionRunner: Sendable {
                     targetLocale: targetLocale,
                     voiceProfileSummary: voiceProfileSummary,
                     allowsSkip: allowsSkip,
+                    accelerationMode: accelerationMode,
                     credentials: credentials
                 )
                 await Self.runSingleStyle(
@@ -73,6 +76,7 @@ public struct PolishSessionRunner: Sendable {
                     client: client,
                     request: request,
                     attempt: attempt,
+                    resultCache: resultCache,
                     continuation: continuation
                 )
                 continuation.finish()
@@ -88,18 +92,36 @@ public struct PolishSessionRunner: Sendable {
         client: any PolishStreaming,
         request: PolishRequest,
         attempt: Int,
+        resultCache: PolishResultCache?,
         continuation: AsyncStream<StyleSessionEvent>.Continuation
     ) async {
         let styleID = request.style.id
-        func emit(_ kind: StyleSessionEvent.Kind) {
+        func emit(_ kind: StyleSessionEvent.Kind, isCacheHit: Bool = false) {
             guard !Task.isCancelled else { return }
             continuation.yield(
-                StyleSessionEvent(sessionID: sessionID, styleID: styleID, attempt: attempt, kind: kind)
+                StyleSessionEvent(
+                    sessionID: sessionID,
+                    styleID: styleID,
+                    attempt: attempt,
+                    kind: kind,
+                    isCacheHit: isCacheHit
+                )
             )
+        }
+
+        let cacheKey = PolishCacheKey(request: request)
+        if request.accelerationMode != .disabled,
+           let cached = resultCache?.get(cacheKey)
+        {
+            emit(.started, isCacheHit: true)
+            emit(.delta(cached.text), isCacheHit: true)
+            emit(.finished(truncated: false), isCacheHit: true)
+            return
         }
 
         emit(.started)
         var sawDelta = false
+        var accumulated = ""
         do {
             for try await chunk in client.stream(request) {
                 try Task.checkCancellation()
@@ -107,11 +129,18 @@ public struct PolishSessionRunner: Sendable {
                 case .delta(let piece):
                     guard !piece.isEmpty else { continue }
                     sawDelta = true
+                    accumulated.append(piece)
                     emit(.delta(piece))
                 case .usage(let usage):
                     emit(.usage(usage))
                 case .finished(let truncated):
                     if sawDelta {
+                        if !truncated,
+                           request.accelerationMode != .disabled,
+                           accumulated.trimmingCharacters(in: .whitespacesAndNewlines) != SkipStreamGate.sentinel
+                        {
+                            resultCache?.set(accumulated, for: cacheKey)
+                        }
                         emit(.finished(truncated: truncated))
                     } else {
                         emit(.failed(.emptyOrMalformed))

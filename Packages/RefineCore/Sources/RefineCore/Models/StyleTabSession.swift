@@ -23,12 +23,14 @@ public struct StyleSessionEvent: Sendable, Equatable {
     public var styleID: String
     public var attempt: Int
     public var kind: Kind
+    public var isCacheHit: Bool
 
-    public init(sessionID: UUID, styleID: String, attempt: Int, kind: Kind) {
+    public init(sessionID: UUID, styleID: String, attempt: Int, kind: Kind, isCacheHit: Bool = false) {
         self.sessionID = sessionID
         self.styleID = styleID
         self.attempt = attempt
         self.kind = kind
+        self.isCacheHit = isCacheHit
     }
 }
 

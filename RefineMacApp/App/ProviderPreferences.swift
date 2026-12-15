@@ -22,6 +22,7 @@ struct UserDefaultsProviderPreferences: Sendable {
     func save(baseURL: String, model: String, provider: ProviderPresetID) {
         UserDefaults.standard.set(baseURL, forKey: key("baseURL", provider))
         UserDefaults.standard.set(model, forKey: key("model", provider))
+        PolishResultCache.shared.invalidateAll()
     }
 
     func connectivityStatus(for provider: ProviderPresetID) -> ConnectivityStatus {
@@ -90,6 +91,7 @@ struct UserDefaultsProviderPreferences: Sendable {
         } else {
             UserDefaults.standard.removeObject(forKey: "refine.preferredProvider")
         }
+        PolishResultCache.shared.invalidateAll()
     }
 
     func clearConnectivity(for provider: ProviderPresetID) {
@@ -161,6 +163,7 @@ struct UserDefaultsProviderPreferences: Sendable {
 
     func saveRoutingPolicy(_ policy: ModelRoutingPolicy) {
         UserDefaults.standard.set(policy.isHybridEnabled, forKey: "refine.routing.isHybridEnabled")
+        PolishResultCache.shared.invalidateAll()
         savePreferredProvider(policy.fastProviderID)
         let fastOverride = policy.fastModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if fastOverride.isEmpty {
