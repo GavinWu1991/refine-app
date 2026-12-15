@@ -39,6 +39,7 @@ private func checkSemanticVersion() {
     expect(beta! < beta2!, "beta.1 < beta.2")
     expect(beta2! < v2!, "prerelease < release")
     expect(v2! < next!, "1.2.0 < 1.2.1")
+    expect(SemanticVersion("1.0") == SemanticVersion("1.0.0"), "2-part macOS version normalizes to patch 0")
     expect(SemanticVersion("invalid") == nil, "invalid SemVer returns nil")
 }
 

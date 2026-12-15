@@ -25,12 +25,20 @@ public struct SemanticVersion: Comparable, Sendable, Equatable, Hashable, Custom
 
         let parts = trimmed.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         let coreParts = parts[0].split(separator: ".", omittingEmptySubsequences: false)
-        guard coreParts.count == 3,
+        guard (coreParts.count == 2 || coreParts.count == 3),
               let major = Int(coreParts[0]), major >= 0,
-              let minor = Int(coreParts[1]), minor >= 0,
-              let patch = Int(coreParts[2]), patch >= 0
+              let minor = Int(coreParts[1]), minor >= 0
         else {
             return nil
+        }
+        let patch: Int
+        if coreParts.count == 3 {
+            guard let parsedPatch = Int(coreParts[2]), parsedPatch >= 0 else {
+                return nil
+            }
+            patch = parsedPatch
+        } else {
+            patch = 0
         }
 
         let prerelease: [String]

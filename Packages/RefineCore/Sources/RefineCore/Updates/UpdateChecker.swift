@@ -33,17 +33,30 @@ public final class UpdateChecker: @unchecked Sendable {
             }
 
             let manifest = try JSONDecoder().decode(ReleaseManifest.self, from: data)
-            guard let remoteVer = manifest.semanticVersion,
-                  let localVer = SemanticVersion(currentVersion),
-                  !manifest.downloadUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else {
-                return .failed("版本清单格式无效。")
+            guard let remoteVer = manifest.semanticVersion else {
+                return .failed("版本清单版本号无效（\(manifest.version)）。")
+            }
+            guard let localVer = SemanticVersion(currentVersion) else {
+                return .failed("本地版本号格式无效（\(currentVersion)）。")
+            }
+            guard !manifest.downloadUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .failed("版本清单缺少下载地址。")
             }
 
             if remoteVer > localVer {
                 return .updateAvailable(manifest, etag: http.value(forHTTPHeaderField: "ETag"))
             }
             return .upToDate
+        } catch is DecodingError {
+            return .failed("版本清单 JSON 格式无效。")
+        } catch let urlError as URLError where [
+            .serverCertificateUntrusted,
+            .serverCertificateHasBadDate,
+            .serverCertificateNotYetValid,
+            .serverCertificateHasUnknownRoot,
+            .secureConnectionFailed
+        ].contains(urlError.code) {
+            return .failed("更新服务 HTTPS 证书校验失败。")
         } catch {
             return .failed("网络不可用或检查更新超时。")
         }
