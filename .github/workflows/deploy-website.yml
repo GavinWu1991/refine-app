@@ -1,4 +1,4 @@
-name: Deploy Website to Cloudflare Pages
+name: Deploy Website to Tencent COS
 
 on:
   push:
@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy:
+  build-and-sync:
     runs-on: ubuntu-latest
     steps:
       - name: 1. Checkout Private Repo
@@ -34,17 +34,44 @@ jobs:
           npm ci
           npm run build
 
-      - name: 3. Deploy Dist to Cloudflare Pages
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CF_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+      - name: 3. Install Tencent COSCLI
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$CF_PAGES_PROJECT" ]; then
-            echo "❌ 缺少 Cloudflare Pages 配置（请检查 secrets.CLOUDFLARE_API_TOKEN / vars.CLOUDFLARE_ACCOUNT_ID / vars.CLOUDFLARE_PAGES_PROJECT）。" >&2
+          wget -q https://cosbrowser.cloud.tencent.com/software/coscli/coscli-linux-amd64 -O /usr/local/bin/coscli
+          chmod +x /usr/local/bin/coscli
+
+      - name: 4. Sync Dist to Tencent COS
+        env:
+          COS_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+          COS_BUCKET: ${{ vars.TENCENT_WEB_BUCKET }}
+          COS_REGION: ${{ vars.TENCENT_REGION }}
+        run: |
+          if [ -z "$COS_SECRET_ID" ] || [ -z "$COS_SECRET_KEY" ] || [ -z "$COS_BUCKET" ] || [ -z "$COS_REGION" ]; then
+            echo "❌ 缺少 COS 配置（请检查 TENCENT_SECRET_ID / TENCENT_SECRET_KEY / TENCENT_WEB_BUCKET / TENCENT_REGION）。" >&2
             exit 1
           fi
 
-          npx --yes wrangler@4 pages deploy ./official-website/dist \
-            --project-name="${CF_PAGES_PROJECT}" \
-            --branch="main"
+          cat <<EOF > "$HOME/.cos.yaml"
+          cos:
+            base:
+              secretid: ${COS_SECRET_ID}
+              secretkey: ${COS_SECRET_KEY}
+              sessiontoken: ""
+              protocol: https
+            buckets:
+              - name: ${COS_BUCKET}
+                alias: ${COS_BUCKET}
+                region: ${COS_REGION}
+                endpoint: cos.${COS_REGION}.myqcloud.com
+          EOF
+          chmod 600 "$HOME/.cos.yaml"
+
+          # 先同步带哈希的静态资源（1 年长缓存）
+          coscli sync ./official-website/dist/ "cos://${COS_BUCKET}/" -r --delete \
+            --exclude ".*\.html$" \
+            --meta "Cache-Control:public, max-age=31536000, immutable"
+
+          # 再同步 HTML 页面（5 分钟短缓存，保证发版更新及时可见）
+          coscli sync ./official-website/dist/ "cos://${COS_BUCKET}/" -r \
+            --include ".*\.html$" \
+            --meta "Content-Type:text/html; charset=utf-8#Cache-Control:public, max-age=300"
