@@ -22,12 +22,18 @@ jobs:
           python-version: '3.12'
 
       - name: 3. Run Curator Tests & Generate Validated Catalogs
+        env:
+          PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST }}
         run: |
           python3 -m unittest discover -s Scripts/catalog -p "test_*.py"
           mkdir -p ./build/catalogs ./build/existing
-          if [ -n "${{ vars.PUBLIC_DL_HOST }}" ]; then
-            curl -fsSL "${{ vars.PUBLIC_DL_HOST }}/config/models-catalog.json" -o ./build/existing/models-catalog.json || true
-            curl -fsSL "${{ vars.PUBLIC_DL_HOST }}/config/pricing-catalog.json" -o ./build/existing/pricing-catalog.json || true
+          PUBLIC_DL_HOST="${PUBLIC_DL_HOST%/}"
+          if [ -n "$PUBLIC_DL_HOST" ] && [[ ! "$PUBLIC_DL_HOST" =~ ^https?:// ]]; then
+            PUBLIC_DL_HOST="https://${PUBLIC_DL_HOST}"
+          fi
+          if [ -n "$PUBLIC_DL_HOST" ]; then
+            curl -fsSL "${PUBLIC_DL_HOST}/config/models-catalog.json" -o ./build/existing/models-catalog.json || true
+            curl -fsSL "${PUBLIC_DL_HOST}/config/pricing-catalog.json" -o ./build/existing/pricing-catalog.json || true
           fi
           SUMMARY=$(python3 Scripts/catalog/curate_catalogs.py --mode fetch --output-dir ./build/catalogs --existing-dir ./build/existing)
           echo "summary=$SUMMARY"
