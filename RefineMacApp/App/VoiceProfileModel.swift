@@ -99,6 +99,7 @@ final class VoiceProfileModel {
     }
 
     func setEnabled(_ enabled: Bool) {
+        PolishResultCache.shared.invalidateAll()
         if var current = snapshot {
             current.profile.isEnabled = enabled
             snapshot = current
@@ -120,6 +121,7 @@ final class VoiceProfileModel {
     }
 
     func setTraitMuted(traitID: String, muted: Bool) {
+        PolishResultCache.shared.invalidateAll()
         guard var current = snapshot,
               let index = current.traits.firstIndex(where: { $0.id == traitID })
         else { return }

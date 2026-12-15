@@ -23,6 +23,7 @@ enum RefineAppChecks {
         await translationHistoryAndCorpusVaultEndToEnd()
         await weaknessArchiveAndMicroTeachingEndToEnd()
         await readWriteFSRSReviewEndToEnd()
+        await polishSpeedAccelerationEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -1344,6 +1345,89 @@ enum RefineAppChecks {
             expect(restored, "restoring a source returns the due count")
         } catch {
             expect(false, "readWriteFSRSReviewEndToEnd threw \(error)")
+        }
+    }
+
+    private static func polishSpeedAccelerationEndToEnd() async {
+        PolishResultCache.shared.invalidateAll()
+        defer { PolishResultCache.shared.invalidateAll() }
+
+        final class CountingMockClient: PolishStreaming, @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var streamCount = 0
+
+            func stream(_ request: PolishRequest) -> AsyncThrowingStream<PolishChunk, Error> {
+                lock.lock()
+                streamCount += 1
+                lock.unlock()
+                return AsyncThrowingStream { continuation in
+                    let task = Task {
+                        try? await Task.sleep(for: .milliseconds(15))
+                        if request.style.id == PolishStyleID.formal {
+                            continuation.yield(.delta("Formal output"))
+                        } else {
+                            continuation.yield(.delta("Casual output"))
+                        }
+                        continuation.yield(.usage(LLMTokenUsage(promptTokens: 20, completionTokens: 10, totalTokens: 30, cachedTokens: nil, reasoningTokens: nil, source: .providerReported)))
+                        continuation.yield(.finished(truncated: false))
+                        continuation.finish()
+                    }
+                    continuation.onTermination = { @Sendable _ in task.cancel() }
+                }
+            }
+        }
+
+        do {
+            let db = try AppDatabase.inMemory()
+            let records = GRDBPolishRecordRepository(pool: db.pool)
+            let usageRepo = GRDBUsageEventRepository(pool: db.pool)
+            let creds = StubCredentials(credentials: LLMCredentials(
+                provider: .openai,
+                wireProtocol: .openaiCompatible,
+                apiKey: "sk-test",
+                baseURL: URL(string: "https://api.openai.com/v1")!,
+                model: "gpt-4o-mini"
+            ))
+            let providers = ProviderPreferences()
+            let replacer = StubReplacer()
+            let countingClient = CountingMockClient()
+
+            let model = PolishPanelModel(
+                records: records,
+                usageEvents: usageRepo,
+                credentials: creds,
+                providers: providers,
+                replacer: replacer,
+                clientFactory: { _ in ParallelChunkedPolishClient(base: countingClient) },
+                copyText: { _ in },
+                onAdopted: { _, _ in }
+            )
+
+            // 1. Tone switch A -> B -> A hits session memory cache without duplicate network call or UsageEvent
+            let selection = CapturedSelection(
+                text: "please check this draft",
+                bounds: nil,
+                fieldFrame: nil,
+                sourceAppBundleID: "com.apple.Notes",
+                sourceAppName: "Notes",
+                captureMethod: .axDirect
+            )
+            model.apply(selection)
+            let firstDone = await waitUntil { model.selectedTab.status == .completed }
+            expect(firstDone, "first polish completes")
+            let countAfterFirst = countingClient.streamCount
+            expect(countAfterFirst == 1, "first polish invoked network once")
+
+            // Re-apply identical draft -> hits PolishResultCache directly with 0 extra network or usage writes
+            model.apply(selection)
+            let secondDone = await waitUntil { model.selectedTab.status == .completed }
+            expect(secondDone, "cached re-invoke completes")
+            expect(countingClient.streamCount == countAfterFirst, "cached re-invoke makes 0 extra network calls")
+            try? await Task.sleep(for: .milliseconds(40))
+            let events = try await usageRepo.fetchRecent(limit: 20)
+            expect(events.count == 1, "cache hit writes 0 duplicate UsageEvent records (got \(events.count))")
+        } catch {
+            expect(false, "polishSpeedAccelerationEndToEnd threw \(error)")
         }
     }
 }

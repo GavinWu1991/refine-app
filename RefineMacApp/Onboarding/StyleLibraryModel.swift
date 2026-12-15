@@ -216,6 +216,7 @@ final class StyleLibraryModel {
                 self.isEditorPresented = false
                 self.statusMessage = self.editingStyleID == nil ? "已创建自定义风格「\(validated.name)」。" : "已保存风格「\(validated.name)」。"
                 self.statusIsError = false
+                PolishResultCache.shared.invalidateAll()
                 self.onCatalogChanged(resolved)
             } catch let error as StyleValidationError {
                 self.isSaving = false
@@ -244,6 +245,7 @@ final class StyleLibraryModel {
                 self.catalog = resolved
                 self.statusMessage = "已删除风格「\(removedName)」。"
                 self.statusIsError = false
+                PolishResultCache.shared.invalidateAll()
                 self.onCatalogChanged(resolved)
             } catch {
                 self.statusMessage = userMessage(for: error)

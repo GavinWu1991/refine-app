@@ -6,6 +6,7 @@ public struct PolishRequest: Sendable {
     public var targetLocale: String?
     public var voiceProfileSummary: String?
     public var allowsSkip: Bool
+    public var accelerationMode: PolishAccelerationMode
     public var systemPromptOverride: String?
     public var userMessageOverride: String?
     public var credentials: LLMCredentials
@@ -20,6 +21,7 @@ public struct PolishRequest: Sendable {
         targetLocale: String?,
         voiceProfileSummary: String? = nil,
         allowsSkip: Bool = false,
+        accelerationMode: PolishAccelerationMode = .polish,
         systemPromptOverride: String? = nil,
         userMessageOverride: String? = nil,
         credentials: LLMCredentials
@@ -29,6 +31,7 @@ public struct PolishRequest: Sendable {
         self.targetLocale = targetLocale
         self.voiceProfileSummary = voiceProfileSummary
         self.allowsSkip = allowsSkip
+        self.accelerationMode = accelerationMode
         self.systemPromptOverride = systemPromptOverride
         self.userMessageOverride = userMessageOverride
         self.credentials = credentials
@@ -39,6 +42,7 @@ public struct PolishRequest: Sendable {
         tone: TonePreset,
         targetLocale: String?,
         voiceProfileSummary: String? = nil,
+        accelerationMode: PolishAccelerationMode = .polish,
         credentials: LLMCredentials
     ) {
         self.init(
@@ -46,6 +50,7 @@ public struct PolishRequest: Sendable {
             style: PolishStyle.builtIn(for: tone),
             targetLocale: targetLocale,
             voiceProfileSummary: voiceProfileSummary,
+            accelerationMode: accelerationMode,
             credentials: credentials
         )
     }
@@ -65,15 +70,98 @@ public protocol PolishStreaming: Sendable {
 
 public struct OpenAICompatibleClient: PolishStreaming, Sendable {
     private let session: URLSession
+    private let capabilityStore: EndpointCapabilityStore
 
-    public init(session: URLSession = PolishTransport.session) {
+    public init(
+        session: URLSession = PolishTransport.session,
+        capabilityStore: EndpointCapabilityStore = .shared
+    ) {
         self.session = session
+        self.capabilityStore = capabilityStore
     }
 
     public func stream(_ request: PolishRequest) -> AsyncThrowingStream<PolishChunk, Error> {
         guard let url = LLMHTTP.endpoint(base: request.credentials.baseURL, path: "chat/completions") else {
             return failing(.provider(message: "Base URL 无效。"))
         }
+        let composed = TabPromptComposer.compose(
+            style: request.style,
+            source: request.sourceText,
+            targetLocaleOverride: request.targetLocale,
+            voiceProfileSummary: request.voiceProfileSummary,
+            allowsSkip: request.allowsSkip
+        )
+        let systemPrompt = request.systemPromptOverride ?? composed.systemPrompt
+        let userMessage = request.userMessageOverride ?? composed.userMessage
+        let capabilityKey = EndpointCapabilityKey(baseURL: request.credentials.baseURL, model: request.credentials.model)
+
+        guard let initialRequest = Self.buildURLRequest(
+            for: request,
+            url: url,
+            systemPrompt: systemPrompt,
+            userMessage: userMessage,
+            capabilities: capabilityStore.capabilities(for: capabilityKey)
+        ) else {
+            return failing(.provider(message: "请求无法编码。"))
+        }
+
+        let store = capabilityStore
+        return parse(
+            CancellableLineStream.make(request: initialRequest, session: session, maxFallbacks: 5) { errorBody in
+                let current = store.capabilities(for: capabilityKey)
+                var downgraded = false
+
+                if current.supportsReasoningEffort,
+                   (errorBody.contains("reasoning_effort") || errorBody.contains("reasoning"))
+                {
+                    store.markUnsupported(.reasoningEffort, for: capabilityKey)
+                    downgraded = true
+                }
+                if current.supportsEnableThinking, errorBody.contains("enable_thinking") {
+                    store.markUnsupported(.enableThinking, for: capabilityKey)
+                    downgraded = true
+                }
+                if current.supportsPredictedOutputs,
+                   (errorBody.contains("prediction") || errorBody.contains("predicted"))
+                {
+                    store.markUnsupported(.predictedOutputs, for: capabilityKey)
+                    downgraded = true
+                }
+                if current.supportsPromptCacheKey, errorBody.contains("prompt_cache_key") {
+                    store.markUnsupported(.promptCacheKey, for: capabilityKey)
+                    downgraded = true
+                }
+                if current.supportsMaxCompletionTokens, errorBody.contains("max_completion_tokens") {
+                    store.markUnsupported(.maxCompletionTokens, for: capabilityKey)
+                    downgraded = true
+                }
+                if current.supportsStreamOptions,
+                   (errorBody.contains("stream_options") || errorBody.contains("include_usage"))
+                {
+                    store.markUnsupported(.streamOptions, for: capabilityKey)
+                    downgraded = true
+                }
+
+                guard downgraded else { return nil }
+                return Self.buildURLRequest(
+                    for: request,
+                    url: url,
+                    systemPrompt: systemPrompt,
+                    userMessage: userMessage,
+                    capabilities: store.capabilities(for: capabilityKey)
+                )
+            },
+            anthropic: false
+        )
+    }
+
+    private static func buildURLRequest(
+        for request: PolishRequest,
+        url: URL,
+        systemPrompt: String,
+        userMessage: String,
+        capabilities: EndpointAccelerationCapabilities
+    ) -> URLRequest? {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = 60
@@ -83,6 +171,89 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
         if !trimmedKey.isEmpty {
             urlRequest.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         }
+
+        var body: [String: Any] = [
+            "model": request.credentials.model,
+            "temperature": 0,
+            "stream": true,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": userMessage],
+            ],
+        ]
+
+        if capabilities.supportsStreamOptions {
+            var streamOptions: [String: Any] = ["include_usage": true]
+            if request.credentials.supportsStreamObfuscationOption {
+                streamOptions["include_obfuscation"] = false
+            }
+            body["stream_options"] = streamOptions
+        } else if request.credentials.supportsStreamObfuscationOption {
+            body["stream_options"] = ["include_obfuscation": false]
+        }
+
+        if request.accelerationMode != .disabled {
+            let tokenBudget = DynamicTokenBudget.maxOutputTokens(for: request.sourceText)
+            if capabilities.supportsMaxCompletionTokens {
+                body["max_completion_tokens"] = tokenBudget
+            } else {
+                body["max_tokens"] = tokenBudget
+            }
+
+            if capabilities.supportsPromptCacheKey {
+                body["prompt_cache_key"] = "refine:\(request.style.id):\(FastLoopPrompts.version)"
+            }
+        }
+
+        if request.accelerationMode.isPolishOrSyntaxFix {
+            switch request.credentials.thinkingSuppressionStyle {
+            case .reasoningEffortNone:
+                if capabilities.supportsReasoningEffort {
+                    body["reasoning_effort"] = "none"
+                }
+            case .enableThinkingFalse:
+                if capabilities.supportsEnableThinking {
+                    body["enable_thinking"] = false
+                }
+            case .none:
+                break
+            }
+
+            if request.sourceText.count >= 120,
+               request.credentials.supportsPredictedOutputsHeuristic,
+               capabilities.supportsPredictedOutputs
+            {
+                body["prediction"] = [
+                    "type": "content",
+                    "content": request.sourceText,
+                ]
+            }
+        }
+
+        guard let data = try? LLMHTTP.jsonBody(body) else {
+            return nil
+        }
+        urlRequest.httpBody = data
+        return urlRequest
+    }
+}
+
+public struct AnthropicClient: PolishStreaming, Sendable {
+    private let session: URLSession
+    private let capabilityStore: EndpointCapabilityStore
+
+    public init(
+        session: URLSession = PolishTransport.session,
+        capabilityStore: EndpointCapabilityStore = .shared
+    ) {
+        self.session = session
+        self.capabilityStore = capabilityStore
+    }
+
+    public func stream(_ request: PolishRequest) -> AsyncThrowingStream<PolishChunk, Error> {
+        guard let url = LLMHTTP.endpoint(base: request.credentials.baseURL, path: "v1/messages") else {
+            return failing(.provider(message: "Base URL 无效。"))
+        }
         let composed = TabPromptComposer.compose(
             style: request.style,
             source: request.sourceText,
@@ -92,53 +263,47 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
         )
         let systemPrompt = request.systemPromptOverride ?? composed.systemPrompt
         let userMessage = request.userMessageOverride ?? composed.userMessage
-        var streamOptions: [String: Any] = ["include_usage": true]
-        if request.credentials.supportsStreamObfuscationOption {
-            streamOptions["include_obfuscation"] = false
-        }
-        var body: [String: Any] = [
-            "model": request.credentials.model,
-            "temperature": 0,
-            "stream": true,
-            "stream_options": streamOptions,
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userMessage],
-            ],
-        ]
-        guard let data = try? LLMHTTP.jsonBody(body) else {
+        let capabilityKey = EndpointCapabilityKey(baseURL: request.credentials.baseURL, model: request.credentials.model)
+
+        guard let initialRequest = Self.buildURLRequest(
+            for: request,
+            url: url,
+            systemPrompt: systemPrompt,
+            userMessage: userMessage,
+            capabilities: capabilityStore.capabilities(for: capabilityKey)
+        ) else {
             return failing(.provider(message: "请求无法编码。"))
         }
-        urlRequest.httpBody = data
 
-        var fallbackURLRequest = urlRequest
-        if request.credentials.supportsStreamObfuscationOption {
-            body["stream_options"] = ["include_obfuscation": false]
-        } else {
-            body.removeValue(forKey: "stream_options")
-        }
-        if let fallbackData = try? LLMHTTP.jsonBody(body) {
-            fallbackURLRequest.httpBody = fallbackData
-        }
-
+        let store = capabilityStore
         return parse(
-            CancellableLineStream.make(request: urlRequest, fallbackRequest: fallbackURLRequest, session: session),
-            anthropic: false
+            CancellableLineStream.make(request: initialRequest, session: session, maxFallbacks: 2) { errorBody in
+                let current = store.capabilities(for: capabilityKey)
+                guard current.supportsAnthropicSystemCacheControl,
+                      (errorBody.contains("cache_control") || errorBody.contains("system"))
+                else {
+                    return nil
+                }
+                store.markUnsupported(.anthropicSystemCacheControl, for: capabilityKey)
+                return Self.buildURLRequest(
+                    for: request,
+                    url: url,
+                    systemPrompt: systemPrompt,
+                    userMessage: userMessage,
+                    capabilities: store.capabilities(for: capabilityKey)
+                )
+            },
+            anthropic: true
         )
     }
-}
 
-public struct AnthropicClient: PolishStreaming, Sendable {
-    private let session: URLSession
-
-    public init(session: URLSession = PolishTransport.session) {
-        self.session = session
-    }
-
-    public func stream(_ request: PolishRequest) -> AsyncThrowingStream<PolishChunk, Error> {
-        guard let url = LLMHTTP.endpoint(base: request.credentials.baseURL, path: "v1/messages") else {
-            return failing(.provider(message: "Base URL 无效。"))
-        }
+    private static func buildURLRequest(
+        for request: PolishRequest,
+        url: URL,
+        systemPrompt: String,
+        userMessage: String,
+        capabilities: EndpointAccelerationCapabilities
+    ) -> URLRequest? {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = 60
@@ -146,30 +311,38 @@ public struct AnthropicClient: PolishStreaming, Sendable {
         urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         urlRequest.setValue(request.credentials.apiKey, forHTTPHeaderField: "x-api-key")
         urlRequest.setValue(LLMHTTP.anthropicVersion, forHTTPHeaderField: "anthropic-version")
-        let composed = TabPromptComposer.compose(
-            style: request.style,
-            source: request.sourceText,
-            targetLocaleOverride: request.targetLocale,
-            voiceProfileSummary: request.voiceProfileSummary,
-            allowsSkip: request.allowsSkip
-        )
-        let systemPrompt = request.systemPromptOverride ?? composed.systemPrompt
-        let userMessage = request.userMessageOverride ?? composed.userMessage
+
+        let maxTokens = request.accelerationMode == .disabled
+            ? 4096
+            : DynamicTokenBudget.maxOutputTokens(for: request.sourceText)
+        let systemValue: Any
+        if request.accelerationMode != .disabled, capabilities.supportsAnthropicSystemCacheControl {
+            systemValue = [
+                [
+                    "type": "text",
+                    "text": systemPrompt,
+                    "cache_control": ["type": "ephemeral"],
+                ],
+            ]
+        } else {
+            systemValue = systemPrompt
+        }
+
         let body: [String: Any] = [
             "model": request.credentials.model,
-            "max_tokens": 4096,
+            "max_tokens": maxTokens,
             "temperature": 0,
             "stream": true,
-            "system": systemPrompt,
+            "system": systemValue,
             "messages": [
                 ["role": "user", "content": userMessage],
             ],
         ]
         guard let data = try? LLMHTTP.jsonBody(body) else {
-            return failing(.provider(message: "请求无法编码。"))
+            return nil
         }
         urlRequest.httpBody = data
-        return parse(CancellableLineStream.make(request: urlRequest, session: session), anthropic: true)
+        return urlRequest
     }
 
     public static func make(wireProtocol: ProviderProtocol, session: URLSession = PolishTransport.session) -> any PolishStreaming {

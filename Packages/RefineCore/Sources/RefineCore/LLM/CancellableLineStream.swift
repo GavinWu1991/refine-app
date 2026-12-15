@@ -6,6 +6,21 @@ enum CancellableLineStream {
         fallbackRequest: URLRequest? = nil,
         session: URLSession = PolishTransport.session
     ) -> AsyncThrowingStream<String, Error> {
+        make(request: request, session: session, maxFallbacks: 1) { errorBody in
+            guard let fallback = fallbackRequest else { return nil }
+            if errorBody.contains("stream_options") || errorBody.contains("include_usage") {
+                return fallback
+            }
+            return nil
+        }
+    }
+
+    static func make(
+        request: URLRequest,
+        session: URLSession = PolishTransport.session,
+        maxFallbacks: Int = 4,
+        fallbackBuilder: (@Sendable (String) -> URLRequest?)? = nil
+    ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -16,7 +31,11 @@ enum CancellableLineStream {
                         continuation.finish(throwing: PolishFailure.provider(message: "响应无法识别。"))
                         return
                     }
-                    if http.statusCode == 400, let fallback = fallbackRequest {
+                    var remainingFallbacks = max(0, maxFallbacks)
+                    while http.statusCode == 400,
+                          remainingFallbacks > 0,
+                          let fallbackBuilder
+                    {
                         var body = ""
                         for try await line in bytes.lines {
                             try Task.checkCancellation()
@@ -25,19 +44,19 @@ enum CancellableLineStream {
                             if body.count > 4_000 { break }
                         }
                         let lower = body.lowercased()
-                        if lower.contains("stream_options") || lower.contains("include_usage") {
-                            activeRequest = fallback
-                            (bytes, response) = try await session.bytes(for: activeRequest)
-                            try Task.checkCancellation()
-                            guard let retryHTTP = response as? HTTPURLResponse else {
-                                continuation.finish(throwing: PolishFailure.provider(message: "响应无法识别。"))
-                                return
-                            }
-                            http = retryHTTP
-                        } else {
+                        guard let nextRequest = fallbackBuilder(lower) else {
                             continuation.finish(throwing: PolishFailure.classify(httpStatus: http.statusCode, body: body))
                             return
                         }
+                        remainingFallbacks -= 1
+                        activeRequest = nextRequest
+                        (bytes, response) = try await session.bytes(for: activeRequest)
+                        try Task.checkCancellation()
+                        guard let retryHTTP = response as? HTTPURLResponse else {
+                            continuation.finish(throwing: PolishFailure.provider(message: "响应无法识别。"))
+                            return
+                        }
+                        http = retryHTTP
                     }
                     guard (200..<300).contains(http.statusCode) else {
                         var body = ""

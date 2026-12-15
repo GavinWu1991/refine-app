@@ -147,3 +147,59 @@ public protocol APIKeyStore: Sendable {
     func save(key: String, provider: ProviderPresetID) throws
     func delete(provider: ProviderPresetID) throws
 }
+
+public enum ThinkingSuppressionStyle: Sendable, Equatable {
+    case none
+    case reasoningEffortNone
+    case enableThinkingFalse
+}
+
+public extension LLMCredentials {
+    /// Heuristic indicating which thinking-suppression parameter (if any) fits this model/endpoint.
+    var thinkingSuppressionStyle: ThinkingSuppressionStyle {
+        guard wireProtocol == .openaiCompatible else { return .none }
+        let lowerModel = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerHost = baseURL.host?.lowercased() ?? ""
+
+        if lowerModel.hasPrefix("o1")
+            || lowerModel.hasPrefix("o3")
+            || lowerModel.hasPrefix("o4")
+            || lowerModel.hasPrefix("gpt-5")
+            || lowerModel.contains("/o1")
+            || lowerModel.contains("/o3")
+            || lowerModel.contains("/o4")
+            || lowerModel.contains("/gpt-5")
+        {
+            return .reasoningEffortNone
+        }
+
+        if lowerModel.contains("qwen3")
+            || lowerModel.contains("deepseek-reasoner")
+            || lowerModel.contains("deepseek-r1")
+            || lowerModel.contains("glm-4.5")
+            || lowerModel.contains("glm-4-think")
+            || provider == .dashscope
+            || lowerHost.contains("dashscope")
+        {
+            return .enableThinkingFalse
+        }
+
+        return .none
+    }
+
+    /// Heuristic indicating whether the model/endpoint can benefit from OpenAI-style `prediction`.
+    var supportsPredictedOutputsHeuristic: Bool {
+        guard wireProtocol == .openaiCompatible else { return false }
+        if provider == .ollama || provider == .lmStudio || provider == .llamaCpp {
+            return false
+        }
+        if thinkingSuppressionStyle == .reasoningEffortNone {
+            return false
+        }
+        let lowerModel = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowerModel.contains("reasoner") || lowerModel.contains("-r1") {
+            return false
+        }
+        return true
+    }
+}
