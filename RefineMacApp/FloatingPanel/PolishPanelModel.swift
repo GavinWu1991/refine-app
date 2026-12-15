@@ -1827,43 +1827,44 @@ final class PolishPanelModel {
         let polished = substituteForceRewriteSentinel(tab.text, styleID: styleID, source: rawSource)
         let attempt = tab.attempt
         let engine = redactionEngine
-        Task.detached(priority: .utility) { [weak self] in
-            let repairedPolished = PostPolishBoundaryRepair.repair(original: rawSource, polished: polished)
-            let diffSource: String
-            let diffPolished: String
-            let missingPlaceholders: [String]
-            if let redaction, redaction.hasRedactions {
-                diffSource = engine.displayText(from: redaction.redactedText, using: redaction.map, mode: displayMode).text
-                diffPolished = engine.displayText(from: repairedPolished, using: redaction.map, mode: displayMode).text
-                if case .incompletePlaceholders(let missing, _) = engine.restore(repairedPolished, using: redaction.map) {
-                    missingPlaceholders = missing
+        Task { [weak self] in
+            let analysis = await Task.detached(priority: .utility) {
+                let repairedPolished = PostPolishBoundaryRepair.repair(original: rawSource, polished: polished)
+                let diffSource: String
+                let diffPolished: String
+                let missingPlaceholders: [String]
+                if let redaction, redaction.hasRedactions {
+                    diffSource = engine.displayText(from: redaction.redactedText, using: redaction.map, mode: displayMode).text
+                    diffPolished = engine.displayText(from: repairedPolished, using: redaction.map, mode: displayMode).text
+                    if case .incompletePlaceholders(let missing, _) = engine.restore(repairedPolished, using: redaction.map) {
+                        missingPlaceholders = missing
+                    } else {
+                        missingPlaceholders = []
+                    }
                 } else {
+                    diffSource = rawSource
+                    diffPolished = repairedPolished
                     missingPlaceholders = []
                 }
-            } else {
-                diffSource = rawSource
-                diffPolished = repairedPolished
-                missingPlaceholders = []
-            }
-            let diff = WordDiffEngine.diff(original: diffSource, polished: diffPolished)
-            let summary = styleID == PolishStyleID.syntaxFix
-                ? SyntaxFixSummary.make(original: diffSource, corrected: diffPolished)
-                : nil
-            let missing = ProtectedSpanLexer.missing(source: rawSource, polished: repairedPolished)
-                .filter { $0.kind != .redactionPlaceholder }
-            await MainActor.run {
-                self?.applyAnalysis(
-                    sessionID: sid,
-                    styleID: styleID,
-                    attempt: attempt,
-                    polished: polished,
-                    repairedPolished: repairedPolished,
-                    diff: diff,
-                    missing: missing,
-                    missingPlaceholders: missingPlaceholders,
-                    syntaxFixSummary: summary
-                )
-            }
+                let diff = WordDiffEngine.diff(original: diffSource, polished: diffPolished)
+                let summary = styleID == PolishStyleID.syntaxFix
+                    ? SyntaxFixSummary.make(original: diffSource, corrected: diffPolished)
+                    : nil
+                let missing = ProtectedSpanLexer.missing(source: rawSource, polished: repairedPolished)
+                    .filter { $0.kind != .redactionPlaceholder }
+                return (repairedPolished, diff, summary, missing, missingPlaceholders)
+            }.value
+            self?.applyAnalysis(
+                sessionID: sid,
+                styleID: styleID,
+                attempt: attempt,
+                polished: polished,
+                repairedPolished: analysis.0,
+                diff: analysis.1,
+                missing: analysis.3,
+                missingPlaceholders: analysis.4,
+                syntaxFixSummary: analysis.2
+            )
         }
     }
 
