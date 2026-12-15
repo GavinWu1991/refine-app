@@ -1,0 +1,361 @@
+{
+  "schemaVersion": 1,
+  "catalogVersion": "2026.12.15.1",
+  "providers": [
+    {
+      "providerID": "openai",
+      "recommendedFastModel": "gpt-4.1-mini",
+      "recommendedSlowModel": "gpt-4.1",
+      "models": [
+        {
+          "id": "gpt-4.1-mini",
+          "contextWindow": 1000000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "strictJsonSchema",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "gpt-4.1-nano",
+          "contextWindow": 1000000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "strictJsonSchema",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "gpt-4.1",
+          "contextWindow": 1000000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "strictJsonSchema",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "gpt-4o-mini",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "strictJsonSchema",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "anthropic",
+      "recommendedFastModel": "claude-haiku-4-5",
+      "recommendedSlowModel": "claude-sonnet-4-5",
+      "models": [
+        {
+          "id": "claude-haiku-4-5",
+          "contextWindow": 200000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "claude-sonnet-4-5",
+          "contextWindow": 200000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "deepseek",
+      "recommendedFastModel": "deepseek-chat",
+      "recommendedSlowModel": "deepseek-chat",
+      "models": [
+        {
+          "id": "deepseek-chat",
+          "contextWindow": 64000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "deepseek-reasoner",
+          "contextWindow": 64000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "dashscope",
+      "recommendedFastModel": "qwen-plus",
+      "recommendedSlowModel": "qwen-max",
+      "models": [
+        {
+          "id": "qwen-turbo",
+          "contextWindow": 1000000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "qwen-plus",
+          "contextWindow": 131072,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "qwen-max",
+          "contextWindow": 32768,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "bigmodel",
+      "recommendedFastModel": "glm-4-flash",
+      "recommendedSlowModel": "glm-4-plus",
+      "models": [
+        {
+          "id": "glm-4-flash",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "glm-4-plus",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "kimi",
+      "recommendedFastModel": "moonshot-v1-8k",
+      "recommendedSlowModel": "moonshot-v1-32k",
+      "models": [
+        {
+          "id": "moonshot-v1-8k",
+          "contextWindow": 8192,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "moonshot-v1-32k",
+          "contextWindow": 32768,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "groq",
+      "recommendedFastModel": "llama-3.3-70b-versatile",
+      "recommendedSlowModel": "llama-3.3-70b-versatile",
+      "models": [
+        {
+          "id": "llama-3.3-70b-versatile",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "llama-3.1-8b-instant",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "ollama",
+      "recommendedFastModel": "qwen2.5:7b",
+      "recommendedSlowModel": "qwen2.5:7b",
+      "models": [
+        {
+          "id": "qwen2.5:7b",
+          "contextWindow": 32768,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    }
+  ],
+  "pricingEntries": [
+    {
+      "providerID": "openai",
+      "modelPattern": "gpt-4.1-nano",
+      "currency": "USD",
+      "inputPer1M": 0.1,
+      "outputPer1M": 0.4,
+      "cachedInputPer1M": 0.025,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "openai",
+      "modelPattern": "gpt-4.1-mini",
+      "currency": "USD",
+      "inputPer1M": 0.4,
+      "outputPer1M": 1.6,
+      "cachedInputPer1M": 0.1,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "openai",
+      "modelPattern": "gpt-4.1",
+      "currency": "USD",
+      "inputPer1M": 2.0,
+      "outputPer1M": 8.0,
+      "cachedInputPer1M": 0.5,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "openai",
+      "modelPattern": "gpt-4o-mini",
+      "currency": "USD",
+      "inputPer1M": 0.15,
+      "outputPer1M": 0.6,
+      "cachedInputPer1M": 0.075,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "anthropic",
+      "modelPattern": "claude-haiku-4-5",
+      "currency": "USD",
+      "inputPer1M": 0.8,
+      "outputPer1M": 4.0,
+      "cachedInputPer1M": 0.08,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "anthropic",
+      "modelPattern": "claude-sonnet-4-5",
+      "currency": "USD",
+      "inputPer1M": 3.0,
+      "outputPer1M": 15.0,
+      "cachedInputPer1M": 0.3,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "deepseek",
+      "modelPattern": "deepseek-chat",
+      "currency": "CNY",
+      "inputPer1M": 2.0,
+      "outputPer1M": 8.0,
+      "cachedInputPer1M": 0.5,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "deepseek",
+      "modelPattern": "deepseek-reasoner",
+      "currency": "CNY",
+      "inputPer1M": 4.0,
+      "outputPer1M": 16.0,
+      "cachedInputPer1M": 1.0,
+      "reasoningPer1M": 16.0
+    },
+    {
+      "providerID": "dashscope",
+      "modelPattern": "qwen-turbo",
+      "currency": "CNY",
+      "inputPer1M": 0.3,
+      "outputPer1M": 0.6,
+      "cachedInputPer1M": null,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "dashscope",
+      "modelPattern": "qwen-plus",
+      "currency": "CNY",
+      "inputPer1M": 0.8,
+      "outputPer1M": 2.0,
+      "cachedInputPer1M": null,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "dashscope",
+      "modelPattern": "qwen-max",
+      "currency": "CNY",
+      "inputPer1M": 2.4,
+      "outputPer1M": 9.6,
+      "cachedInputPer1M": null,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "bigmodel",
+      "modelPattern": "glm-4-flash",
+      "currency": "CNY",
+      "inputPer1M": 0.1,
+      "outputPer1M": 0.1,
+      "cachedInputPer1M": null,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "bigmodel",
+      "modelPattern": "glm-4-plus",
+      "currency": "CNY",
+      "inputPer1M": 5.0,
+      "outputPer1M": 5.0,
+      "cachedInputPer1M": null,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "kimi",
+      "modelPattern": "moonshot-v1-8k",
+      "currency": "CNY",
+      "inputPer1M": 6.0,
+      "outputPer1M": 6.0,
+      "cachedInputPer1M": null,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "kimi",
+      "modelPattern": "moonshot-v1-32k",
+      "currency": "CNY",
+      "inputPer1M": 12.0,
+      "outputPer1M": 12.0,
+      "cachedInputPer1M": null,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "groq",
+      "modelPattern": "llama-3.3-70b-versatile",
+      "currency": "USD",
+      "inputPer1M": 0.59,
+      "outputPer1M": 0.79,
+      "cachedInputPer1M": null,
+      "reasoningPer1M": null
+    },
+    {
+      "providerID": "groq",
+      "modelPattern": "llama-3.1-8b-instant",
+      "currency": "USD",
+      "inputPer1M": 0.05,
+      "outputPer1M": 0.08,
+      "cachedInputPer1M": null,
+      "reasoningPer1M": null
+    }
+  ]
+}

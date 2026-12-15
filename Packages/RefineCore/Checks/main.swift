@@ -60,6 +60,7 @@ enum RefineCoreChecks {
         runSyntaxFixChecks()
         await runFastLoopLatencyChecks()
         await runPolishAccelerationChecks()
+        await runRemoteUpdatesCatalogPricingChecks()
         runSmartModelRoutingChecks()
         runSceneToneAndSkipChecks()
         await runConsolidationChecks()

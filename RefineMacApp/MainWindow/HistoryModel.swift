@@ -414,6 +414,8 @@ final class HistoryModel {
         savedExpressions: (any SavedExpressionRepository)? = nil,
         diagnosisRepository: (any ReadWriteDiagnosisRepository)? = nil,
         reviewCards: (any ReviewCardRepository)? = nil,
+        customPrices: (any CustomModelPriceRepository)? = nil,
+        remotePricingProvider: @escaping @MainActor () -> RemotePricingCatalog? = { nil },
         candidatePreferences: CandidatePreferenceStore? = nil,
         reviewAssistClient: ReviewAssistClient? = nil,
         loadReviewAssistCredentials: @escaping @Sendable () -> LLMCredentials? = { nil },
@@ -440,6 +442,8 @@ final class HistoryModel {
         self.customRulesProvider = customRulesProvider
         self.usageDashboard = UsageDashboardModel(
             repository: usageEvents,
+            customPricesRepository: customPrices,
+            remotePricingProvider: remotePricingProvider,
             styleNamesProvider: styleNamesProvider
         )
         self.prepareBeforeFirstLoad = prepareBeforeFirstLoad

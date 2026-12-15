@@ -4,10 +4,14 @@ import RefineCore
 
 struct ModelSettingsView: View {
     @Bindable var model: KeySetupModel
+    var remoteCatalog: RemoteCatalogModel? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
             quickSetupCard
+            if let remoteCatalog {
+                remoteCatalogBanner(remoteCatalog)
+            }
             DisclosureGroup(isExpanded: $model.advancedSettingsExpanded) {
                 VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
                     taskRoutesCard
@@ -56,6 +60,59 @@ struct ModelSettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private func remoteCatalogBanner(_ catalog: RemoteCatalogModel) -> some View {
+        if let diff = catalog.recommendation(for: model.provider, currentModel: model.modelName) {
+            switch diff.kind {
+            case .deprecatedCurrentModel(let replacement):
+                let targetModel = replacement ?? ""
+                GlassNoticeBanner(
+                    targetModel.isEmpty
+                        ? "当前模型 \(diff.currentModel) 已被服务商标记废弃或即将下线，建议切换其他模型。"
+                        : "当前模型 \(diff.currentModel) 已标记废弃，建议切换至 \(targetModel)。",
+                    tone: .negative,
+                    icon: "exclamationmark.triangle"
+                ) {
+                    HStack(spacing: 6) {
+                        if !targetModel.isEmpty {
+                            Button("一键切换") {
+                                model.modelName = targetModel
+                                Task { await model.save() }
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                        }
+                        Button("忽略") {
+                            catalog.dismiss(diff)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    }
+                }
+            case .newFastRecommendation(let recommendedModel):
+                GlassNoticeBanner(
+                    "发现更新的推荐模型 \(recommendedModel)（当前：\(diff.currentModel)）。",
+                    tone: .neutral,
+                    icon: "sparkles"
+                ) {
+                    HStack(spacing: 6) {
+                        Button("一键切换") {
+                            model.modelName = recommendedModel
+                            Task { await model.save() }
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                        Button("本次忽略") {
+                            catalog.dismiss(diff)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
+
     private var modelConnectionCard: some View {
         RefineSettingsGroup(icon: "network", title: "\(model.currentPreset.displayName) 连接配置") {
             VStack(alignment: .leading, spacing: 10) {
@@ -68,6 +125,14 @@ struct ModelSettingsView: View {
                         }
                     }
                     Spacer(minLength: 8)
+                    if let remoteCatalog {
+                        Button(remoteCatalog.isRefreshing ? "刷新中…" : "刷新目录") {
+                            Task { await remoteCatalog.refresh(manual: true) }
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                        .disabled(remoteCatalog.isRefreshing)
+                    }
                     RefineIconButton(
                         systemImage: "arrow.counterclockwise",
                         tooltip: "恢复默认接口地址",
