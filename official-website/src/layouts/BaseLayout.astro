@@ -22,7 +22,7 @@ const {
   </head>
   <body>
     <header class="sticky top-0 z-30 border-b border-slate-200/70 bg-white/80 backdrop-blur-xl dark:border-white/10 dark:bg-zinc-950/80">
-      <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3 sm:px-6">
+      <div class="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
         <a href="/" class="flex items-center gap-2.5 font-semibold tracking-tight">
           <svg class="h-7 w-7 text-accent" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
             <rect x="2" y="2" width="24" height="24" rx="7" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-opacity="0.32" stroke-width="1.2" />
@@ -32,7 +32,10 @@ const {
           <span class="text-base">Refine</span>
         </a>
 
-        <nav class="hidden items-center gap-6 text-sm text-slate-600 dark:text-zinc-300 sm:flex" aria-label="主导航">
+        <nav class="hidden items-center gap-5 text-sm text-slate-600 dark:text-zinc-300 lg:flex" aria-label="主导航">
+          <a href="/#screenshots" class="hover:text-slate-950 dark:hover:text-white">截图演示</a>
+          <a href="/#features" class="hover:text-slate-950 dark:hover:text-white">核心特性</a>
+          <a href="/#v1-list" class="hover:text-slate-950 dark:hover:text-white">1.0 功能清单</a>
           <a href="/docs/quickstart" class="hover:text-slate-950 dark:hover:text-white">快速上手</a>
           <a href="/docs/models" class="hover:text-slate-950 dark:hover:text-white">模型配置</a>
           <a href="/docs/permissions" class="hover:text-slate-950 dark:hover:text-white">辅助功能</a>
@@ -48,12 +51,12 @@ const {
       </div>
     </header>
 
-    <main class="mx-auto max-w-5xl px-4 py-10 sm:px-6 sm:py-14">
+    <main class="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
       <slot />
     </main>
 
     <footer class="border-t border-slate-200/70 py-8 text-sm text-slate-500 dark:border-white/10 dark:text-zinc-400">
-      <div class="mx-auto flex max-w-5xl flex-col gap-4 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <div class="mx-auto flex max-w-6xl flex-col gap-4 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <p>Refine · macOS 14.0+ 原生英文润色助手 · 数据留在本机</p>
         <div class="flex flex-wrap items-center gap-4">
           <a href="/docs/quickstart" class="hover:text-slate-800 dark:hover:text-zinc-200">安装指引</a>

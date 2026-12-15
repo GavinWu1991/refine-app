@@ -1,0 +1,304 @@
+---
+// Interactive 4-tab macOS product screenshot showcase
+---
+
+<section id="screenshots" class="mt-20 scroll-mt-20">
+  <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <div>
+      <span class="pill-tag border-accent/30 bg-accent-soft text-accent">界面实景预览</span>
+      <h2 class="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">原生毛玻璃界面，贴合 macOS 工作流</h2>
+    </div>
+    <p class="max-w-md text-sm text-slate-600 dark:text-zinc-400">
+      从跨应用悬浮润色到本机知识库与费用看板，点击下方标签切换查看各核心界面。
+    </p>
+  </div>
+
+  <!-- Tab buttons -->
+  <div class="mt-6 flex flex-wrap gap-2" role="tablist" aria-label="产品截图切换">
+    <button type="button" class="shot-tab-btn rounded-xl px-3.5 py-2 text-xs font-medium transition sm:text-sm" data-shot="0">
+      1. 悬浮润色 &amp; 即时翻译
+    </button>
+    <button type="button" class="shot-tab-btn rounded-xl px-3.5 py-2 text-xs font-medium transition sm:text-sm" data-shot="1">
+      2. 历史档案与 FSRS 复习
+    </button>
+    <button type="button" class="shot-tab-btn rounded-xl px-3.5 py-2 text-xs font-medium transition sm:text-sm" data-shot="2">
+      3. 本机脱敏与钥匙串安全
+    </button>
+    <button type="button" class="shot-tab-btn rounded-xl px-3.5 py-2 text-xs font-medium transition sm:text-sm" data-shot="3">
+      4. 多模型与动态费用看板
+    </button>
+  </div>
+
+  <!-- macOS Showcase Canvas -->
+  <div class="mt-5 rounded-3xl border border-slate-200/80 bg-gradient-to-br from-slate-200/60 via-sky-100/40 to-indigo-100/50 p-4 dark:border-white/10 dark:from-zinc-900 dark:via-slate-900/90 dark:to-zinc-950 sm:p-8">
+    <!-- Panel 0: Floating Polish & Translation HUD -->
+    <div class="shot-panel" data-shot-panel="0">
+      <div class="mac-window mx-auto max-w-3xl overflow-hidden">
+        <div class="flex items-center justify-between border-b border-slate-200/70 px-4 py-2.5 dark:border-white/10">
+          <div class="flex items-center gap-2">
+            <span class="h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-amber-400"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+            <span class="ml-2 text-xs font-semibold text-slate-700 dark:text-zinc-200">Refine 悬浮候选面板</span>
+          </div>
+          <div class="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-medium dark:bg-white/10">
+            <span class="rounded-md bg-white px-2.5 py-0.5 text-slate-900 shadow-sm dark:bg-zinc-800 dark:text-white">润色</span>
+            <span class="px-2.5 py-0.5 text-slate-500 dark:text-zinc-400">翻译</span>
+          </div>
+        </div>
+
+        <div class="space-y-4 p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-white">职场地道 ★ 习惯推荐</span>
+              <span class="rounded-lg bg-slate-100 px-2.5 py-1 text-xs text-slate-600 dark:bg-white/5 dark:text-zinc-300">快速纠错</span>
+              <span class="rounded-lg bg-slate-100 px-2.5 py-1 text-xs text-slate-600 dark:bg-white/5 dark:text-zinc-300">学术正式</span>
+              <span class="rounded-lg bg-slate-100 px-2.5 py-1 text-xs text-slate-600 dark:bg-white/5 dark:text-zinc-300">+ 自定义风格</span>
+            </div>
+            <span class="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+              🛡 已脱敏 1 项 · 锁定 2 个片段
+            </span>
+          </div>
+
+          <div class="rounded-xl border border-slate-200/70 bg-slate-50/90 p-3 text-xs text-slate-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-400">
+            <span class="font-medium text-slate-700 dark:text-zinc-300">原文选区：</span>
+            I will run <code class="rounded bg-slate-200 px-1 text-slate-800 dark:bg-white/10 dark:text-zinc-200">git rebase</code> and update <code class="rounded bg-slate-200 px-1 text-slate-800 dark:bg-white/10 dark:text-zinc-200">REF-42</code> tomorrow morning.
+          </div>
+
+          <div class="rounded-xl border border-accent/30 bg-white/90 p-4 text-sm leading-relaxed text-slate-800 dark:bg-zinc-950/80 dark:text-zinc-100">
+            I’ll run <code class="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-xs dark:bg-white/15">git rebase</code> <span class="diff-del">and</span> <span class="diff-ins">first thing tomorrow and</span> update <code class="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-xs dark:bg-white/15">REF-42</code> <span class="diff-del">tomorrow morning</span> <span class="diff-ins">right after</span>.
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-zinc-400">
+            <span>gpt-4o-mini · 340ms · 首字 128ms · 41 tok</span>
+            <div class="flex items-center gap-3">
+              <span><kbd class="rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[10px] dark:border-white/20">↩</kbd> 写回原应用</span>
+              <span><kbd class="rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[10px] dark:border-white/20">Tab</kbd> 切换候选</span>
+              <span><kbd class="rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[10px] dark:border-white/20">Esc</kbd> 秒断取消</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="mt-4 text-center text-xs text-slate-600 dark:text-zinc-400">
+        悬浮面板支持「润色 / 翻译」秒级切换、根据应用习惯自动推荐首选风格，并在写回前高亮词级改动与受保护代码/工单片段。
+      </p>
+    </div>
+
+    <!-- Panel 1: History, Knowledge & FSRS Review -->
+    <div class="shot-panel hidden" data-shot-panel="1">
+      <div class="mac-window mx-auto grid max-w-4xl overflow-hidden md:grid-cols-12">
+        <!-- Frosted sidebar -->
+        <aside class="border-b border-slate-200/70 bg-slate-100/70 p-4 dark:border-white/10 dark:bg-zinc-950/60 md:col-span-4 md:border-b-0 md:border-r">
+          <div class="mb-4 flex items-center gap-2">
+            <span class="h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-amber-400"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+            <span class="ml-2 text-xs font-semibold">Refine</span>
+          </div>
+          <nav class="space-y-1 text-xs">
+            <div class="rounded-lg px-2.5 py-1.5 text-slate-600 dark:text-zinc-300">历史档案 · FTS5 检索</div>
+            <div class="rounded-lg bg-accent/15 px-2.5 py-1.5 font-semibold text-accent">知识点 &amp; FSRS 复习</div>
+            <div class="rounded-lg px-2.5 py-1.5 text-slate-600 dark:text-zinc-300">双语语料库</div>
+            <div class="rounded-lg px-2.5 py-1.5 text-slate-600 dark:text-zinc-300">使用与费用看板</div>
+          </nav>
+
+          <div class="mt-4 rounded-xl border border-slate-200/70 bg-white/80 p-3 text-[11px] dark:border-white/10 dark:bg-white/5">
+            <div class="font-medium text-slate-700 dark:text-zinc-200">今日待复习</div>
+            <div class="mt-1 text-2xl font-bold text-accent">6 <span class="text-xs font-normal text-slate-500">张表达卡片</span></div>
+            <div class="mt-1 text-slate-500 dark:text-zinc-400">高频弱项：中式直译 / 介词搭配</div>
+          </div>
+        </aside>
+
+        <!-- Main content -->
+        <div class="space-y-4 p-5 md:col-span-8">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-400 dark:border-white/10 dark:bg-white/5">
+              🔍 FTS5 全文检索历史润色与知识点…
+            </div>
+            <span class="pill-tag">Slow Loop 后台提炼</span>
+          </div>
+
+          <div class="rounded-xl border border-slate-200/80 bg-white/80 p-4 dark:border-white/10 dark:bg-white/5">
+            <div class="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400">
+              <span>来自 Slack · 2 小时前</span>
+              <span class="rounded bg-accent/15 px-2 py-0.5 font-medium text-accent">表达升级</span>
+            </div>
+            <div class="mt-2 grid gap-2 sm:grid-cols-2">
+              <div class="rounded-lg bg-rose-500/10 p-2.5 text-xs">
+                <div class="text-[10px] text-rose-600 dark:text-rose-300">原表达（常见中式直译）</div>
+                <div class="mt-1 font-medium">help to check</div>
+              </div>
+              <div class="rounded-lg bg-emerald-500/10 p-2.5 text-xs">
+                <div class="text-[10px] text-emerald-700 dark:text-emerald-300">地道表达</div>
+                <div class="mt-1 font-medium">take a look at / look into</div>
+              </div>
+            </div>
+            <p class="mt-2.5 text-xs leading-relaxed text-slate-600 dark:text-zinc-300">
+              解析：在职场沟通中请求同事排查问题时，用 <code class="font-mono">take a look at</code> 比 <code class="font-mono">help to check</code> 更自然礼貌。
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-zinc-950/60">
+            <div class="mb-2 text-xs font-medium text-slate-700 dark:text-zinc-200">FSRS 主动回忆评分</div>
+            <div class="grid grid-cols-4 gap-2 text-center text-[11px]">
+              <span class="rounded-lg border border-rose-300/60 bg-rose-500/10 py-1.5 text-rose-700 dark:text-rose-300">生疏 · 10m</span>
+              <span class="rounded-lg border border-amber-300/60 bg-amber-500/10 py-1.5 text-amber-700 dark:text-amber-300">困难 · 1d</span>
+              <span class="rounded-lg border border-accent/40 bg-accent/15 py-1.5 font-semibold text-accent">良好 · 4d</span>
+              <span class="rounded-lg border border-emerald-300/60 bg-emerald-500/10 py-1.5 text-emerald-700 dark:text-emerald-300">熟练 · 9d</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="mt-4 text-center text-xs text-slate-600 dark:text-zinc-400">
+        所有采纳的润色均存储在本地 SQLite（支持 FTS5 秒搜），后台 Slow Loop 自动提炼你的高频弱项并用 FSRS 间隔重复巩固记忆。
+      </p>
+    </div>
+
+    <!-- Panel 2: On-Device Privacy Redaction & Keychain -->
+    <div class="shot-panel hidden" data-shot-panel="2">
+      <div class="mac-window mx-auto max-w-3xl overflow-hidden p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3 dark:border-white/10">
+          <div class="flex items-center gap-2">
+            <span class="h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-amber-400"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+            <span class="ml-2 text-xs font-semibold">隐私保护与本机脱敏引擎</span>
+          </div>
+          <span class="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+            🔐 API Key 仅存 macOS 登录钥匙串
+          </span>
+        </div>
+
+        <div class="grid gap-4 md:grid-cols-2">
+          <div class="rounded-xl border border-amber-300/60 bg-amber-500/5 p-4">
+            <div class="text-xs font-semibold text-amber-800 dark:text-amber-300">离机前发往模型（已脱敏）</div>
+            <p class="mt-2 font-mono text-xs leading-relaxed text-slate-700 dark:text-zinc-300">
+              Hi <span class="rounded bg-amber-500/20 px-1 text-amber-800 dark:text-amber-200">[PERSON_1]</span>, please test <span class="rounded bg-amber-500/20 px-1 text-amber-800 dark:text-amber-200">[URL_1]</span> with token <span class="rounded bg-amber-500/20 px-1 text-amber-800 dark:text-amber-200">[SECRET_1]</span> or reach <span class="rounded bg-amber-500/20 px-1 text-amber-800 dark:text-amber-200">[EMAIL_1]</span>.
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-emerald-300/60 bg-emerald-500/5 p-4">
+            <div class="text-xs font-semibold text-emerald-800 dark:text-emerald-300">写回原应用前（本机无损还原）</div>
+            <p class="mt-2 font-mono text-xs leading-relaxed text-slate-700 dark:text-zinc-300">
+              Hi Alex, could you test https://staging.corp.internal/v2 with token sk-live-9f8a... or reach alex@corp.io?
+            </p>
+          </div>
+        </div>
+
+        <div class="mt-4 flex flex-wrap items-center gap-2 rounded-xl bg-slate-100/80 p-3 text-xs text-slate-600 dark:bg-white/5 dark:text-zinc-300">
+          <span class="font-medium">支持识别：</span>
+          <span class="pill-tag">邮箱 / 手机号</span>
+          <span class="pill-tag">API Key / Bearer Token</span>
+          <span class="pill-tag">内网域名与 URL 元数据</span>
+          <span class="pill-tag">自定义脱敏词库 &amp; 别名</span>
+        </div>
+      </div>
+      <p class="mt-4 text-center text-xs text-slate-600 dark:text-zinc-400">
+        无任何自建中转服务器：文本在离开本机前完成敏感实体脱敏，模型返回后在本机精确还原，API Key 严格存储在当前用户的登录钥匙串中。
+      </p>
+    </div>
+
+    <!-- Panel 3: Multi-Model Ecosystem & Dynamic Cost Dashboard -->
+    <div class="shot-panel hidden" data-shot-panel="3">
+      <div class="mac-window mx-auto max-w-4xl overflow-hidden p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3 dark:border-white/10">
+          <div class="flex items-center gap-2">
+            <span class="h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-amber-400"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+            <span class="ml-2 text-xs font-semibold">模型配置与 4 级动态费用看板</span>
+          </div>
+          <span class="pill-tag border-accent/30 bg-accent-soft text-accent">✓ 远端模型目录已同步</span>
+        </div>
+
+        <div class="grid gap-4 md:grid-cols-12">
+          <div class="space-y-3 md:col-span-5">
+            <div class="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/5">
+              <div class="text-xs font-semibold">8 大提供商预设 + Ollama 本地模型</div>
+              <div class="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                <span class="pill-tag">OpenAI</span>
+                <span class="pill-tag">Anthropic</span>
+                <span class="pill-tag">DeepSeek</span>
+                <span class="pill-tag">阿里云百炼</span>
+                <span class="pill-tag">硅基流动</span>
+                <span class="pill-tag">智谱</span>
+                <span class="pill-tag">Kimi</span>
+                <span class="pill-tag">Ollama</span>
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 text-xs dark:border-white/10 dark:bg-white/5">
+              <div class="font-semibold">快慢双路模型分流</div>
+              <div class="mt-2 flex justify-between text-slate-600 dark:text-zinc-300">
+                <span>Fast Loop（实时润色）</span>
+                <span class="font-mono text-accent">gpt-4o-mini</span>
+              </div>
+              <div class="mt-1 flex justify-between text-slate-600 dark:text-zinc-300">
+                <span>Slow Loop（知识提炼）</span>
+                <span class="font-mono text-emerald-600 dark:text-emerald-400">deepseek-chat</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-3 md:col-span-7">
+            <div class="grid grid-cols-3 gap-2.5">
+              <div class="rounded-xl border border-slate-200/80 bg-white/80 p-3 dark:border-white/10 dark:bg-white/5">
+                <div class="text-[11px] text-slate-500">本月润色次数</div>
+                <div class="mt-1 text-xl font-bold">428</div>
+              </div>
+              <div class="rounded-xl border border-slate-200/80 bg-white/80 p-3 dark:border-white/10 dark:bg-white/5">
+                <div class="text-[11px] text-slate-500">平均首字延迟</div>
+                <div class="mt-1 text-xl font-bold text-accent">142ms</div>
+              </div>
+              <div class="rounded-xl border border-slate-200/80 bg-white/80 p-3 dark:border-white/10 dark:bg-white/5">
+                <div class="text-[11px] text-slate-500">预估累计费用</div>
+                <div class="mt-1 text-xl font-bold text-emerald-600 dark:text-emerald-400">$0.19</div>
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-slate-200/80 bg-white/80 p-3.5 text-xs dark:border-white/10 dark:bg-white/5">
+              <div class="flex items-center justify-between font-semibold">
+                <span>4 级动态价格解析优先级</span>
+                <span class="text-[11px] font-normal text-accent">支持自定义模型单价</span>
+              </div>
+              <p class="mt-1.5 text-slate-600 dark:text-zinc-400">
+                用户自定义单价 → 远端实时价格目录 → 本地内置基准价 → Token 估算兜底；同时支持新版本与废弃模型自动提醒。
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="mt-4 text-center text-xs text-slate-600 dark:text-zinc-400">
+        支持 Fast/Slow 双路模型分别指定、远端模型清单自动更新，以及精细到每次润色 TTFT 与美元/人民币估算的费用看板。
+      </p>
+    </div>
+  </div>
+</section>
+
+<script>
+  (() => {
+    const btns = Array.from(document.querySelectorAll('.shot-tab-btn'));
+    const panels = Array.from(document.querySelectorAll('.shot-panel'));
+    if (!btns.length) return;
+
+    function selectShot(index) {
+      btns.forEach((btn, i) => {
+        const active = i === index;
+        btn.className = active
+          ? 'shot-tab-btn rounded-xl bg-accent px-3.5 py-2 text-xs font-medium text-white shadow-sm transition sm:text-sm'
+          : 'shot-tab-btn rounded-xl border border-slate-200/80 bg-white/75 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-white dark:border-white/10 dark:bg-white/5 dark:text-zinc-300 dark:hover:bg-white/10 transition sm:text-sm';
+      });
+      panels.forEach((panel, i) => {
+        panel.classList.toggle('hidden', i !== index);
+      });
+    }
+
+    btns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectShot(Number(btn.getAttribute('data-shot') || '0'));
+      });
+    });
+
+    selectShot(0);
+  })();
+</script>

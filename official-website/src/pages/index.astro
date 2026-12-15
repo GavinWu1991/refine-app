@@ -1,5 +1,9 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
+import HeroOperationDemo from '../components/HeroOperationDemo.astro';
+import ScreenshotShowcase from '../components/ScreenshotShowcase.astro';
+import FeatureDeepDive from '../components/FeatureDeepDive.astro';
+import V1FeatureList from '../components/V1FeatureList.astro';
 
 const rawHost = (import.meta.env.PUBLIC_DL_HOST ?? '').trim();
 const normalizedHost = rawHost && !/^https?:\/\//i.test(rawHost) ? `https://${rawHost}` : rawHost;
@@ -81,51 +85,65 @@ const installScriptUrl = hasDlHost ? `${dlHost}/install.sh` : '#download';
     </div>
 
     <div class="lg:col-span-5">
-      <div class="glass-card space-y-4 p-5">
-        <div class="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
-          <span>候选面板演示（约 15 秒静音循环）</span>
-          <span class="pill-tag">词级对比 · 原位写回</span>
-        </div>
-
-        <div class="space-y-3 rounded-xl border border-slate-200/80 bg-slate-100/70 p-4 text-sm dark:border-white/10 dark:bg-zinc-950/60">
-          <div class="text-xs text-slate-500 dark:text-zinc-400">在 Slack / 飞书 / Jira / 编辑器中选中生硬英文：</div>
-          <div class="rounded-lg bg-white/80 p-2.5 font-mono text-xs text-slate-700 dark:bg-white/5 dark:text-zinc-300">
-            Please help to check <span class="rounded bg-slate-200 px-1 dark:bg-white/15">REF-42</span> ASAP, thanks.
-          </div>
-          <div class="text-xs text-slate-500 dark:text-zinc-400">快捷键唤起后词级对比（快捷键可在应用内自定义）：</div>
-          <div class="rounded-lg border border-accent/30 bg-white p-3 text-sm leading-relaxed dark:bg-zinc-900">
-            Could you please take a look at <span class="rounded bg-slate-200 px-1 font-mono text-xs dark:bg-white/15">REF-42</span> when you have a moment? Thanks!
-          </div>
-          <div class="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
-            <span>保留工单号 / 代码片段</span>
-            <span>回车确认原位写回</span>
-          </div>
-        </div>
-      </div>
+      <HeroOperationDemo />
     </div>
   </section>
 
   <section class="mt-16 grid gap-6 md:grid-cols-3">
     <article class="glass-card space-y-2 p-6">
-      <h2 class="text-base font-semibold">1. 少打断</h2>
+      <div class="text-xs font-semibold uppercase tracking-wider text-accent">01 · 少打断</div>
+      <h2 class="text-base font-semibold">跨应用唤起，原位写回</h2>
       <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
-        直接在当前应用唤起悬浮候选框，原样保留代码块、链接与工单号等受保护片段，确认后写回原文本框。
+        直接在当前应用唤起毛玻璃悬浮窗，原样保留代码块、链接与工单号等受保护片段，确认后写回原文本框。
       </p>
     </article>
 
     <article class="glass-card space-y-2 p-6">
-      <h2 class="text-base font-semibold">2. 采纳后留档</h2>
+      <div class="text-xs font-semibold uppercase tracking-wider text-accent">02 · 会沉淀</div>
+      <h2 class="text-base font-semibold">采纳即留档，FSRS 巩固</h2>
       <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
-        采纳结果可进入本机历史档案并在后台提炼知识点，方便随时检索回看写过的地道表达。
+        采纳结果进入本机 SQLite 历史档案与双语语料库，后台提炼表达知识点并用 FSRS 算法安排微练习复习。
       </p>
     </article>
 
     <article class="glass-card space-y-2 p-6">
-      <h2 class="text-base font-semibold">3. 本地与自备钥匙</h2>
+      <div class="text-xs font-semibold uppercase tracking-wider text-accent">03 · 零信任</div>
+      <h2 class="text-base font-semibold">本机脱敏，自备钥匙</h2>
       <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
-        数据库留在本机应用支持目录，API Key 只存当前用户登录钥匙串，敏感信息在离机前于本机完成脱敏。
+        数据库留在本机应用支持目录，API Key 只存当前用户登录钥匙串，敏感信息离机前于本机完成脱敏还原。
       </p>
     </article>
+  </section>
+
+  <ScreenshotShowcase />
+
+  <FeatureDeepDive />
+
+  <V1FeatureList />
+
+  <section class="mt-20">
+    <div class="glass-card flex flex-col items-start justify-between gap-6 p-6 sm:flex-row sm:items-center sm:p-8">
+      <div class="space-y-2">
+        <h2 class="text-xl font-bold tracking-tight sm:text-2xl">准备好让每天的英文表达更地道了吗？</h2>
+        <p class="text-sm text-slate-600 dark:text-zinc-300">
+          支持 macOS 14.0+（Apple Silicon 与 Intel 通用包），自备 API Key 即可立即开始使用。
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-3 shrink-0">
+        <a
+          href="/#download"
+          class="rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
+        >
+          立即下载安装
+        </a>
+        <a
+          href="/docs/quickstart"
+          class="rounded-xl border border-slate-300 bg-white/80 px-5 py-2.5 text-sm font-medium text-slate-800 transition hover:bg-white dark:border-white/15 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+        >
+          阅读快速上手
+        </a>
+      </div>
+    </div>
   </section>
 
   <script define:vars={{ dlHost, hasDlHost }}>

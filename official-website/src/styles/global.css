@@ -3,6 +3,10 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
   :root {
     color-scheme: light dark;
   }
@@ -17,6 +21,60 @@
   @apply rounded-2xl border border-slate-200/80 bg-white/75 backdrop-blur-xl shadow-sm dark:border-white/10 dark:bg-zinc-900/70;
 }
 
+.mac-window {
+  @apply rounded-2xl border border-slate-200/90 bg-white/85 backdrop-blur-2xl shadow-xl shadow-slate-900/5 dark:border-white/15 dark:bg-zinc-900/85 dark:shadow-black/50;
+}
+
+.hero-glow {
+  background: radial-gradient(circle at 50% 45%, rgba(10, 132, 255, 0.16), transparent 68%);
+}
+
 .pill-tag {
   @apply inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100/80 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:border-white/10 dark:bg-white/10 dark:text-zinc-200;
+}
+
+.diff-del {
+  @apply rounded bg-rose-500/15 px-1 text-rose-600 line-through dark:bg-rose-500/20 dark:text-rose-300;
+}
+
+.diff-ins {
+  @apply rounded bg-emerald-500/15 px-1 font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300;
+}
+
+@keyframes blink-caret {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+@keyframes keycap-press {
+  0%, 100% { transform: translateY(0); box-shadow: 0 2px 0 rgba(15, 23, 42, 0.15); }
+  50% { transform: translateY(1.5px); box-shadow: 0 0 0 rgba(15, 23, 42, 0.15); }
+}
+
+@keyframes hud-enter {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.animate-caret {
+  animation: blink-caret 1s step-end infinite;
+}
+
+.animate-keycap {
+  animation: keycap-press 1.2s ease-in-out infinite;
+}
+
+.animate-hud-enter {
+  animation: hud-enter 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-caret,
+  .animate-keycap,
+  .animate-hud-enter {
+    animation: none !important;
+  }
 }

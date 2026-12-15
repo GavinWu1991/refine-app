@@ -1,0 +1,104 @@
+---
+// Complete categorized feature list for Refine v1.0
+const categories = [
+  {
+    title: '跨应用润色与原位写回（Fast Loop）',
+    badge: '实时交互',
+    items: [
+      '全局自定义快捷键在任意 macOS 应用中随时唤起毛玻璃悬浮窗',
+      '后台线程通过 AXUIElement 抓取选区并在确认后原位写回，零阻塞主线程',
+      '多风格并行候选 Tab（职场地道 / 快速纠错 / 简洁直给 / 学术正式等）',
+      '实时 SSE 流式渲染与连接预热，支持按 Esc 立即断开网络流并丢弃草稿',
+      '每次润色展示总耗时、首字延迟（TTFT）与 Token 用量遥测',
+      '无实质改动自动跳过并提示，另提供独立极速语法纠错模式',
+    ],
+  },
+  {
+    title: '词级对比与格式保护',
+    badge: '精准可控',
+    items: [
+      '逐词红绿高亮对比（WordDiffEngine），直观审阅每一处增删改动',
+      '自动识别并保护行内代码、代码块、URL 链接、工单号与邮箱等片段',
+      '后处理边界与标点自动修复，避免模型改写破坏前后空白或格式',
+      '若模型意外丢失受保护片段，面板自动弹出缺漏预警提示',
+    ],
+  },
+  {
+    title: '即时翻译、自定义风格与习惯推荐',
+    badge: '个性化工作流',
+    items: [
+      '悬浮面板一键切换「润色 / 翻译」双模式，支持流式划词双语互译',
+      '自动沉淀可检索的个人双语语料库，方便跨项目复用高频表达',
+      '支持自由创建、编辑和排序自定义润色风格模板',
+      '按当前宿主应用与历史采纳习惯，自动推荐最契合的首选润色档',
+      '支持配置个人表达画像（Voice Profile），保持专属沟通语气与风格',
+    ],
+  },
+  {
+    title: '历史档案、知识点与 FSRS 复习（Slow Loop）',
+    badge: '表达积累',
+    items: [
+      '采纳记录持久化至本机应用支持目录 SQLite（WAL 模式），支持 FTS5 全文秒搜',
+      '后台 Slow Loop 异步提炼双语表达知识点、地道替换与用法解析',
+      '自动归档高频表达弱项（如中式直译、介词误用、时态与单复数）',
+      '内置基于 FSRS 间隔重复算法的读写微练习卡片，支持 4 档记忆评分',
+    ],
+  },
+  {
+    title: '隐私安全与本机脱敏',
+    badge: '零信任本地优先',
+    items: [
+      '文本离机前在本机完成邮箱、手机号、密钥 Token、内网域名与 URL 元数据脱敏',
+      '支持自定义脱敏词库与别名映射规则，模型仅看到安全占位符',
+      '模型返回后在本机精确无损还原敏感内容并写回目标应用',
+      'API Key 仅保存在当前用户的 macOS 登录钥匙串（Login Keychain）',
+      '无中转服务器、无云端账号体系、无行为追踪与内容上传',
+    ],
+  },
+  {
+    title: '模型生态、费用看板与更新体系',
+    badge: '透明可控',
+    items: [
+      '内置 OpenAI、Anthropic、DeepSeek、阿里云百炼、硅基流动、智谱、Kimi 与 Ollama 预设',
+      '支持 Fast Loop（快模型）与 Slow Loop（强模型）独立分流配置',
+      '远端模型目录定时校验与自动同步，支持废弃模型与新推荐模型提醒',
+      '4 级动态 Token 定价引擎，支持按模型自定义输入/输出单价',
+      '独立使用量与费用统计看板，清晰掌握 Token 消耗与成本趋势',
+      '内置自动检查更新、SHA256 校验与一键复制终端升级命令',
+    ],
+  },
+];
+---
+
+<section id="v1-list" class="mt-20 scroll-mt-20">
+  <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <div>
+      <span class="pill-tag border-accent/30 bg-accent-soft text-accent">Release v1.0</span>
+      <h2 class="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">Refine 1.0 完整功能清单</h2>
+    </div>
+    <p class="max-w-md text-sm text-slate-600 dark:text-zinc-400">
+      全部能力均已内置于 Refine 1.0 原生安装包，无需额外插件或云端订阅。
+    </p>
+  </div>
+
+  <div class="mt-8 grid gap-5 md:grid-cols-2">
+    {categories.map((cat) => (
+      <article class="glass-card p-6">
+        <div class="mb-4 flex items-center justify-between gap-2 border-b border-slate-200/70 pb-3 dark:border-white/10">
+          <h3 class="text-base font-semibold">{cat.title}</h3>
+          <span class="pill-tag shrink-0">{cat.badge}</span>
+        </div>
+        <ul class="space-y-2.5 text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+          {cat.items.map((item) => (
+            <li class="flex items-start gap-2.5">
+              <span class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300" aria-hidden="true">
+                ✓
+              </span>
+              <span>{item}</span>
+            </li>
+          ))}
+        </ul>
+      </article>
+    ))}
+  </div>
+</section>

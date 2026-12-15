@@ -1,0 +1,309 @@
+---
+// Interactive 4-step macOS operation animation for the Hero section
+---
+
+<div class="relative">
+  <div class="hero-glow pointer-events-none absolute -inset-6 -z-10 rounded-3xl"></div>
+
+  <div class="mac-window overflow-hidden p-4 sm:p-5" id="hero-demo-root">
+    <!-- Top bar: macOS traffic lights + step pills + play/pause -->
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3 dark:border-white/10">
+      <div class="flex items-center gap-1.5" aria-hidden="true">
+        <span class="h-2.5 w-2.5 rounded-full bg-rose-400"></span>
+        <span class="h-2.5 w-2.5 rounded-full bg-amber-400"></span>
+        <span class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+        <span class="ml-2 text-xs font-medium text-slate-500 dark:text-zinc-400">Slack · #eng-frontend</span>
+      </div>
+
+      <button
+        id="demo-toggle-btn"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-200/70 dark:border-white/10 dark:bg-white/5 dark:text-zinc-300 dark:hover:bg-white/10"
+        aria-label="暂停或继续动画演示"
+      >
+        <span id="demo-toggle-icon">❚❚</span>
+        <span id="demo-toggle-label">暂停演示</span>
+      </button>
+    </div>
+
+    <!-- Step indicator pills -->
+    <div class="mb-4 grid grid-cols-4 gap-1.5" role="tablist" aria-label="操作步骤">
+      <button type="button" class="demo-step-pill rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition" data-step="0">
+        1. 选中
+      </button>
+      <button type="button" class="demo-step-pill rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition" data-step="1">
+        2. 唤起脱敏
+      </button>
+      <button type="button" class="demo-step-pill rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition" data-step="2">
+        3. 流式对比
+      </button>
+      <button type="button" class="demo-step-pill rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition" data-step="3">
+        4. 写回留档
+      </button>
+    </div>
+
+    <!-- Host App Message Composer -->
+    <div class="relative rounded-xl border border-slate-200/80 bg-slate-50/90 p-3.5 dark:border-white/10 dark:bg-zinc-950/70">
+      <div class="mb-2 flex items-center justify-between text-[11px] text-slate-400 dark:text-zinc-500">
+        <span>发送给 @alex.chen</span>
+        <span id="demo-toast" class="hidden rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+          ✓ 已原位写回 · 后台提炼 1 条表达知识点
+        </span>
+      </div>
+
+      <!-- Editable text area -->
+      <div id="demo-composer-text" class="min-h-[3.25rem] font-mono text-xs leading-relaxed text-slate-800 dark:text-zinc-200">
+        <span id="demo-selected-span" class="rounded px-0.5 transition-colors duration-200 bg-accent/20 text-slate-900 dark:bg-accent/30 dark:text-white">
+          Please help to check <span class="rounded bg-slate-200/80 px-1 dark:bg-white/15">REF-42</span> and <span class="rounded bg-slate-200/80 px-1 dark:bg-white/15">user@corp.io</span> ASAP, thanks.
+        </span>
+        <span id="demo-written-span" class="hidden text-emerald-700 dark:text-emerald-300">
+          Could you please take a look at <span class="rounded bg-emerald-500/15 px-1 font-medium dark:bg-emerald-500/20">REF-42</span> and <span class="rounded bg-emerald-500/15 px-1 font-medium dark:bg-emerald-500/20">user@corp.io</span> when you have a moment? Thanks!
+        </span>
+        <span class="animate-caret inline-block h-3.5 w-0.5 align-middle bg-accent"></span>
+      </div>
+
+      <!-- Keycap overlay for Step 1 -->
+      <div id="demo-keycap-hint" class="mt-2.5 hidden items-center justify-between border-t border-slate-200/70 pt-2.5 text-[11px] text-slate-500 dark:border-white/10 dark:text-zinc-400">
+        <span>全局快捷键唤起（可自定义）</span>
+        <span class="inline-flex items-center gap-1">
+          <kbd class="animate-keycap rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:border-white/20 dark:bg-zinc-800 dark:text-zinc-200">⌥</kbd>
+          <span>+</span>
+          <kbd class="animate-keycap rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:border-white/20 dark:bg-zinc-800 dark:text-zinc-200">Space</kbd>
+        </span>
+      </div>
+    </div>
+
+    <!-- Floating Refine Frosted HUD Panel (visible in Step 1 & Step 2) -->
+    <div id="demo-hud-panel" class="animate-hud-enter mt-3 hidden rounded-2xl border border-slate-200/90 bg-white/90 p-3.5 shadow-lg backdrop-blur-xl dark:border-white/15 dark:bg-zinc-900/95">
+      <!-- Style tabs + Mode pill -->
+      <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1">
+          <button type="button" class="demo-style-tab rounded-lg px-2 py-1 text-[11px] font-medium transition" data-style="workplace">
+            职场地道
+          </button>
+          <button type="button" class="demo-style-tab rounded-lg px-2 py-1 text-[11px] font-medium transition" data-style="syntax">
+            快速纠错
+          </button>
+          <button type="button" class="demo-style-tab rounded-lg px-2 py-1 text-[11px] font-medium transition" data-style="concise">
+            简洁直给
+          </button>
+        </div>
+
+        <span class="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+          🛡 本机已脱敏 1 项 · 锁定 REF-42
+        </span>
+      </div>
+
+      <!-- Redaction preview bar -->
+      <div class="mb-2.5 flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-100/90 px-2.5 py-1.5 text-[11px] text-slate-600 dark:bg-white/5 dark:text-zinc-300">
+        <span class="text-slate-400 dark:text-zinc-500">离机请求：</span>
+        <span class="font-mono">...check <span class="rounded bg-accent/15 px-1 text-accent">REF-42</span> and <span class="rounded bg-amber-500/15 px-1 text-amber-700 dark:text-amber-300">[EMAIL_1]</span>...</span>
+      </div>
+
+      <!-- Streaming / Word Diff area -->
+      <div id="demo-hud-body" class="min-h-[4rem] rounded-xl border border-accent/25 bg-white/95 p-3 text-xs leading-relaxed text-slate-800 dark:border-accent/30 dark:bg-zinc-950/90 dark:text-zinc-100">
+        <!-- Populated dynamically by script -->
+      </div>
+
+      <!-- Footer telemetry + shortcuts -->
+      <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
+        <span id="demo-telemetry">360ms · 首字 135ms · 38 tok</span>
+        <div class="flex items-center gap-2">
+          <span><kbd class="rounded border border-slate-300 px-1 font-mono text-[10px] dark:border-white/20">↩</kbd> 写回</span>
+          <span><kbd class="rounded border border-slate-300 px-1 font-mono text-[10px] dark:border-white/20">Tab</kbd> 切换</span>
+          <span><kbd class="rounded border border-slate-300 px-1 font-mono text-[10px] dark:border-white/20">Esc</kbd> 秒断</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Step 0 / Step 3 helper caption -->
+    <div id="demo-caption" class="mt-3 flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
+      <span id="demo-caption-text">在任意应用选中草稿文本，准备唤起 Refine…</span>
+      <span class="font-mono text-[11px] text-accent">macOS 14+ 原生悬浮窗</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  (() => {
+    const root = document.getElementById('hero-demo-root');
+    if (!root) return;
+
+    const stepPills = Array.from(root.querySelectorAll('.demo-step-pill'));
+    const styleTabs = Array.from(root.querySelectorAll('.demo-style-tab'));
+    const toggleBtn = document.getElementById('demo-toggle-btn');
+    const toggleIcon = document.getElementById('demo-toggle-icon');
+    const toggleLabel = document.getElementById('demo-toggle-label');
+    const selectedSpan = document.getElementById('demo-selected-span');
+    const writtenSpan = document.getElementById('demo-written-span');
+    const keycapHint = document.getElementById('demo-keycap-hint');
+    const hudPanel = document.getElementById('demo-hud-panel');
+    const hudBody = document.getElementById('demo-hud-body');
+    const toast = document.getElementById('demo-toast');
+    const captionText = document.getElementById('demo-caption-text');
+    const telemetry = document.getElementById('demo-telemetry');
+
+    const styleOutputs = {
+      workplace: {
+        telemetry: '360ms · 首字 135ms · 38 tok',
+        diffHtml:
+          '<span class="diff-del">Please help to check</span> <span class="diff-ins">Could you please take a look at</span> <span class="rounded bg-slate-200/80 px-1 font-mono text-[11px] dark:bg-white/15">REF-42</span> and <span class="rounded bg-amber-500/15 px-1 font-mono text-[11px] text-amber-700 dark:text-amber-300">[EMAIL_1]</span> <span class="diff-del">ASAP, thanks.</span> <span class="diff-ins">when you have a moment? Thanks!</span>',
+        streamChunks: [
+          'Could you please',
+          ' take a look at',
+          ' REF-42 and [EMAIL_1]',
+          ' when you have a moment? Thanks!',
+        ],
+      },
+      syntax: {
+        telemetry: '210ms · 首字 95ms · 24 tok',
+        diffHtml:
+          'Please <span class="diff-del">help to</span> check <span class="rounded bg-slate-200/80 px-1 font-mono text-[11px] dark:bg-white/15">REF-42</span> and <span class="rounded bg-amber-500/15 px-1 font-mono text-[11px] text-amber-700 dark:text-amber-300">[EMAIL_1]</span> <span class="diff-ins">as soon as possible,</span> thanks.',
+        streamChunks: [
+          'Please check',
+          ' REF-42 and [EMAIL_1]',
+          ' as soon as possible, thanks.',
+        ],
+      },
+      concise: {
+        telemetry: '290ms · 首字 115ms · 29 tok',
+        diffHtml:
+          '<span class="diff-del">Please help to</span> <span class="diff-ins">Please</span> review <span class="rounded bg-slate-200/80 px-1 font-mono text-[11px] dark:bg-white/15">REF-42</span> and <span class="rounded bg-amber-500/15 px-1 font-mono text-[11px] text-amber-700 dark:text-amber-300">[EMAIL_1]</span> <span class="diff-del">ASAP,</span> <span class="diff-ins">when possible.</span> thanks.',
+        streamChunks: [
+          'Please review',
+          ' REF-42 and [EMAIL_1]',
+          ' when possible. Thanks.',
+        ],
+      },
+    };
+
+    const captions = [
+      '1/4 · 在任意应用选中草稿文本，AXUIElement 后台零卡顿读取选区',
+      '2/4 · 按下快捷键唤起毛玻璃悬浮窗，敏感邮箱在离机前于本机完成脱敏',
+      '3/4 · 实时流式输出，支持点击切换风格档与词级红绿对比预览',
+      '4/4 · 回车原位写回并自动还原邮箱，后台提炼表达知识点留档',
+    ];
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let currentStep = reducedMotion ? 2 : 0;
+    let currentStyle = 'workplace';
+    let isPlaying = !reducedMotion;
+    let loopTimer = null;
+    let streamTimer = null;
+
+    function updateStyleTabs() {
+      styleTabs.forEach((btn) => {
+        const active = btn.getAttribute('data-style') === currentStyle;
+        btn.className = active
+          ? 'demo-style-tab rounded-lg bg-accent px-2 py-1 text-[11px] font-medium text-white shadow-sm transition'
+          : 'demo-style-tab rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-200 dark:bg-white/5 dark:text-zinc-300 dark:hover:bg-white/10 transition';
+      });
+      if (telemetry) {
+        telemetry.textContent = styleOutputs[currentStyle].telemetry;
+      }
+    }
+
+    function renderStep(step) {
+      currentStep = step;
+      if (streamTimer) {
+        clearInterval(streamTimer);
+        streamTimer = null;
+      }
+
+      stepPills.forEach((pill, idx) => {
+        const active = idx === step;
+        pill.className = active
+          ? 'demo-step-pill rounded-lg bg-accent/15 px-2 py-1.5 text-center text-[11px] font-semibold text-accent ring-1 ring-accent/30 transition'
+          : 'demo-step-pill rounded-lg bg-slate-100/80 px-2 py-1.5 text-center text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:bg-white/5 dark:text-zinc-400 dark:hover:text-zinc-200 transition';
+      });
+
+      if (captionText) captionText.textContent = captions[step];
+
+      selectedSpan?.classList.toggle('hidden', step === 3);
+      writtenSpan?.classList.toggle('hidden', step !== 3);
+      toast?.classList.toggle('hidden', step !== 3);
+
+      keycapHint?.classList.toggle('hidden', step !== 1);
+      keycapHint?.classList.toggle('flex', step === 1);
+
+      const showHud = step === 1 || step === 2;
+      hudPanel?.classList.toggle('hidden', !showHud);
+
+      updateStyleTabs();
+
+      if (step === 1 && hudBody) {
+        hudBody.innerHTML =
+          '<span class="text-slate-400 dark:text-zinc-500">正在建立连接并流式接收首字…</span><span class="animate-caret ml-1 inline-block h-3.5 w-0.5 align-middle bg-accent"></span>';
+      } else if (step === 2 && hudBody) {
+        if (reducedMotion || !isPlaying) {
+          hudBody.innerHTML = styleOutputs[currentStyle].diffHtml;
+        } else {
+          const chunks = styleOutputs[currentStyle].streamChunks;
+          let i = 0;
+          let acc = '';
+          hudBody.innerHTML = '<span class="animate-caret inline-block h-3.5 w-0.5 align-middle bg-accent"></span>';
+          streamTimer = setInterval(() => {
+            if (i < chunks.length) {
+              acc += chunks[i];
+              i += 1;
+              hudBody.innerHTML = `${acc}<span class="animate-caret ml-0.5 inline-block h-3.5 w-0.5 align-middle bg-accent"></span>`;
+            } else {
+              clearInterval(streamTimer);
+              streamTimer = null;
+              hudBody.innerHTML = styleOutputs[currentStyle].diffHtml;
+            }
+          }, 340);
+        }
+      }
+    }
+
+    function scheduleLoop() {
+      if (loopTimer) clearInterval(loopTimer);
+      if (!isPlaying) return;
+      loopTimer = setInterval(() => {
+        renderStep((currentStep + 1) % 4);
+      }, 3600);
+    }
+
+    function updateToggleUi() {
+      if (toggleIcon) toggleIcon.textContent = isPlaying ? '❚❚' : '▶';
+      if (toggleLabel) toggleLabel.textContent = isPlaying ? '暂停演示' : '播放演示';
+    }
+
+    stepPills.forEach((pill) => {
+      pill.addEventListener('click', () => {
+        const next = Number(pill.getAttribute('data-step') || '0');
+        renderStep(next);
+        if (isPlaying) scheduleLoop();
+      });
+    });
+
+    styleTabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        currentStyle = tab.getAttribute('data-style') || 'workplace';
+        if (currentStep !== 2) {
+          renderStep(2);
+        } else {
+          updateStyleTabs();
+          if (hudBody) hudBody.innerHTML = styleOutputs[currentStyle].diffHtml;
+        }
+        if (isPlaying) scheduleLoop();
+      });
+    });
+
+    toggleBtn?.addEventListener('click', () => {
+      isPlaying = !isPlaying;
+      updateToggleUi();
+      if (isPlaying) {
+        scheduleLoop();
+      } else if (loopTimer) {
+        clearInterval(loopTimer);
+        loopTimer = null;
+      }
+    });
+
+    updateToggleUi();
+    renderStep(currentStep);
+    if (isPlaying) scheduleLoop();
+  })();
+</script>

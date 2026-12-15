@@ -1,0 +1,123 @@
+---
+// Six deep-dive feature cards highlighting Refine's core engineering and workflow design
+---
+
+<section id="features" class="mt-20 scroll-mt-20">
+  <div class="max-w-2xl">
+    <span class="pill-tag border-accent/30 bg-accent-soft text-accent">核心特性</span>
+    <h2 class="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">为高频英文写作打磨的每一个细节</h2>
+    <p class="mt-2 text-sm leading-relaxed text-slate-600 dark:text-zinc-400">
+      不止是一次性的 AI 改写，而是兼顾跨应用速度、格式安全、个人习惯与长期表达积累的完整闭环。
+    </p>
+  </div>
+
+  <div class="mt-8 grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+    <article class="glass-card flex flex-col justify-between gap-4 p-6">
+      <div class="space-y-3">
+        <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-accent/15 text-accent">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+          </svg>
+        </div>
+        <h3 class="text-base font-semibold">毫秒级流式加速与智能跳过</h3>
+        <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+          支持连接预热与实时 SSE 流式渲染，随时按 <code class="font-mono text-xs">Esc</code> 立即断开底层请求；原文无需修改时自动跳过提示，另设极速语法纠错模式。
+        </p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <span class="pill-tag">TTFT 首字监测</span>
+        <span class="pill-tag">Esc 秒断</span>
+      </div>
+    </article>
+
+    <article class="glass-card flex flex-col justify-between gap-4 p-6">
+      <div class="space-y-3">
+        <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 7h12M8 12h12M8 17h8M4 7h.01M4 12h.01M4 17h.01" />
+          </svg>
+        </div>
+        <h3 class="text-base font-semibold">词级对比与受保护片段边界</h3>
+        <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+          自动锁定行内代码、代码块、URL、工单号与提及标签，结合后处理边界修复避免破坏原句格式；逐词红绿对比一眼看清改动。
+        </p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <span class="pill-tag">Word Diff</span>
+        <span class="pill-tag">格式边界修复</span>
+      </div>
+    </article>
+
+    <article class="glass-card flex flex-col justify-between gap-4 p-6">
+      <div class="space-y-3">
+        <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1m14 20l-5-10-5 10m1.4-3h7.2" />
+          </svg>
+        </div>
+        <h3 class="text-base font-semibold">即时划词翻译与双语语料库</h3>
+        <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+          无需另开翻译工具，在悬浮面板内一键切换「润色 / 翻译」双模式，流式输出中英互译并自动沉淀为可检索的个人双语语料库。
+        </p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <span class="pill-tag">润色 / 翻译双模</span>
+        <span class="pill-tag">语料沉淀</span>
+      </div>
+    </article>
+
+    <article class="glass-card flex flex-col justify-between gap-4 p-6">
+      <div class="space-y-3">
+        <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+          </svg>
+        </div>
+        <h3 class="text-base font-semibold">习惯感知与个人表达画像</h3>
+        <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+          根据当前应用与过往采纳偏好自动推荐首选润色档；支持自定义多套风格 Prompt 与个人语气画像（Voice Profile），越用越顺手。
+        </p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <span class="pill-tag">自定义风格</span>
+        <span class="pill-tag">Voice Profile</span>
+      </div>
+    </article>
+
+    <article class="glass-card flex flex-col justify-between gap-4 p-6">
+      <div class="space-y-3">
+        <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+          </svg>
+        </div>
+        <h3 class="text-base font-semibold">本机知识留档与 FSRS 复习</h3>
+        <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+          所有记录留在本机 SQLite + FTS5，后台 Slow Loop 异步提炼表达知识点并归档常见弱项，配合 FSRS 间隔重复算法进行读写微练习。
+        </p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <span class="pill-tag">SQLite + FTS5</span>
+        <span class="pill-tag">FSRS 间隔复习</span>
+      </div>
+    </article>
+
+    <article class="glass-card flex flex-col justify-between gap-4 p-6">
+      <div class="space-y-3">
+        <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+          </svg>
+        </div>
+        <h3 class="text-base font-semibold">多模型生态、动态定价与隐私</h3>
+        <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+          内置 8 大模型预设与远端目录同步，支持 4 级动态 Token 定价与自定义单价；敏感信息离机前本机脱敏，API Key 仅存系统登录钥匙串。
+        </p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <span class="pill-tag">4 级动态定价</span>
+        <span class="pill-tag">登录钥匙串</span>
+      </div>
+    </article>
+  </div>
+</section>
