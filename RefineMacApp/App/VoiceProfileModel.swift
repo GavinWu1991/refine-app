@@ -229,7 +229,7 @@ final class VoiceProfileModel {
                 let fresh = try await repository.resetProfile(at: now)
                 self.snapshot = fresh
                 self.statusNotice = VoiceProfileStatusNotice(
-                    message: "已清空表达画像并重新设定学习起点；原有历史记录与薄弱点档案均完整保留。",
+                    message: "已清空表达画像并重新设定学习起点；原有历史记录、薄弱点档案、诊断原料、温习计划和作答历史均完整保留。",
                     tone: .positive
                 )
             } catch {

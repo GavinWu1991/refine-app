@@ -261,6 +261,7 @@ public struct ExtractKnowledge: Sendable {
                 assignmentSource = "auto_rule"
             }
 
+            let normalizedPattern = PatternKeyNormalizer.normalize(item.patternKey ?? "")
             builtPoints.append(KnowledgePoint(
                 id: UUID().uuidString.lowercased(),
                 polishRecordID: recordID,
@@ -281,7 +282,11 @@ public struct ExtractKnowledge: Sendable {
                 deletedAt: nil,
                 conceptID: resolvedConceptID,
                 canonicalKey: computedKey.isEmpty ? nil : computedKey,
-                assignmentSource: assignmentSource
+                assignmentSource: assignmentSource,
+                errorCategory: item.errorCategory,
+                patternKey: normalizedPattern.isEmpty ? nil : normalizedPattern,
+                patternTitle: item.patternTitle,
+                microTip: item.microTip
             ))
         }
 

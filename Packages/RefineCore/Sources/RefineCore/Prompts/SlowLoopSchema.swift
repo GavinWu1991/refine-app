@@ -1,7 +1,7 @@
 import Foundation
 
 public enum SlowLoopSchema {
-    public static let version = "1"
+    public static let version = "2"
     public static let acceptedVersions: Set<String> = ["1", "2"]
     public static let name = "refine_knowledge_extraction"
 
@@ -12,7 +12,7 @@ public enum SlowLoopSchema {
         "properties": [
             "schema_version": [
                 "type": "string",
-                "enum": ["1"],
+                "enum": ["2"],
             ],
             "knowledge_points": [
                 "type": "array",
@@ -31,6 +31,10 @@ public enum SlowLoopSchema {
                         "canonical_pattern",
                         "canonical_rule_zh",
                         "matched_concept_id",
+                        "error_category",
+                        "pattern_key",
+                        "pattern_title",
+                        "micro_tip",
                         "confidence",
                     ],
                     "properties": [
@@ -48,6 +52,22 @@ public enum SlowLoopSchema {
                         "canonical_pattern": ["type": "string"],
                         "canonical_rule_zh": ["type": "string"],
                         "matched_concept_id": ["type": "string"],
+                        "error_category": [
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "article_determiner",
+                                "verb_tense",
+                                "preposition",
+                                "collocation_idiom",
+                                "sentence_structure",
+                                "tech_terminology",
+                                "tone_register",
+                            ],
+                        ],
+                        "pattern_key": ["type": "string"],
+                        "pattern_title": ["type": "string"],
+                        "micro_tip": ["type": "string"],
                         "confidence": ["type": "number"],
                     ],
                 ],
@@ -73,6 +93,18 @@ public enum SlowLoopSchema {
     - canonical_rule_zh: concise Simplified Chinese rule title summarizing the canonical pattern, or an empty string if none is needed.
     - matched_concept_id: exact id of an existing archive concept from the provided hints if this rewrite expresses the same rule; otherwise empty string "".
     confidence is a number from 0 to 1.
+    error_category is "" when the point is a positive preference rather than a correction.
+    Otherwise error_category is one of:
+    article_determiner, verb_tense, preposition, collocation_idiom,
+    sentence_structure, tech_terminology, tone_register.
+    pattern_key is a short reusable kebab-case key for the same root cause across sentences.
+    Reuse a recommended key when it fits, for example:
+    missing-article, article-a-an, discuss-without-about, on-not-in-weekday,
+    there-are-not-there-have, open-a-pr, kick-off-meeting.
+    pattern_title is a short human title for that pattern.
+    rationale_zh should explain in one concise Simplified Chinese sentence why the rewrite is more natural.
+    micro_tip is an optional short memory hint, or "".
+    source_span must be copied from the Draft when possible; otherwise "".
     """
 
     /// Shared inline schema prompt for OpenAI-compatible endpoints operating in `json_object` mode.
@@ -80,7 +112,7 @@ public enum SlowLoopSchema {
     \(system)
     Return a single JSON object with this exact structure and no extra keys:
     {
-      "schema_version": "1",
+      "schema_version": "2",
       "knowledge_points": [
         {
           "kind": "term | phrasing | tone | glossary",
@@ -94,6 +126,10 @@ public enum SlowLoopSchema {
           "canonical_pattern": "short canonical core English expression",
           "canonical_rule_zh": "concise Simplified Chinese canonical rule title, or empty string",
           "matched_concept_id": "matching existing concept id or empty string",
+          "error_category": "empty string or one of article_determiner, verb_tense, preposition, collocation_idiom, sentence_structure, tech_terminology, tone_register",
+          "pattern_key": "short reusable kebab-case key, or empty string",
+          "pattern_title": "short human title for that pattern, or empty string",
+          "micro_tip": "optional short memory hint, or empty string",
           "confidence": 0.8
         }
       ]
@@ -159,6 +195,10 @@ public struct AcceptedKnowledge: Sendable, Equatable {
     public var canonicalPattern: String?
     public var canonicalRuleZh: String?
     public var matchedConceptID: String?
+    public var errorCategory: String?
+    public var patternKey: String?
+    public var patternTitle: String?
+    public var microTip: String?
     public var confidence: Double
 
     public init(
@@ -173,6 +213,10 @@ public struct AcceptedKnowledge: Sendable, Equatable {
         canonicalPattern: String? = nil,
         canonicalRuleZh: String? = nil,
         matchedConceptID: String? = nil,
+        errorCategory: String? = nil,
+        patternKey: String? = nil,
+        patternTitle: String? = nil,
+        microTip: String? = nil,
         confidence: Double
     ) {
         self.kind = kind
@@ -186,6 +230,10 @@ public struct AcceptedKnowledge: Sendable, Equatable {
         self.canonicalPattern = canonicalPattern
         self.canonicalRuleZh = canonicalRuleZh
         self.matchedConceptID = matchedConceptID
+        self.errorCategory = errorCategory
+        self.patternKey = patternKey
+        self.patternTitle = patternTitle
+        self.microTip = microTip
         self.confidence = confidence
     }
 }
@@ -198,8 +246,9 @@ public enum SlowLoopValidationError: Error, Sendable, Equatable {
 
 public enum SlowLoopValidator {
     private static let kinds: Set<String> = ["term", "phrasing", "tone", "glossary"]
+    private static let v2RequiredKeys = ["error_category", "pattern_key", "pattern_title", "micro_tip"]
 
-    public static func validate(jsonData: Data) throws -> [AcceptedKnowledge] {
+    public static func validate(jsonData: Data, sourceText: String? = nil) throws -> [AcceptedKnowledge] {
         guard let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
             throw SlowLoopValidationError.invalidJSON
         }
@@ -213,6 +262,10 @@ public enum SlowLoopValidator {
         var accepted: [AcceptedKnowledge] = []
         for item in rawItems {
             guard accepted.count < 8, let object = item as? [String: Any] else { continue }
+            if version == "2" {
+                let missingRequired = v2RequiredKeys.contains { object[$0] == nil }
+                if missingRequired { continue }
+            }
             guard let kind = (object["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                   kinds.contains(kind),
                   let title = (object["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -221,6 +274,12 @@ public enum SlowLoopValidator {
                   !preferred.isEmpty,
                   let confidence = numericConfidence(object["confidence"])
             else { continue }
+
+            let rawCategory = (object["error_category"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !rawCategory.isEmpty, ErrorCategory.parse(rawCategory) == nil {
+                continue
+            }
+
             let titleZh = (object["title_zh"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             let source = (object["source_span"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             let preferredZh = (object["preferred_zh"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -229,6 +288,10 @@ public enum SlowLoopValidator {
             let canonicalPattern = (object["canonical_pattern"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             let canonicalRuleZh = (object["canonical_rule_zh"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             let matchedConceptID = (object["matched_concept_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let patternKey = (object["pattern_key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let patternTitle = (object["pattern_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let microTip = (object["micro_tip"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            _ = sourceText
             accepted.append(AcceptedKnowledge(
                 kind: kind,
                 title: title,
@@ -241,6 +304,10 @@ public enum SlowLoopValidator {
                 canonicalPattern: canonicalPattern,
                 canonicalRuleZh: canonicalRuleZh,
                 matchedConceptID: matchedConceptID,
+                errorCategory: rawCategory.nilIfEmpty,
+                patternKey: patternKey,
+                patternTitle: patternTitle,
+                microTip: microTip,
                 confidence: confidence
             ))
         }

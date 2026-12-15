@@ -512,6 +512,44 @@ public final class GRDBKnowledgePointRepository: KnowledgePointRepository, Senda
         }
     }
 
+    public func fetchKnowledgeArchiveEntries() async throws -> [KnowledgeArchiveEntry] {
+        try await pool.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT kp.*,
+                       pr.source_text AS archive_source_text,
+                       pr.polished_text AS archive_polished_text,
+                       pr.source_app_bundle_id AS archive_source_app_bundle_id,
+                       pr.source_app_name AS archive_source_app_name,
+                       pr.created_at AS archive_record_created_at,
+                       pr.adopted_at AS archive_adopted_at
+                FROM knowledge_points AS kp
+                JOIN polish_records AS pr ON kp.polish_record_id = pr.id
+                WHERE kp.deleted_at IS NULL
+                  AND pr.deleted_at IS NULL
+                  AND pr.adoption_state = ?
+                ORDER BY COALESCE(pr.adopted_at, pr.created_at) DESC, kp.created_at DESC
+                """, arguments: [AdoptionState.adopted])
+            return rows.compactMap { row -> KnowledgeArchiveEntry? in
+                guard let pointRow = try? KnowledgePointRow(row: row) else { return nil }
+                let sourceText: String = row["archive_source_text"] ?? ""
+                let polishedText: String = row["archive_polished_text"] ?? ""
+                let bundleID: String? = row["archive_source_app_bundle_id"]
+                let appName: String? = row["archive_source_app_name"]
+                let createdAt: String = row["archive_record_created_at"] ?? pointRow.createdAt
+                let adoptedAt: String? = row["archive_adopted_at"]
+                return KnowledgeArchiveEntry(
+                    point: pointRow.toDomain(),
+                    sourceText: sourceText,
+                    polishedText: polishedText,
+                    sourceAppBundleID: bundleID,
+                    sourceAppName: appName,
+                    recordCreatedAt: createdAt,
+                    adoptedAt: adoptedAt
+                )
+            }
+        }
+    }
+
     public func hidePoint(id: String, at timestamp: String) async throws -> Bool {
         try await pool.write { db in
             try db.execute(

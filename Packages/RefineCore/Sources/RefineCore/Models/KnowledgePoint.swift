@@ -1,5 +1,36 @@
 import Foundation
 
+public enum ErrorCategory: String, Sendable, Equatable, CaseIterable, Identifiable {
+    case articleDeterminer = "article_determiner"
+    case verbTense = "verb_tense"
+    case preposition = "preposition"
+    case collocationIdiom = "collocation_idiom"
+    case sentenceStructure = "sentence_structure"
+    case techTerminology = "tech_terminology"
+    case toneRegister = "tone_register"
+
+    public var id: String { rawValue }
+
+    public var titleZh: String {
+        switch self {
+        case .articleDeterminer: "冠词与限定词"
+        case .verbTense: "动词时态与主谓一致"
+        case .preposition: "介词搭配"
+        case .collocationIdiom: "词汇搭配与地道表达"
+        case .sentenceStructure: "句式结构与语序"
+        case .techTerminology: "技术术语与工程用词"
+        case .toneRegister: "语气与沟通分寸"
+        }
+    }
+
+    public static func parse(_ raw: String?) -> ErrorCategory? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return ErrorCategory(rawValue: trimmed)
+    }
+}
+
 public struct KnowledgePoint: Sendable, Equatable, Identifiable {
     public var id: String
     public var polishRecordID: String?
@@ -22,6 +53,18 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
     public var conceptID: String?
     public var canonicalKey: String?
     public var assignmentSource: String?
+    public var errorCategory: String?
+    public var patternKey: String?
+    public var patternTitle: String?
+    public var microTip: String?
+
+    public var resolvedErrorCategory: ErrorCategory? {
+        ErrorCategory.parse(errorCategory)
+    }
+
+    public var isVoicePositiveSample: Bool {
+        resolvedErrorCategory == nil && ["term", "tone", "glossary"].contains(kind)
+    }
 
     public var hasBilingualDetails: Bool {
         let fields = [titleZh, preferredZh, rationaleZh]
@@ -54,7 +97,11 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
         deletionCause: String? = nil,
         conceptID: String? = nil,
         canonicalKey: String? = nil,
-        assignmentSource: String? = nil
+        assignmentSource: String? = nil,
+        errorCategory: String? = nil,
+        patternKey: String? = nil,
+        patternTitle: String? = nil,
+        microTip: String? = nil
     ) {
         self.id = id
         self.polishRecordID = polishRecordID
@@ -77,5 +124,9 @@ public struct KnowledgePoint: Sendable, Equatable, Identifiable {
         self.conceptID = conceptID
         self.canonicalKey = canonicalKey
         self.assignmentSource = assignmentSource
+        self.errorCategory = errorCategory
+        self.patternKey = patternKey
+        self.patternTitle = patternTitle
+        self.microTip = microTip
     }
 }

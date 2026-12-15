@@ -124,6 +124,10 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
     var conceptID: String?
     var canonicalKey: String?
     var assignmentSource: String?
+    var errorCategory: String?
+    var patternKey: String?
+    var patternTitle: String?
+    var microTip: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -147,6 +151,10 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
         case conceptID = "concept_id"
         case canonicalKey = "canonical_key"
         case assignmentSource = "assignment_source"
+        case errorCategory = "error_category"
+        case patternKey = "pattern_key"
+        case patternTitle = "pattern_title"
+        case microTip = "micro_tip"
     }
 
     func toDomain() -> KnowledgePoint {
@@ -171,7 +179,11 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             deletionCause: deletionCause,
             conceptID: conceptID,
             canonicalKey: canonicalKey,
-            assignmentSource: assignmentSource
+            assignmentSource: assignmentSource,
+            errorCategory: errorCategory,
+            patternKey: patternKey,
+            patternTitle: patternTitle,
+            microTip: microTip
         )
     }
 
@@ -197,7 +209,18 @@ struct KnowledgePointRow: Codable, FetchableRecord, PersistableRecord, Sendable 
             deletionCause: point.deletionCause,
             conceptID: point.conceptID,
             canonicalKey: point.canonicalKey,
-            assignmentSource: point.assignmentSource
+            assignmentSource: point.assignmentSource,
+            errorCategory: Self.nilIfBlank(point.errorCategory),
+            patternKey: Self.nilIfBlank(point.patternKey),
+            patternTitle: Self.nilIfBlank(point.patternTitle),
+            microTip: Self.nilIfBlank(point.microTip)
         )
+    }
+
+    private static func nilIfBlank(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 }

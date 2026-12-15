@@ -25,6 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
         bootstrap.start()
         statusBar = StatusBarController(bootstrap: bootstrap)
+        bootstrap.statusBar = statusBar
+        bootstrap.history?.onReviewStateChanged = { [weak bootstrap] in
+            bootstrap?.refreshReviewBadge()
+        }
+        bootstrap.history?.refreshReviewDueCount()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(windowWillClose(_:)),

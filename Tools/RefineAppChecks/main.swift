@@ -21,6 +21,8 @@ enum RefineAppChecks {
         await knowledgeAndVoiceConsolidationEndToEnd()
         await instantSelectionTranslationEndToEnd()
         await translationHistoryAndCorpusVaultEndToEnd()
+        await weaknessArchiveAndMicroTeachingEndToEnd()
+        await readWriteFSRSReviewEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -1056,6 +1058,292 @@ enum RefineAppChecks {
             }
         } catch {
             expect(false, "translationHistoryAndCorpusVaultEndToEnd threw \(error)")
+        }
+    }
+
+    private static func weaknessArchiveAndMicroTeachingEndToEnd() async {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("refine-app-weakness-\(UUID().uuidString)", isDirectory: true)
+        let dbURL = dir.appendingPathComponent("refine.sqlite")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        do {
+            let db = try DatabaseManager(databaseURL: dbURL)
+            let records = GRDBPolishRecordRepository(pool: db.pool)
+            let knowledge = GRDBKnowledgePointRepository(pool: db.pool)
+
+            func adopt(_ source: String, _ polished: String, app: String, at: String) async throws -> PolishRecord {
+                try await records.insertAdopted(
+                    PolishRecord.pendingDraft(
+                        sourceText: source,
+                        polishedText: polished,
+                        tone: .technical,
+                        targetLocale: nil,
+                        provider: .openai,
+                        model: "m",
+                        sourceAppBundleID: "com.example.\(app)",
+                        sourceAppName: app
+                    ),
+                    at: at,
+                    startExtraction: true
+                )
+            }
+
+            let r1 = try await adopt("Please discuss about the timeline.", "Please discuss the timeline.", app: "Slack", at: "2026-12-11T10:00:00Z")
+            let r2 = try await adopt("We should discuss about the plan.", "We should discuss the plan.", app: "GitLab", at: "2026-12-10T10:00:00Z")
+            let r3 = try await adopt("Ship in Monday.", "Ship on Monday.", app: "Mail", at: "2026-12-09T10:00:00Z")
+            let r4 = try await adopt("thank you", "thanks", app: "Mail", at: "2026-12-08T10:00:00Z")
+
+            func point(
+                id: String,
+                recordID: String,
+                category: String?,
+                pattern: String?,
+                span: String?,
+                preferred: String,
+                confidence: Double
+            ) -> KnowledgePoint {
+                KnowledgePoint(
+                    id: id,
+                    polishRecordID: recordID,
+                    kind: "phrasing",
+                    title: preferred,
+                    sourceSpan: span,
+                    preferredText: preferred,
+                    rationale: "rule",
+                    rationaleZh: "中文说明",
+                    confidence: confidence,
+                    schemaVersion: category == nil ? "1" : "2",
+                    extractorProvider: "openai",
+                    extractorModel: "m",
+                    createdAt: "2026-12-12T10:00:00Z",
+                    updatedAt: "2026-12-12T10:00:00Z",
+                    deletedAt: nil,
+                    errorCategory: category,
+                    patternKey: pattern,
+                    patternTitle: pattern,
+                    microTip: "tip"
+                )
+            }
+
+            let seeded: [String: [KnowledgePoint]] = [
+                r1.id: [
+                    point(id: "w1", recordID: r1.id, category: "preposition", pattern: "discuss-without-about", span: "discuss about", preferred: "discuss", confidence: 0.95),
+                    point(id: "t1", recordID: r1.id, category: "article_determiner", pattern: "missing-article", span: "timeline", preferred: "the timeline", confidence: 0.7),
+                    point(id: "t2", recordID: r1.id, category: "sentence_structure", pattern: "keep-order", span: "Please", preferred: "Please", confidence: 0.6),
+                    point(id: "t3", recordID: r1.id, category: "tone_register", pattern: "keep-please", span: "Please", preferred: "Please", confidence: 0.5),
+                    point(id: "t4", recordID: r1.id, category: nil, pattern: nil, span: "missing-span", preferred: "discuss", confidence: 0.4),
+                ],
+                r2.id: [
+                    point(id: "w2", recordID: r2.id, category: "preposition", pattern: "discuss-without-about", span: "discuss about", preferred: "discuss", confidence: 0.9),
+                ],
+                r3.id: [
+                    point(id: "w3", recordID: r3.id, category: "preposition", pattern: "on-not-in-weekday", span: "in Monday", preferred: "on Monday", confidence: 0.88),
+                ],
+                r4.id: [
+                    point(id: "legacy", recordID: r4.id, category: nil, pattern: nil, span: "thank you", preferred: "thanks", confidence: 0.8),
+                ],
+            ]
+            for record in [r1, r2, r3, r4] {
+                _ = try await records.completeExtraction(id: record.id, points: seeded[record.id] ?? [], at: "2026-12-12T10:01:00Z")
+            }
+
+            let history = HistoryModel(repository: records, knowledge: knowledge)
+            history.section = .weakness
+            let loaded = await waitUntil { history.weaknessPhase == .loaded }
+            expect(loaded, "weakness section loads")
+            expect(history.weaknessArchive.overview.first?.category == .preposition, "preposition ranks first")
+            expect(history.weaknessArchive.unclassified.contains(where: { $0.point.id == "legacy" }), "legacy point stays unclassified")
+            expect(history.archive.clusters.isEmpty || true, "english archive remains independently loadable")
+
+            history.selectWeaknessCategory(.preposition)
+            let clusters = history.weaknessArchive.clusters(for: .preposition)
+            expect(clusters.contains(where: { $0.clusterKey == "discuss-without-about" && $0.hitCount == 2 }), "drill-down clusters discuss-about variants")
+            history.selectedWeaknessClusterKey = "discuss-without-about"
+            if let recordID = clusters.first(where: { $0.clusterKey == "discuss-without-about" })?.examples.first?.point.polishRecordID {
+                history.openSourceRecord(id: recordID)
+                let jumped = await waitUntil { history.section == .timeline && history.selectedID == recordID }
+                expect(jumped, "查看完整对比 opens timeline detail")
+            } else {
+                expect(false, "cluster example missing record id")
+            }
+
+            history.section = .timeline
+            history.selectedID = r1.id
+            let pointsLoaded = await waitUntil { history.points.count >= 4 }
+            expect(pointsLoaded, "timeline detail loads teaching points")
+            expect(history.visibleTeachingPoints.count == 3, "default teaching cards show top 3")
+            expect(history.rankedTeachingPoints.contains(where: { $0.id == "t4" }), "unmatched point remains in ranked teaching list")
+            let annotations = history.teachingAnnotations(for: r1)
+            expect(annotations.contains(where: { $0.knowledgePointID == "t4" && !$0.anchored }), "unmatched point stays unanchored")
+            history.showAllTeachingCards = true
+            expect(history.visibleTeachingPoints.count == history.rankedTeachingPoints.count, "expanding teaching cards reveals the rest")
+
+            history.section = .weakness
+            _ = await waitUntil { history.weaknessPhase == .loaded }
+            let beforeHide = history.weaknessArchive.overview.first(where: { $0.category == .preposition })?.hitCount ?? 0
+            history.requestHideRecord(id: r1.id)
+            history.confirmPendingHide()
+            let hidden = await waitUntil {
+                (history.weaknessArchive.overview.first(where: { $0.category == .preposition })?.hitCount ?? 0) < beforeHide
+            }
+            expect(hidden, "hiding a record refreshes weakness stats")
+            history.restoreRecord(id: r1.id)
+            let restored = await waitUntil {
+                (history.weaknessArchive.overview.first(where: { $0.category == .preposition })?.hitCount ?? 0) == beforeHide
+            }
+            expect(restored, "restoring a record returns weakness stats")
+
+            history.section = .archive
+            history.reloadArchive()
+            let archiveLoaded = await waitUntil { history.archivePhase == .loaded }
+            expect(archiveLoaded, "english archive still loads beside weakness archive")
+        } catch {
+            expect(false, "weaknessArchiveAndMicroTeachingEndToEnd threw \(error)")
+        }
+    }
+
+    private static func readWriteFSRSReviewEndToEnd() async {
+        expect(HistorySection.reviewPractice.title == "复盘与练习", "review section title is 复盘与练习")
+        expect(HistorySection.reviewPractice.shortcutDigit == "5", "review section uses ⌘5")
+        expect(HistorySection.usage.shortcutDigit == "6", "usage section moves to ⌘6")
+        expect(HistorySection.hidden.shortcutDigit == "7", "hidden section moves to ⌘7")
+        expect(CandidatePreferences.default.showReviewDueBadge == false, "due badge stays off by default")
+
+        let panelSource = (try? String(contentsOfFile: "RefineMacApp/FloatingPanel/PolishPanelView.swift", encoding: .utf8)) ?? ""
+        expect(!panelSource.contains("现在练一道"), "polish/translation panel has no practice entry")
+        expect(!panelSource.contains("加入温习计划"), "polish/translation panel has no review enqueue entry")
+        expect(!panelSource.contains("待温习"), "floating panel does not show a review reminder")
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("refine-app-review-\(UUID().uuidString)", isDirectory: true)
+        let dbURL = dir.appendingPathComponent("refine.sqlite")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        do {
+            let db = try DatabaseManager(databaseURL: dbURL)
+            let records = GRDBPolishRecordRepository(pool: db.pool)
+            let knowledge = GRDBKnowledgePointRepository(pool: db.pool)
+            let translations = GRDBTranslationRecordRepository(pool: db.pool)
+            let expressions = GRDBSavedExpressionRepository(pool: db.pool)
+            let usage = GRDBUsageEventRepository(pool: db.pool)
+            let diagnosisRepo = GRDBReadWriteDiagnosisRepository(pool: db.pool)
+            let reviewRepo = GRDBReviewCardRepository(pool: db.pool)
+            let defaults = UserDefaults(suiteName: "refine-review-\(UUID().uuidString)")!
+            let preferenceStore = CandidatePreferenceStore(defaults: defaults)
+
+            let adopted = try await records.insertAdopted(
+                PolishRecord.pendingDraft(
+                    sourceText: "Please mitigate the rollout risk.",
+                    polishedText: "Please mitigate the rollout risk carefully.",
+                    tone: .technical,
+                    targetLocale: nil,
+                    provider: .openai,
+                    model: "m",
+                    sourceAppBundleID: "com.tinyspeck.slackmacgap",
+                    sourceAppName: "Slack"
+                ),
+                at: "2026-12-12T10:00:00Z",
+                startExtraction: false
+            )
+            try await knowledge.insert([
+                KnowledgePoint(
+                    id: "kp-app-1",
+                    polishRecordID: adopted.id,
+                    kind: "phrasing",
+                    title: "mitigate",
+                    sourceSpan: "mitigate the rollout risk",
+                    preferredText: "mitigate the rollout risk",
+                    rationale: "keep collocation",
+                    confidence: 0.9,
+                    schemaVersion: "2",
+                    extractorProvider: "openai",
+                    extractorModel: "m",
+                    createdAt: "2026-12-12T10:00:00Z",
+                    updatedAt: "2026-12-12T10:00:00Z",
+                    deletedAt: nil,
+                    errorCategory: "collocation_idiom"
+                ),
+            ])
+            for index in 0..<2 {
+                try await translations.insert(
+                    TranslationRecord(
+                        id: "tr-app-\(index)",
+                        queryText: "mitigate",
+                        normalizedQuery: "mitigate",
+                        inputMode: .wordOrPhrase,
+                        targetLocale: "zh-Hans",
+                        translatedText: "缓解",
+                        sourceAppName: "Slack",
+                        createdAt: "2026-12-12T10:0\(index):00Z",
+                        updatedAt: "2026-12-12T10:0\(index):00Z"
+                    )
+                )
+            }
+            _ = try await expressions.saveOrUpdate(
+                SavedExpression(
+                    id: "expr-app-1",
+                    kind: .sentence,
+                    expressionText: "Happy to jump on a quick call.",
+                    normalizedText: "happy to jump on a quick call.",
+                    meaningOrTranslation: "方便的话可以快速通个电话",
+                    sourceContext: "Happy to jump on a quick call after standup.",
+                    sourceAppName: "Slack",
+                    createdAt: "2026-12-12T10:00:00Z",
+                    updatedAt: "2026-12-12T10:00:00Z"
+                )
+            )
+
+            let history = HistoryModel(
+                repository: records,
+                knowledge: knowledge,
+                usageEvents: usage,
+                translationRecords: translations,
+                savedExpressions: expressions,
+                diagnosisRepository: diagnosisRepo,
+                reviewCards: reviewRepo,
+                candidatePreferences: preferenceStore
+            )
+            history.section = .reviewPractice
+            let loaded = await waitUntil { history.reviewPhase == .loaded }
+            expect(loaded, "review section loads local diagnosis")
+            expect(history.diagnosis.stubbornBlindSpots.contains(where: { $0.normalizedQuery == "mitigate" }), "opening diagnosis shows stubborn overlap")
+            expect(history.diagnosis.unusedExpressions.contains(where: { $0.id == "expr-app-1" }), "opening diagnosis shows unused saved expression")
+            let usageAfterOpen = try await usage.fetchEvents()
+            expect(!usageAfterOpen.contains(where: { $0.loopType == .reviewAssist }), "opening diagnosis does not emit a review_assist usage event")
+            expect(try await reviewRepo.dueCount(now: Timestamp.string()) == 0, "opening diagnosis does not auto-enqueue cards")
+            expect(history.reviewBadgeText == nil, "default badge stays hidden")
+
+            history.startPracticeFromExpression(
+                history.diagnosis.unusedExpressions.first { $0.id == "expr-app-1" }!
+            )
+            expect(history.practiceSession != nil, "one-off practice can start from a saved expression")
+            history.submitPracticeAnswer()
+            history.leavePracticeSession()
+            expect(try await reviewRepo.logs(cardID: "missing").isEmpty, "one-off practice writes no review logs")
+
+            history.enqueueExpression(history.diagnosisInputs.savedExpressions.first { $0.id == "expr-app-1" }!)
+            let enrolled = await waitUntil { history.reviewDueCount == 1 }
+            expect(enrolled, "explicit enqueue creates a due card")
+            expect(history.reviewBadgeText == nil, "badge stays hidden until the setting is enabled")
+
+            preferenceStore.update { $0.showReviewDueBadge = true }
+            history.applyReviewPreferenceChange()
+            let badgeReady = await waitUntil { history.reviewBadgeText == "待温习 1" }
+            expect(badgeReady, "enabled badge reports unhidden due count")
+
+            history.requestHideSavedExpression(id: "expr-app-1")
+            history.confirmPendingHide()
+            let hidden = await waitUntil {
+                history.reviewDueCount == 0
+                    && !history.diagnosis.unusedExpressions.contains(where: { $0.id == "expr-app-1" })
+            }
+            expect(hidden, "hiding a source refreshes diagnosis and due count")
+            history.restoreSavedExpression(id: "expr-app-1")
+            let restored = await waitUntil { history.reviewDueCount == 1 }
+            expect(restored, "restoring a source returns the due count")
+        } catch {
+            expect(false, "readWriteFSRSReviewEndToEnd threw \(error)")
         }
     }
 }

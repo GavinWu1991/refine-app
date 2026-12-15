@@ -187,10 +187,18 @@ public final class GRDBUserVoiceProfileRepository: UserVoiceProfileRepository, S
                 db,
                 sql: """
                 SELECT kind, COALESCE(title_zh, title) AS title, canonical_expression, rule_summary
-                FROM knowledge_concepts
-                WHERE deleted_at IS NULL
-                  AND kind IN ('term', 'tone', 'glossary')
-                ORDER BY is_pinned DESC, updated_at DESC
+                FROM knowledge_concepts AS kc
+                WHERE kc.deleted_at IS NULL
+                  AND kc.kind IN ('term', 'tone', 'glossary')
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM knowledge_points AS kp
+                    WHERE kp.concept_id = kc.id
+                      AND kp.deleted_at IS NULL
+                      AND kp.error_category IS NOT NULL
+                      AND TRIM(kp.error_category) != ''
+                  )
+                ORDER BY kc.is_pinned DESC, kc.updated_at DESC
                 LIMIT 40
                 """
             )
@@ -220,6 +228,7 @@ public final class GRDBUserVoiceProfileRepository: UserVoiceProfileRepository, S
                     WHERE deleted_at IS NULL
                       AND kind IN ('term', 'tone', 'glossary')
                       AND (confidence IS NULL OR confidence >= 0.65)
+                      AND (error_category IS NULL OR TRIM(error_category) = '')
                     ORDER BY updated_at DESC
                     LIMIT 80
                     """

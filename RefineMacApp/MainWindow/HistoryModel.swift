@@ -29,7 +29,9 @@ enum HistorySectionGroup: String, CaseIterable, Identifiable, Equatable {
 enum HistorySection: String, CaseIterable, Identifiable {
     case timeline
     case archive
+    case weakness
     case translationVault
+    case reviewPractice
     case usage
     case hidden
 
@@ -37,7 +39,7 @@ enum HistorySection: String, CaseIterable, Identifiable {
 
     var group: HistorySectionGroup {
         switch self {
-        case .timeline, .archive, .translationVault:
+        case .timeline, .archive, .weakness, .translationVault, .reviewPractice:
             return .contentAndReview
         case .usage, .hidden:
             return .statsAndManage
@@ -48,7 +50,9 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "时间轴"
         case .archive: "英语提升档案"
+        case .weakness: "薄弱点档案"
         case .translationVault: "语料与翻译"
+        case .reviewPractice: "复盘与练习"
         case .usage: "用量统计"
         case .hidden: "已隐藏"
         }
@@ -58,7 +62,9 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "clock"
         case .archive: "books.vertical"
+        case .weakness: "exclamationmark.bubble"
         case .translationVault: "character.book.closed"
+        case .reviewPractice: "rectangle.and.pencil.and.ellipsis"
         case .usage: "chart.bar"
         case .hidden: "eye.slash"
         }
@@ -68,9 +74,11 @@ enum HistorySection: String, CaseIterable, Identifiable {
         switch self {
         case .timeline: "1"
         case .archive: "2"
-        case .translationVault: "3"
-        case .usage: "4"
-        case .hidden: "5"
+        case .weakness: "3"
+        case .translationVault: "4"
+        case .reviewPractice: "5"
+        case .usage: "6"
+        case .hidden: "7"
         }
     }
 }
@@ -183,8 +191,12 @@ final class HistoryModel {
                     if case .idle = phase { reloadTimeline() }
                 case .archive:
                     reloadArchive()
+                case .weakness:
+                    reloadWeakness()
                 case .translationVault:
                     reloadTranslationVault()
+                case .reviewPractice:
+                    reloadReviewPractice()
                 case .usage:
                     usageDashboard.reload()
                 case .hidden:
@@ -235,6 +247,8 @@ final class HistoryModel {
                 } else if selectedID == nil {
                     pinnedRecord = nil
                 }
+                showAllTeachingCards = false
+                highlightedTeachingPointID = nil
                 refreshPointsForSelection()
             }
         }
@@ -261,6 +275,19 @@ final class HistoryModel {
     var showAllArchiveSources = false
     private(set) var highlightedPointID: String?
     private(set) var archiveMissingNotice: String?
+
+    // Weakness archive state
+    private(set) var weaknessArchive: WeaknessArchive = .empty
+    private(set) var weaknessEntries: [KnowledgeArchiveEntry] = []
+    private(set) var weaknessPhase: HistoryPhase = .idle
+    var selectedWeaknessCategory: ErrorCategory?
+    var selectedWeaknessClusterKey: String?
+    var expandedWeaknessClusterKeys: Set<String> = []
+    var showUnclassifiedWeakness = false
+
+    // History-detail micro-teaching state
+    var showAllTeachingCards = false
+    var highlightedTeachingPointID: String?
 
     // Hidden state
     private(set) var hiddenRecords: [PolishRecord] = []
@@ -298,6 +325,14 @@ final class HistoryModel {
     private let usageEvents: (any UsageEventRepository)?
     private let translationRecordsRepo: (any TranslationRecordRepository)?
     private let savedExpressionsRepo: (any SavedExpressionRepository)?
+    private let diagnosisRepository: (any ReadWriteDiagnosisRepository)?
+    private let reviewCardsRepo: (any ReviewCardRepository)?
+    private let candidatePreferences: CandidatePreferenceStore?
+    private let reviewAssistClient: ReviewAssistClient?
+    private let loadReviewAssistCredentials: @Sendable () -> LLMCredentials?
+    private let redactionPreferencesProvider: @MainActor () -> RedactionPreferences
+    private let customRulesProvider: @MainActor () -> CompiledCustomRules
+    var onReviewStateChanged: (@MainActor () -> Void)?
 
     // Translation & Corpus Vault state
     var translationVaultTab: TranslationVaultTab = .corpus
@@ -329,6 +364,26 @@ final class HistoryModel {
     var vaultNotice: String?
     private var translationVaultTask: Task<Void, Never>?
     private var translationUsageTask: Task<Void, Never>?
+
+    // Review & practice state
+    private(set) var reviewPhase: HistoryPhase = .idle
+    private(set) var diagnosis: ReadWriteDiagnosis = .empty
+    private(set) var diagnosisInputs: ReadWriteDiagnosisInputs = ReadWriteDiagnosisInputs()
+    private(set) var reviewQueue: ReviewQueueSnapshot = .empty
+    private(set) var reviewDueCount: Int = 0
+    private(set) var weeklyNote: WeeklyDiagnosisNote?
+    private(set) var weeklyNoteAt: String?
+    private(set) var weeklyNoteError: String?
+    private(set) var isGeneratingWeeklyNote = false
+    var practiceSession: ReviewPracticeSession?
+    var selectedReviewCardID: String?
+    private(set) var selectedReviewLogs: [ReviewLog] = []
+    private(set) var removedReviewCards: [ReviewCard] = []
+    var reviewNotice: String?
+    private var reviewTask: Task<Void, Never>?
+    private var weeklyNoteTask: Task<Void, Never>?
+    private var practiceAssistTask: Task<Void, Never>?
+    private var dueCountTask: Task<Void, Never>?
     private let prepareBeforeFirstLoad: @Sendable () async -> Void
     private let onRetryExtraction: @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void
     private let onReextractBilingual: @MainActor (PolishRecord, @escaping @MainActor @Sendable (ExtractionFailure?) -> Void) -> Void
@@ -338,6 +393,7 @@ final class HistoryModel {
     private var pointsTask: Task<Void, Never>?
     private var usageTask: Task<Void, Never>?
     private var archiveTask: Task<Void, Never>?
+    private var weaknessTask: Task<Void, Never>?
     private var hiddenTask: Task<Void, Never>?
     private var hiddenDetailTask: Task<Void, Never>?
     private var openRecordTask: Task<Void, Never>?
@@ -356,6 +412,13 @@ final class HistoryModel {
         usageEvents: (any UsageEventRepository)? = nil,
         translationRecords: (any TranslationRecordRepository)? = nil,
         savedExpressions: (any SavedExpressionRepository)? = nil,
+        diagnosisRepository: (any ReadWriteDiagnosisRepository)? = nil,
+        reviewCards: (any ReviewCardRepository)? = nil,
+        candidatePreferences: CandidatePreferenceStore? = nil,
+        reviewAssistClient: ReviewAssistClient? = nil,
+        loadReviewAssistCredentials: @escaping @Sendable () -> LLMCredentials? = { nil },
+        redactionPreferencesProvider: @escaping @MainActor () -> RedactionPreferences = { .default },
+        customRulesProvider: @escaping @MainActor () -> CompiledCustomRules = { .empty },
         styleNamesProvider: @escaping @MainActor () -> [String: String] = { [:] },
         prepareBeforeFirstLoad: @escaping @Sendable () async -> Void = {},
         onRetryExtraction: @escaping @MainActor (PolishRecord, @escaping @MainActor @Sendable () -> Void) -> Void = { _, done in done() },
@@ -368,6 +431,13 @@ final class HistoryModel {
         self.usageEvents = usageEvents
         self.translationRecordsRepo = translationRecords
         self.savedExpressionsRepo = savedExpressions
+        self.diagnosisRepository = diagnosisRepository
+        self.reviewCardsRepo = reviewCards
+        self.candidatePreferences = candidatePreferences
+        self.reviewAssistClient = reviewAssistClient
+        self.loadReviewAssistCredentials = loadReviewAssistCredentials
+        self.redactionPreferencesProvider = redactionPreferencesProvider
+        self.customRulesProvider = customRulesProvider
         self.usageDashboard = UsageDashboardModel(
             repository: usageEvents,
             styleNamesProvider: styleNamesProvider
@@ -465,6 +535,7 @@ final class HistoryModel {
                 self.actionError = "重新提炼双语失败（原有英文知识点已保留）：\(HistoryPresentation.extractionFailureMessage(failure.rawValue))"
             } else {
                 self.refreshPointsForSelection()
+                self.reloadWeakness()
             }
         }
     }
@@ -477,11 +548,19 @@ final class HistoryModel {
         if section == .archive || archivePhase == .loaded {
             reloadArchive()
         }
+        if section == .weakness || weaknessPhase == .loaded {
+            reloadWeakness()
+        }
         if section == .usage || usageDashboard.phase == .loaded {
             usageDashboard.reload()
         }
         if section == .hidden || hiddenPhase == .loaded {
             reloadHidden()
+        }
+        if section == .reviewPractice || reviewPhase == .loaded {
+            reloadReviewPractice()
+        } else {
+            refreshReviewDueCount()
         }
     }
 
@@ -493,8 +572,12 @@ final class HistoryModel {
             reloadFilterFacets()
         case .archive:
             reloadArchive()
+        case .weakness:
+            reloadWeakness()
         case .translationVault:
             reloadTranslationVault()
+        case .reviewPractice:
+            reloadReviewPractice()
         case .usage:
             usageDashboard.reload()
         case .hidden:
@@ -613,6 +696,111 @@ final class HistoryModel {
                 guard !Task.isCancelled else { return }
                 self?.archivePhase = .failed(userMessage(for: error))
             }
+        }
+    }
+
+    func reloadWeakness() {
+        weaknessTask?.cancel()
+        if weaknessPhase != .loaded {
+            weaknessPhase = .loading
+        }
+        let needsPrepare = !hasLoadedOnce
+        weaknessTask = Task { [weak self, knowledge, prepareBeforeFirstLoad] in
+            do {
+                if needsPrepare {
+                    await prepareBeforeFirstLoad()
+                }
+                guard !Task.isCancelled else { return }
+                let entries = try await knowledge.fetchKnowledgeArchiveEntries()
+                guard !Task.isCancelled, let self else { return }
+                self.weaknessEntries = entries
+                self.weaknessArchive = WeaknessArchive.build(from: entries, now: Date())
+                self.weaknessPhase = .loaded
+                self.reconcileWeaknessSelection()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.weaknessPhase = .failed(userMessage(for: error))
+            }
+        }
+    }
+
+    func selectWeaknessCategory(_ category: ErrorCategory?) {
+        selectedWeaknessCategory = category
+        showUnclassifiedWeakness = false
+        selectedWeaknessClusterKey = weaknessArchive.clusters(for: category ?? .preposition).first?.clusterKey
+        if category == nil {
+            selectedWeaknessClusterKey = nil
+        }
+    }
+
+    func selectUnclassifiedWeakness() {
+        selectedWeaknessCategory = nil
+        showUnclassifiedWeakness = true
+        selectedWeaknessClusterKey = nil
+    }
+
+    func toggleWeaknessClusterExpansion(_ clusterKey: String) {
+        if expandedWeaknessClusterKeys.contains(clusterKey) {
+            expandedWeaknessClusterKeys.remove(clusterKey)
+        } else {
+            expandedWeaknessClusterKeys.insert(clusterKey)
+        }
+    }
+
+    func openWeaknessCluster(category: ErrorCategory, clusterKey: String) {
+        section = .weakness
+        selectedWeaknessCategory = category
+        showUnclassifiedWeakness = false
+        selectedWeaknessClusterKey = clusterKey
+        reloadWeakness()
+    }
+
+    var rankedTeachingPoints: [KnowledgePoint] {
+        points.sorted { lhs, rhs in
+            let left = lhs.confidence ?? 0
+            let right = rhs.confidence ?? 0
+            if left != right { return left > right }
+            return lhs.id < rhs.id
+        }
+    }
+
+    var visibleTeachingPoints: [KnowledgePoint] {
+        if showAllTeachingCards || rankedTeachingPoints.count <= 3 {
+            return rankedTeachingPoints
+        }
+        return Array(rankedTeachingPoints.prefix(3))
+    }
+
+    func teachingAnnotations(for record: PolishRecord) -> [DiffAnnotation] {
+        let polished = record.polishedText ?? ""
+        let diff = WordDiffEngine.diff(original: record.sourceText, polished: polished)
+        return DiffAnnotationMatcher.match(
+            original: record.sourceText,
+            polished: polished,
+            diff: diff,
+            points: points
+        )
+    }
+
+    func recurrenceCount(for point: KnowledgePoint) -> Int {
+        weaknessArchive.recurrenceCount(for: point)
+    }
+
+    private func reconcileWeaknessSelection() {
+        if showUnclassifiedWeakness { return }
+        if let category = selectedWeaknessCategory {
+            let clusters = weaknessArchive.clusters(for: category)
+            if let current = selectedWeaknessClusterKey, clusters.contains(where: { $0.clusterKey == current }) {
+                return
+            }
+            selectedWeaknessClusterKey = clusters.first?.clusterKey
+            return
+        }
+        if let first = weaknessArchive.overview.first(where: { $0.hitCount > 0 }) {
+            selectedWeaknessCategory = first.category
+            selectedWeaknessClusterKey = weaknessArchive.clusters(for: first.category).first?.clusterKey
         }
     }
 
@@ -750,7 +938,9 @@ final class HistoryModel {
                 }
                 self.reloadTimeline()
                 self.reloadArchive()
+                self.reloadWeakness()
                 self.reloadHidden()
+                self.refreshReviewAfterSourceChange()
             } catch is CancellationError {
                 return
             } catch {
@@ -772,7 +962,9 @@ final class HistoryModel {
                 }
                 self.refreshPointsForSelection()
                 self.reloadArchive()
+                self.reloadWeakness()
                 self.reloadHidden()
+                self.refreshReviewAfterSourceChange()
             } catch is CancellationError {
                 return
             } catch {
@@ -820,7 +1012,9 @@ final class HistoryModel {
                 self.selectedID = nextSelectedID
                 self.reloadTimeline()
                 self.reloadArchive()
+                self.reloadWeakness()
                 self.reloadHidden()
+                self.refreshReviewAfterSourceChange()
             } catch is CancellationError {
                 return
             } catch {
@@ -842,7 +1036,9 @@ final class HistoryModel {
                 }
                 self.refreshPointsForSelection()
                 self.reloadArchive()
+                self.reloadWeakness()
                 self.reloadHidden()
+                self.refreshReviewAfterSourceChange()
             } catch is CancellationError {
                 return
             } catch {
@@ -1295,6 +1491,7 @@ final class HistoryModel {
                 }
                 self.reloadTranslationVault()
                 self.reloadHidden()
+                self.refreshReviewAfterSourceChange()
             } catch is CancellationError {
                 return
             } catch {
@@ -1316,6 +1513,7 @@ final class HistoryModel {
                 }
                 self.reloadTranslationVault()
                 self.reloadHidden()
+                self.refreshReviewAfterSourceChange()
             } catch is CancellationError {
                 return
             } catch {
@@ -1351,6 +1549,7 @@ final class HistoryModel {
                 }
                 self.reloadTranslationVault()
                 self.reloadHidden()
+                self.refreshReviewAfterSourceChange()
             } catch is CancellationError {
                 return
             } catch {
@@ -1372,6 +1571,7 @@ final class HistoryModel {
                 }
                 self.reloadTranslationVault()
                 self.reloadHidden()
+                self.refreshReviewAfterSourceChange()
             } catch is CancellationError {
                 return
             } catch {
@@ -1379,4 +1579,553 @@ final class HistoryModel {
             }
         }
     }
+
+    var reviewPreferences: CandidatePreferences {
+        candidatePreferences?.preferences ?? .default
+    }
+
+    var showsReviewDueBadge: Bool {
+        reviewPreferences.showReviewDueBadge
+    }
+
+    var reviewBadgeText: String? {
+        guard showsReviewDueBadge, reviewDueCount > 0 else { return nil }
+        return "待温习 \(reviewDueCount)"
+    }
+
+    func reloadReviewPractice() {
+        reviewTask?.cancel()
+        reviewPhase = .loading
+        reviewNotice = nil
+        let diagnosisRepository = diagnosisRepository
+        let reviewCardsRepo = reviewCardsRepo
+        let prefs = reviewPreferences
+        reviewTask = Task { [weak self] in
+            do {
+                let inputs: ReadWriteDiagnosisInputs
+                if let diagnosisRepository {
+                    inputs = try await diagnosisRepository.fetchReadWriteDiagnosisInputs()
+                } else {
+                    inputs = ReadWriteDiagnosisInputs()
+                }
+                let now = Date()
+                let built = ReadWriteDiagnosis.build(from: inputs, now: now)
+                let dueCount: Int
+                let dueCards: [ReviewCard]
+                if let reviewCardsRepo {
+                    dueCount = try await reviewCardsRepo.dueCount(now: Timestamp.string(for: now))
+                    dueCards = try await reviewCardsRepo.dueCards(
+                        now: Timestamp.string(for: now),
+                        limit: prefs.reviewDailyCap
+                    )
+                } else {
+                    dueCount = 0
+                    dueCards = []
+                }
+                guard !Task.isCancelled, let self else { return }
+                self.diagnosisInputs = inputs
+                self.diagnosis = built
+                self.reviewDueCount = dueCount
+                self.reviewQueue = ReviewQueueBuilder.snapshot(
+                    dueCards: dueCards,
+                    dueCount: dueCount,
+                    dailyCap: prefs.reviewDailyCap
+                )
+                self.weeklyNote = Self.decodeWeeklyNote(prefs.weeklyDiagnosisNote)
+                self.weeklyNoteAt = prefs.weeklyDiagnosisNoteAt
+                self.reviewPhase = .loaded
+                self.onReviewStateChanged?()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.reviewPhase = .failed("没能读取复盘数据，请稍后重试。")
+            }
+        }
+    }
+
+    func refreshReviewDueCount() {
+        dueCountTask?.cancel()
+        let reviewCardsRepo = reviewCardsRepo
+        dueCountTask = Task { [weak self] in
+            do {
+                let count = try await reviewCardsRepo?.dueCount(now: Timestamp.string()) ?? 0
+                guard !Task.isCancelled, let self else { return }
+                self.reviewDueCount = count
+                self.onReviewStateChanged?()
+            } catch {
+                return
+            }
+        }
+    }
+
+    func refreshReviewAfterSourceChange() {
+        if section == .reviewPractice || reviewPhase == .loaded {
+            reloadReviewPractice()
+        } else {
+            refreshReviewDueCount()
+        }
+    }
+
+    func applyReviewPreferenceChange() {
+        reloadReviewPractice()
+        refreshReviewDueCount()
+    }
+
+    func generateWeeklyDiagnosisNote() {
+        guard !isGeneratingWeeklyNote else { return }
+        weeklyNoteError = nil
+        guard let reviewAssistClient else {
+            weeklyNoteError = "当前还不能生成小结，本地三类洞见仍可查看。"
+            return
+        }
+        guard let credentials = loadReviewAssistCredentials() else {
+            weeklyNoteError = "还没有可用的模型凭据。本地三类洞见仍可查看。"
+            return
+        }
+        isGeneratingWeeklyNote = true
+        let diagnosis = diagnosis
+        let prefs = redactionPreferencesProvider()
+        let rules = customRulesProvider()
+        weeklyNoteTask?.cancel()
+        weeklyNoteTask = Task { [weak self] in
+            do {
+                let note = try await reviewAssistClient.summarizeDiagnosis(
+                    diagnosis,
+                    credentials: credentials,
+                    redactionPreferences: prefs,
+                    customRules: rules
+                )
+                guard !Task.isCancelled, let self else { return }
+                self.weeklyNote = note
+                self.weeklyNoteAt = Timestamp.string()
+                self.candidatePreferences?.update { stored in
+                    stored.weeklyDiagnosisNote = Self.encodeWeeklyNote(note)
+                    stored.weeklyDiagnosisNoteAt = self.weeklyNoteAt
+                }
+                self.isGeneratingWeeklyNote = false
+            } catch is CancellationError {
+                guard let self else { return }
+                self.isGeneratingWeeklyNote = false
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.isGeneratingWeeklyNote = false
+                self.weeklyNoteError = "这次小结没有生成成功。本地三类洞见仍可查看。"
+            }
+        }
+    }
+
+    func jumpToBlindSpot(_ spot: StubbornBlindSpot) {
+        if let recordID = spot.polishRecordIDs.first {
+            openSourceRecord(id: recordID)
+            return
+        }
+        section = .translationVault
+        translationVaultTab = .history
+        if let match = diagnosisInputs.translationRecords.first(where: {
+            QueryNormalizer.normalize($0.normalizedQuery) == spot.normalizedQuery
+        }) {
+            selectedTranslationRecordID = match.id
+        }
+    }
+
+    func jumpToUnusedExpression(_ expression: SavedExpression) {
+        section = .translationVault
+        translationVaultTab = .corpus
+        selectedSavedExpressionID = expression.id
+        reloadTranslationVault()
+    }
+
+    func jumpToPortrait(_ portrait: AppScenePortrait) {
+        if !portrait.writingInsufficient, let category = portrait.topErrorCategories.first {
+            section = .weakness
+            selectedWeaknessCategory = category
+            showUnclassifiedWeakness = false
+            reloadWeakness()
+            return
+        }
+        section = .translationVault
+        translationVaultTab = .history
+        reloadTranslationVault()
+    }
+
+    func startPracticeFromBlindSpot(_ spot: StubbornBlindSpot) {
+        if let pointID = spot.knowledgePointIDs.first,
+           let entry = diagnosisInputs.knowledgeEntries.first(where: { $0.point.id == pointID }) {
+            startOneOffPractice(item: MicroPracticeFactory.makeSpotFix(from: entry), sourceKind: .knowledgePoint, sourceID: pointID)
+            return
+        }
+        if let expression = diagnosisInputs.savedExpressions.first(where: {
+            QueryNormalizer.normalize($0.expressionText).contains(spot.normalizedQuery)
+                || spot.normalizedQuery.contains(QueryNormalizer.normalize($0.expressionText))
+        }) {
+            startPracticeFromExpression(expression)
+            return
+        }
+        reviewNotice = "这条盲区还没有可出题的工作原句。"
+    }
+
+    func startPracticeFromExpression(_ expression: SavedExpression) {
+        startOneOffPractice(
+            item: MicroPracticeFactory.make(from: expression),
+            sourceKind: .savedExpression,
+            sourceID: expression.id
+        )
+    }
+
+    func startPracticeFromWeakness(_ entry: KnowledgeArchiveEntry) {
+        startOneOffPractice(
+            item: MicroPracticeFactory.makeSpotFix(from: entry),
+            sourceKind: .knowledgePoint,
+            sourceID: entry.point.id
+        )
+    }
+
+    func startPracticeFromPolishRecord(_ record: PolishRecord) {
+        let entry = KnowledgeArchiveEntry(
+            point: KnowledgePoint(
+                id: record.id,
+                polishRecordID: record.id,
+                kind: "phrasing",
+                title: "润色对照",
+                sourceSpan: record.sourceText,
+                preferredText: record.polishedText ?? record.sourceText,
+                rationale: nil,
+                confidence: nil,
+                schemaVersion: "2",
+                extractorProvider: nil,
+                extractorModel: nil,
+                createdAt: record.createdAt,
+                updatedAt: record.updatedAt,
+                deletedAt: record.deletedAt
+            ),
+            sourceText: record.sourceText,
+            polishedText: record.polishedText ?? "",
+            sourceAppBundleID: record.sourceAppBundleID,
+            sourceAppName: record.sourceAppName,
+            recordCreatedAt: record.createdAt,
+            adoptedAt: record.adoptedAt
+        )
+        startOneOffPractice(
+            item: MicroPracticeFactory.makeSpotFix(from: entry),
+            sourceKind: .polishRecord,
+            sourceID: record.id
+        )
+    }
+
+    func startReviewCard(_ card: ReviewCard) {
+        selectedReviewCardID = card.id
+        startOneOffPractice(
+            item: MicroPracticeFactory.make(from: card),
+            sourceKind: card.sourceKind,
+            sourceID: card.sourceID,
+            cardID: card.id
+        )
+        loadReviewLogs(cardID: card.id)
+    }
+
+    func submitPracticeAnswer() {
+        guard var session = practiceSession else { return }
+        session.revealed = true
+        practiceSession = session
+    }
+
+    func leavePracticeSession() {
+        practiceAssistTask?.cancel()
+        practiceSession = nil
+    }
+
+    func requestPracticeDistractors() {
+        guard var session = practiceSession, session.item.cardType == .cloze, session.item.status == .ready else { return }
+        guard let reviewAssistClient, let credentials = loadReviewAssistCredentials() else {
+            session.assistError = "还没有可用的模型凭据。原题仍可作答。"
+            practiceSession = session
+            return
+        }
+        session.isRequestingAssist = true
+        session.assistError = nil
+        practiceSession = session
+        let item = session.item
+        let prefs = redactionPreferencesProvider()
+        let rules = customRulesProvider()
+        practiceAssistTask?.cancel()
+        practiceAssistTask = Task { [weak self] in
+            do {
+                let distractors = try await reviewAssistClient.makeDistractors(
+                    item: item,
+                    credentials: credentials,
+                    redactionPreferences: prefs,
+                    customRules: rules
+                )
+                guard !Task.isCancelled, let self, var current = self.practiceSession else { return }
+                current.distractors = distractors
+                current.isRequestingAssist = false
+                self.practiceSession = current
+            } catch is CancellationError {
+                guard let self, var current = self.practiceSession else { return }
+                current.isRequestingAssist = false
+                self.practiceSession = current
+            } catch {
+                guard !Task.isCancelled, let self, var current = self.practiceSession else { return }
+                current.isRequestingAssist = false
+                current.assistError = "干扰项没有生成成功。原题仍可输入作答。"
+                self.practiceSession = current
+            }
+        }
+    }
+
+    func requestPracticeComment() {
+        guard var session = practiceSession, session.revealed else { return }
+        guard let reviewAssistClient, let credentials = loadReviewAssistCredentials() else {
+            session.assistError = "还没有可用的模型凭据。参考答案仍可查看。"
+            practiceSession = session
+            return
+        }
+        session.isRequestingAssist = true
+        session.assistError = nil
+        practiceSession = session
+        let item = session.item
+        let userText = session.userAnswer
+        let prefs = redactionPreferencesProvider()
+        let rules = customRulesProvider()
+        practiceAssistTask?.cancel()
+        practiceAssistTask = Task { [weak self] in
+            do {
+                let comment = try await reviewAssistClient.commentOnSentence(
+                    prompt: item.promptText,
+                    answer: item.answerText,
+                    userText: userText,
+                    credentials: credentials,
+                    redactionPreferences: prefs,
+                    customRules: rules
+                )
+                guard !Task.isCancelled, let self, var current = self.practiceSession else { return }
+                current.comment = comment
+                current.isRequestingAssist = false
+                self.practiceSession = current
+            } catch is CancellationError {
+                guard let self, var current = self.practiceSession else { return }
+                current.isRequestingAssist = false
+                self.practiceSession = current
+            } catch {
+                guard !Task.isCancelled, let self, var current = self.practiceSession else { return }
+                current.isRequestingAssist = false
+                current.assistError = "点评没有生成成功。参考答案仍可查看。"
+                self.practiceSession = current
+            }
+        }
+    }
+
+    func enqueueBlindSpot(_ spot: StubbornBlindSpot) {
+        if let pointID = spot.knowledgePointIDs.first,
+           let entry = diagnosisInputs.knowledgeEntries.first(where: { $0.point.id == pointID }) {
+            enqueueWeakness(entry)
+            return
+        }
+        reviewNotice = "这条盲区还没有可加入计划的写作样本。"
+    }
+
+    func enqueueExpression(_ expression: SavedExpression) {
+        let item = MicroPracticeFactory.make(from: expression)
+        enqueue(
+            sourceKind: .savedExpression,
+            sourceID: expression.id,
+            item: item,
+            sourceAppName: expression.sourceAppName,
+            sourceCreatedAt: expression.createdAt
+        )
+    }
+
+    func enqueueWeakness(_ entry: KnowledgeArchiveEntry) {
+        enqueue(
+            sourceKind: .knowledgePoint,
+            sourceID: entry.point.id,
+            item: MicroPracticeFactory.makeSpotFix(from: entry),
+            sourceAppName: entry.sourceAppName,
+            sourceCreatedAt: entry.occurredAt
+        )
+    }
+
+    func enqueuePolishRecord(_ record: PolishRecord) {
+        startPracticeFromPolishRecord(record)
+        guard let session = practiceSession else { return }
+        enqueue(
+            sourceKind: .polishRecord,
+            sourceID: record.id,
+            item: session.item,
+            sourceAppName: record.sourceAppName,
+            sourceCreatedAt: record.createdAt
+        )
+        practiceSession = nil
+    }
+
+    func removeReviewCard(id: String) {
+        guard let reviewCardsRepo else { return }
+        mutationTask?.cancel()
+        mutationTask = Task { [weak self] in
+            do {
+                _ = try await reviewCardsRepo.removeFromPlan(cardID: id, at: Timestamp.string())
+                guard !Task.isCancelled, let self else { return }
+                if self.selectedReviewCardID == id {
+                    self.loadReviewLogs(cardID: id)
+                }
+                self.reviewNotice = "已移出温习计划，作答历史仍可查看。"
+                self.reloadReviewPractice()
+            } catch {
+                self?.actionError = "没能移出这张温习卡，请稍后重试。"
+            }
+        }
+    }
+
+    func rejoinReviewCard(_ card: ReviewCard) {
+        enqueue(
+            sourceKind: card.sourceKind,
+            sourceID: card.sourceID,
+            item: MicroPracticeFactory.make(from: card),
+            sourceAppName: card.promptPayload.sourceAppName,
+            sourceCreatedAt: card.promptPayload.sourceCreatedAt
+        )
+    }
+
+    func submitReviewRating(_ rating: ReviewRating) {
+        guard let session = practiceSession, let cardID = session.cardID, session.revealed else { return }
+        guard let reviewCardsRepo else { return }
+        let duration = max(0, Int(Date().timeIntervalSince(session.startedAt) * 1000))
+        let mode = reviewPreferences.reviewRatingMode
+        mutationTask?.cancel()
+        mutationTask = Task { [weak self] in
+            do {
+                guard let card = try await reviewCardsRepo.card(id: cardID), card.deletedAt == nil else {
+                    self?.actionError = "这张温习卡已不在计划中。"
+                    return
+                }
+                let result = try ReviewScheduler.apply(
+                    card: card,
+                    rating: rating,
+                    reviewedAt: Date(),
+                    durationMs: duration,
+                    ratingMode: mode
+                )
+                try await reviewCardsRepo.commitReview(result)
+                guard !Task.isCancelled, let self else { return }
+                self.practiceSession = nil
+                self.reviewNotice = "已记下这次评价，下次温习时间已更新。"
+                self.reloadReviewPractice()
+            } catch ReviewSchedulerError.ratingNotAllowed {
+                self?.actionError = "当前评价方式不接受这一档。"
+            } catch {
+                self?.actionError = "没能保存这次评价，请稍后重试。"
+            }
+        }
+    }
+
+    func loadReviewLogs(cardID: String) {
+        guard let reviewCardsRepo else { return }
+        Task { [weak self] in
+            do {
+                let logs = try await reviewCardsRepo.logs(cardID: cardID)
+                let card = try await reviewCardsRepo.card(id: cardID)
+                guard let self else { return }
+                self.selectedReviewLogs = logs
+                if let card, card.deletedAt != nil {
+                    self.removedReviewCards = [card]
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    func isSourceEnrolled(kind: ReviewSourceKind, id: String) async -> Bool {
+        guard let reviewCardsRepo else { return false }
+        return (try? await reviewCardsRepo.activeCard(sourceKind: kind, sourceID: id)) != nil
+    }
+
+    private func startOneOffPractice(
+        item: MicroPracticeItem,
+        sourceKind: ReviewSourceKind?,
+        sourceID: String?,
+        cardID: String? = nil
+    ) {
+        section = .reviewPractice
+        if case .idle = reviewPhase {
+            reloadReviewPractice()
+        }
+        practiceSession = ReviewPracticeSession(
+            item: item,
+            sourceKind: sourceKind,
+            sourceID: sourceID,
+            cardID: cardID,
+            startedAt: Date()
+        )
+        if item.status == .unavailable {
+            reviewNotice = item.unavailableReason
+        }
+    }
+
+    private func enqueue(
+        sourceKind: ReviewSourceKind,
+        sourceID: String,
+        item: MicroPracticeItem,
+        sourceAppName: String?,
+        sourceCreatedAt: String?
+    ) {
+        guard item.status == .ready else {
+            reviewNotice = item.unavailableReason ?? "这条内容暂时无法加入温习计划。"
+            return
+        }
+        guard let reviewCardsRepo else { return }
+        let payload = MicroPracticeFactory.payload(
+            from: item,
+            sourceAppName: sourceAppName,
+            sourceCreatedAt: sourceCreatedAt
+        )
+        mutationTask?.cancel()
+        mutationTask = Task { [weak self] in
+            do {
+                let result = try await reviewCardsRepo.enqueue(
+                    sourceKind: sourceKind,
+                    sourceID: sourceID,
+                    cardType: item.cardType,
+                    payload: payload,
+                    at: Timestamp.string()
+                )
+                guard !Task.isCancelled, let self else { return }
+                self.reviewNotice = result.alreadyEnrolled ? "这条内容已在温习计划中。" : "已加入温习计划。"
+                self.reloadReviewPractice()
+            } catch ReviewCardRepositoryError.sourceUnavailable {
+                self?.reviewNotice = "来源记录当前不可用，无法加入温习计划。"
+            } catch {
+                self?.actionError = "没能加入温习计划，请稍后重试。"
+            }
+        }
+    }
+
+    private static func encodeWeeklyNote(_ note: WeeklyDiagnosisNote) -> String? {
+        guard let data = try? JSONEncoder().encode(note) else { return note.summaryZh }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func decodeWeeklyNote(_ raw: String?) -> WeeklyDiagnosisNote? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if let data = raw.data(using: .utf8),
+           let note = try? JSONDecoder().decode(WeeklyDiagnosisNote.self, from: data) {
+            return note
+        }
+        return WeeklyDiagnosisNote(summaryZh: raw, focusItems: [])
+    }
+}
+
+struct ReviewPracticeSession: Equatable {
+    var item: MicroPracticeItem
+    var sourceKind: ReviewSourceKind?
+    var sourceID: String?
+    var cardID: String?
+    var userAnswer: String = ""
+    var revealed: Bool = false
+    var startedAt: Date
+    var distractors: [String] = []
+    var comment: String?
+    var assistError: String?
+    var isRequestingAssist: Bool = false
 }

@@ -33,7 +33,25 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if statusItem.button?.image == nil && (statusItem.button?.title.isEmpty ?? true) {
             configureButton()
         }
+        refreshReviewBadge()
         statusItem.isVisible = true
+    }
+
+    func refreshReviewBadge() {
+        guard let button = statusItem.button else { return }
+        let showBadge = bootstrap.candidatePreferences.preferences.showReviewDueBadge
+        let count = bootstrap.history?.reviewDueCount ?? 0
+        if showBadge, count > 0 {
+            statusItem.length = NSStatusItem.variableLength
+            button.title = "待温习 \(count)"
+            button.imagePosition = .imageLeading
+            button.toolTip = "Refine · 待温习 \(count)"
+        } else {
+            statusItem.length = NSStatusItem.squareLength
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.toolTip = "Refine"
+        }
     }
 
     private func configureButton() {
@@ -41,7 +59,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         button.image = AppBrandIcon.statusBarTemplateImage()
         button.imageScaling = .scaleProportionallyDown
         button.title = ""
+        button.imagePosition = .imageOnly
         button.toolTip = "Refine"
+        refreshReviewBadge()
     }
 
     // MARK: - NSMenuDelegate

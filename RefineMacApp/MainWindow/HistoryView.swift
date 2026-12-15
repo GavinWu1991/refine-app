@@ -83,7 +83,7 @@ private struct HistoryContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // Hidden ⌘1–⌘4 section-switching and ⌘F search-focus shortcuts
+            // Hidden ⌘1–⌘7 section-switching and ⌘F search-focus shortcuts
             HStack(spacing: 0) {
                 ForEach(HistorySection.allCases) { section in
                     Button(section.title) {
@@ -164,6 +164,7 @@ private struct HistoryContent: View {
                                     title: section.title,
                                     icon: section.icon,
                                     isSelected: model.section == section,
+                                    shortcutHint: section == .reviewPractice ? model.reviewBadgeText : nil,
                                     onSelect: { selectSection(section) }
                                 )
                             }
@@ -222,8 +223,16 @@ private struct HistoryContent: View {
             return "\(model.records.count) 条润色记录"
         case .archive:
             return "\(model.archive.clusters.count) 组高频表达"
+        case .weakness:
+            let hits = model.weaknessArchive.overview.reduce(0) { $0 + $1.hitCount }
+            return "\(hits) 次错因命中"
         case .translationVault:
             return "\(model.savedExpressionItems.count) 条素材 · \(model.translationHistoryItems.count) 条译文"
+        case .reviewPractice:
+            if let badge = model.reviewBadgeText {
+                return badge
+            }
+            return "本地读写诊断与温习"
         case .usage:
             return "本地调用与 Token 统计"
         case .hidden:
@@ -249,8 +258,12 @@ private struct HistoryContent: View {
                 timelineSidebar
             case .archive:
                 ArchiveSidebarView(model: model)
+            case .weakness:
+                WeaknessSidebarView(model: model)
             case .translationVault:
                 TranslationVaultSidebarView(model: model)
+            case .reviewPractice:
+                ReviewPracticeSidebarView(model: model)
             case .usage:
                 EmptyView()
             case .hidden:
@@ -657,8 +670,12 @@ private struct HistoryContent: View {
             timelineDetailPane
         case .archive:
             ArchiveDetailView(model: model)
+        case .weakness:
+            WeaknessDetailView(model: model)
         case .translationVault:
             TranslationVaultDetailView(model: model)
+        case .reviewPractice:
+            ReviewPracticeDetailView(model: model)
         case .usage:
             EmptyView()
         case .hidden:
@@ -713,6 +730,21 @@ private struct HistoryContent: View {
                 },
                 onHidePoint: { point in
                     model.requestHidePoint(id: point.id)
+                },
+                teachingPoints: model.visibleTeachingPoints,
+                allTeachingCount: model.rankedTeachingPoints.count,
+                showAllTeachingCards: model.showAllTeachingCards,
+                highlightedTeachingPointID: model.highlightedTeachingPointID,
+                annotations: model.teachingAnnotations(for: record),
+                recurrenceCount: { model.recurrenceCount(for: $0) },
+                onToggleTeachingExpansion: { model.showAllTeachingCards.toggle() },
+                onHighlightTeachingPoint: { model.highlightedTeachingPointID = $0 },
+                onOpenWeaknessCluster: { point in
+                    guard let category = point.resolvedErrorCategory else { return }
+                    model.openWeaknessCluster(
+                        category: category,
+                        clusterKey: WeaknessArchive.clusterKey(for: point)
+                    )
                 }
             )
         } else {
@@ -879,11 +911,21 @@ private struct HistoryDetail: View {
     var onHideRecord: () -> Void
     var onViewPointInArchive: (KnowledgePoint) -> Void
     var onHidePoint: (KnowledgePoint) -> Void
+    var teachingPoints: [KnowledgePoint] = []
+    var allTeachingCount: Int = 0
+    var showAllTeachingCards: Bool = false
+    var highlightedTeachingPointID: String? = nil
+    var annotations: [DiffAnnotation] = []
+    var recurrenceCount: (KnowledgePoint) -> Int = { _ in 0 }
+    var onToggleTeachingExpansion: () -> Void = {}
+    var onHighlightTeachingPoint: (String?) -> Void = { _ in }
+    var onOpenWeaknessCluster: (KnowledgePoint) -> Void = { _ in }
     @Environment(\.historyTextLens) private var historyText
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 12) {
@@ -913,6 +955,7 @@ private struct HistoryDetail: View {
                 sourceAndMetadataSection
                 // 3. Knowledge points as light chips
                 extractionSection
+                teachingSection(proxy: proxy)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 20)
@@ -924,6 +967,11 @@ private struct HistoryDetail: View {
                 viewState.detailDiffMode = initialDiffMode
                 viewState.didInitializeDiffMode = true
             }
+        }
+        .onChange(of: highlightedTeachingPointID) { _, newValue in
+            guard let newValue else { return }
+            proxy.scrollTo("teaching-\(newValue)", anchor: .center)
+        }
         }
     }
 
@@ -1020,6 +1068,92 @@ private struct HistoryDetail: View {
         }
     }
 
+    @ViewBuilder
+    private func teachingSection(proxy: ScrollViewProxy) -> some View {
+        if record.extractionState == ExtractionState.succeeded, !points.isEmpty {
+            GlassCard {
+                VStack(alignment: .leading, spacing: GlassMetrics.itemSpacing) {
+                    HStack {
+                        Text("本次润色拆解")
+                            .font(RefineTheme.Font.sectionTitle)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if allTeachingCount > 3 {
+                            Button(showAllTeachingCards ? "收起其余说明" : "展开其余 \(allTeachingCount - 3) 条") {
+                                onToggleTeachingExpansion()
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.mini)
+                        }
+                    }
+                    ForEach(teachingPoints) { point in
+                        teachingCard(point)
+                            .id("teaching-\(point.id)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func teachingCard(_ point: KnowledgePoint) -> some View {
+        let highlighted = highlightedTeachingPointID == point.id
+        let annotation = annotations.first(where: { $0.knowledgePointID == point.id })
+        let zhTeaching = point.rationaleZh?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let enTeaching = point.rationale?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let teaching = zhTeaching.isEmpty ? enTeaching : zhTeaching
+        let recurrence = recurrenceCount(point)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                if let category = point.resolvedErrorCategory {
+                    GlassStatusBadge(text: category.titleZh, tone: .warning)
+                }
+                if annotation?.anchored == true {
+                    GlassStatusBadge(text: "已锚定", tone: .positive)
+                }
+                Spacer(minLength: 0)
+            }
+            Text("\(historyText.show(point.sourceSpan ?? "原文片段未标注")) → \(historyText.show(point.preferredText))")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !teaching.isEmpty {
+                Text(historyText.show(teaching))
+                    .font(RefineTheme.Font.hint)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if recurrence >= 2, point.resolvedErrorCategory != nil {
+                Button("近期第 \(recurrence) 次出现 · 查看同类薄弱点") {
+                    onOpenWeaknessCluster(point)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.mini)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .fill(highlighted ? RefineTheme.controlHoverFill(reduceTransparency: reduceTransparency) : RefineTheme.controlFill(reduceTransparency: reduceTransparency))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: RefineTheme.Radius.control, style: .continuous)
+                .strokeBorder(
+                    highlighted ? GlassMetrics.selectedStrokeColor(reduceTransparency: reduceTransparency) : RefineTheme.stroke(reduceTransparency: reduceTransparency),
+                    lineWidth: highlighted ? 1 : 0.75
+                )
+        }
+        .onTapGesture {
+            onHighlightTeachingPoint(point.id)
+        }
+        .onHover { hovering in
+            if hovering {
+                onHighlightTeachingPoint(point.id)
+            }
+        }
+        .accessibilityAddTraits(.isButton)
+    }
+
     private var headerSubtitle: String {
         var parts: [String] = []
         if let app = record.sourceAppName, !app.isEmpty {
@@ -1062,7 +1196,16 @@ private struct HistoryDetail: View {
                     polishedText: historyText.show(record.polishedText ?? ""),
                     polishedMarks: [],
                     originalText: historyText.show(record.sourceText),
-                    originalMarks: []
+                    originalMarks: [],
+                    annotationSpans: annotations.filter(\.anchored).compactMap { annotation in
+                        annotation.sourceSpan ?? annotation.preferredText
+                    },
+                    selectedAnnotationSpan: annotations.first(where: { $0.knowledgePointID == highlightedTeachingPointID }).flatMap { $0.sourceSpan ?? $0.preferredText },
+                    onSelectAnnotation: { span in
+                        if let match = annotations.first(where: { ($0.sourceSpan ?? $0.preferredText) == span }) {
+                            onHighlightTeachingPoint(match.knowledgePointID)
+                        }
+                    }
                 )
                 .font(RefineTheme.Font.candidateBody)
                 .lineSpacing(4)
@@ -1183,6 +1326,17 @@ private struct KnowledgePointRowView: View {
                 }
             }
 
+            if let category = point.resolvedErrorCategory {
+                GlassStatusBadge(text: category.titleZh, tone: .warning)
+            }
+
+            if let patternTitle = point.patternTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !patternTitle.isEmpty {
+                Text("模式：\(patternTitle)")
+                    .font(RefineTheme.Font.hint)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             if let span = point.sourceSpan?.trimmingCharacters(in: .whitespacesAndNewlines), !span.isEmpty {
                 Text("原文片段：\(historyText.show(span))")
                     .font(RefineTheme.Font.hint)
@@ -1203,7 +1357,7 @@ private struct KnowledgePointRowView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let zhRationale, !zhRationale.isEmpty {
-                        Text("Prefer 解释 (中文)：\(historyText.show(zhRationale))")
+                        Text("为什么更地道：\(historyText.show(zhRationale))")
                             .font(RefineTheme.Font.hint)
                             .foregroundStyle(.primary)
                             .textSelection(.enabled)
@@ -1323,6 +1477,18 @@ enum HistoryPresentation {
             return String(replaced.prefix(16))
         }
         return replaced
+    }
+
+    static func errorCategoryTitle(_ raw: String?) -> String {
+        ErrorCategory.parse(raw)?.titleZh ?? "未知错因"
+    }
+
+    static func weaknessTrendTitle(_ trend: WeaknessTrend) -> String? {
+        switch trend {
+        case .recentHigh: "近期高频"
+        case .declining: "逐步减少"
+        case .hidden: nil
+        }
     }
 
     static func knowledgeKindTitle(_ kind: String) -> String {

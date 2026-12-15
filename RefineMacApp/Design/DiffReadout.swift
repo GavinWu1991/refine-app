@@ -10,6 +10,9 @@ struct DiffReadout: View {
     var polishedMarks: [Range<Int>] = []
     var originalText: String = ""
     var originalMarks: [Range<Int>] = []
+    var annotationSpans: [String] = []
+    var selectedAnnotationSpan: String? = nil
+    var onSelectAnnotation: ((String) -> Void)? = nil
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -17,8 +20,12 @@ struct DiffReadout: View {
         !polishedMarks.isEmpty || !originalMarks.isEmpty
     }
 
+    private var hasAnnotations: Bool {
+        !annotationSpans.isEmpty
+    }
+
     var body: some View {
-        if hasAliasMarks {
+        if hasAliasMarks || hasAnnotations {
             markedBody
         } else {
             Text(attributed)
@@ -46,20 +53,48 @@ struct DiffReadout: View {
 
     private func tokenText(_ change: WordChange) -> some View {
         let marked = tokenIsAlias(change.text)
+        let annotation = matchingAnnotation(for: change.text)
+        let selected = annotation != nil && annotation == selectedAnnotationSpan
         let wash = GlassMetrics.washOpacity(reduceTransparency: reduceTransparency)
-        return Text(tokenAttributed(change, marked: marked))
-            .background(tokenBackground(change, wash: wash))
+        return Text(tokenAttributed(change, marked: marked, annotated: annotation != nil, selected: selected))
+            .background(tokenBackground(change, wash: wash, selected: selected))
             .textSelection(.enabled)
-            .focusable(marked)
-            .hoverTip(marked ? AliasMarkCopy.tooltip : "")
-            .accessibilityLabel(marked ? "\(change.text)，\(AliasMarkCopy.tooltip)" : change.text)
+            .focusable(marked || annotation != nil)
+            .hoverTip(marked ? AliasMarkCopy.tooltip : (annotation == nil ? "" : "查看这处改写说明"))
+            .accessibilityLabel(annotation == nil ? (marked ? "\(change.text)，\(AliasMarkCopy.tooltip)" : change.text) : "\(change.text)，已批注改写")
+            .onTapGesture {
+                if let annotation {
+                    onSelectAnnotation?(annotation)
+                }
+            }
+            .onHover { hovering in
+                if hovering, let annotation {
+                    onSelectAnnotation?(annotation)
+                }
+            }
     }
 
-    private func tokenAttributed(_ change: WordChange, marked: Bool) -> AttributedString {
+    private func matchingAnnotation(for token: String) -> String? {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 1 else { return nil }
+        return annotationSpans.first { span in
+            span.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                || trimmed.range(of: span, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
+    private func tokenAttributed(_ change: WordChange, marked: Bool, annotated: Bool = false, selected: Bool = false) -> AttributedString {
         var piece = AttributedString(change.text)
         piece.foregroundColor = .primary
         if marked {
             piece.appKit.underlineStyle = [.single, .patternDot]
+            piece.appKit.underlineColor = NSColor(RefineTheme.accent)
+        } else if annotated {
+            if selected {
+                piece.appKit.underlineStyle = .single
+            } else {
+                piece.appKit.underlineStyle = [.single, .patternDot]
+            }
             piece.appKit.underlineColor = NSColor(RefineTheme.accent)
         } else {
             switch change {
@@ -76,7 +111,10 @@ struct DiffReadout: View {
         return piece
     }
 
-    private func tokenBackground(_ change: WordChange, wash: Double) -> Color {
+    private func tokenBackground(_ change: WordChange, wash: Double, selected: Bool = false) -> Color {
+        if selected {
+            return RefineTheme.accent.opacity(reduceTransparency ? 0.24 : 0.16)
+        }
         switch change {
         case .insert:
             return Color.green.opacity(wash)

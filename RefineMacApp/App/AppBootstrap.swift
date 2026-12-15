@@ -21,6 +21,11 @@ final class AppBootstrap {
     private var settingsWindow: SettingsWindowController?
     private var historyWindow: HistoryWindowController?
     private var didStart = false
+    weak var statusBar: StatusBarController?
+
+    func refreshReviewBadge() {
+        statusBar?.refreshReviewBadge()
+    }
 
     func start() {
         guard !didStart else { return }
@@ -36,6 +41,8 @@ final class AppBootstrap {
             let usageEventsRepo = GRDBUsageEventRepository(pool: database.pool)
             let translationRecordsRepo = GRDBTranslationRecordRepository(pool: database.pool)
             let savedExpressionsRepo = GRDBSavedExpressionRepository(pool: database.pool)
+            let diagnosisRepo = GRDBReadWriteDiagnosisRepository(pool: database.pool)
+            let reviewCardsRepo = GRDBReviewCardRepository(pool: database.pool)
             let redactionLibrary = CustomRedactionLibraryModel(
                 repository: customRulesRepo,
                 privacyPreferences: privacyPreferences
@@ -165,6 +172,20 @@ final class AppBootstrap {
                 usageEvents: usageEventsRepo,
                 translationRecords: translationRecordsRepo,
                 savedExpressions: savedExpressionsRepo,
+                diagnosisRepository: diagnosisRepo,
+                reviewCards: reviewCardsRepo,
+                candidatePreferences: candidatePreferences,
+                reviewAssistClient: ReviewAssistClient(
+                    capabilityCache: capabilityCache,
+                    usageEvents: usageEventsRepo
+                ),
+                loadReviewAssistCredentials: loadSlowLoopCredentials,
+                redactionPreferencesProvider: { [weak self] in
+                    self?.privacyPreferences.preferences ?? .default
+                },
+                customRulesProvider: { [weak redactionLibrary] in
+                    redactionLibrary?.compiledRules ?? .empty
+                },
                 styleNamesProvider: { [weak styles] in
                     let all = styles?.catalog.orderedStyles ?? ResolvedStyleCatalog.defaultCatalog.orderedStyles
                     return Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.name) })

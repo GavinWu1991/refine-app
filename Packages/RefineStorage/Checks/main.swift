@@ -24,6 +24,8 @@ enum RefineStorageChecks {
             try await syntaxFixRecordIsSearchable()
             try await v9KnowledgeAndVoiceConsolidation()
             try await v10TranslationHistoryAndCorpusVault()
+            try await v11WeaknessArchiveAndMicroLearning()
+            try await v12ReadWriteFSRSReview()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -1652,4 +1654,341 @@ private func v10TranslationHistoryAndCorpusVault() async throws {
     expect(try await exprRepo.hidden(limit: 10).map(\.id) == ["expr-1"], "hidden() returns expr-1")
     try await exprRepo.restore(id: "expr-1", at: "2026-12-12T10:13:00Z")
     expect(try await exprRepo.isSaved(normalizedText: "idempotent", kind: .vocabulary), "restored expression reports saved")
+}
+
+private func v11WeaknessArchiveAndMicroLearning() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v11-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let dbURL = tempDir.appendingPathComponent("refine.sqlite")
+    _ = try DatabaseManager(databaseURL: dbURL, targetMigration: "v10_translation_history_and_corpus_vault")
+    let db = try DatabaseManager(databaseURL: dbURL)
+
+    try await db.pool.read { conn in
+        let columns = try Row.fetchAll(conn, sql: "PRAGMA table_info(knowledge_points)")
+        let names = Set(columns.compactMap { $0["name"] as String? })
+        expect(names.contains("error_category"), "v11 adds error_category")
+        expect(names.contains("pattern_key"), "v11 adds pattern_key")
+        expect(names.contains("pattern_title"), "v11 adds pattern_title")
+        expect(names.contains("micro_tip"), "v11 adds micro_tip")
+
+        let ddl = try String.fetchOne(conn, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_points'") ?? ""
+        expect(!ddl.uppercased().contains("WITHOUT ROWID"), "knowledge_points stays without WITHOUT ROWID")
+        expect(!ddl.uppercased().contains("FOREIGN KEY"), "knowledge_points has no FOREIGN KEY")
+        expect(!ddl.uppercased().contains("CHECK"), "knowledge_points has no CHECK")
+
+        let indexes = try String.fetchAll(
+            conn,
+            sql: "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'knowledge_points' AND sql IS NOT NULL"
+        )
+        expect(indexes.contains(where: { $0.contains("knowledge_points_error_category_idx") }), "error_category ordinary index exists")
+        expect(indexes.contains(where: { $0.contains("knowledge_points_pattern_key_idx") }), "pattern_key ordinary index exists")
+        for idx in indexes {
+            expect(!idx.uppercased().contains("UNIQUE"), "knowledge_points indexes stay non-unique")
+        }
+    }
+
+    let records = GRDBPolishRecordRepository(pool: db.pool)
+    let knowledge = GRDBKnowledgePointRepository(pool: db.pool)
+    let voiceRepo = GRDBUserVoiceProfileRepository(pool: db.pool)
+
+    let adopted = try await records.insertAdopted(
+        PolishRecord.pendingDraft(
+            sourceText: "Please discuss about the timeline.",
+            polishedText: "Please discuss the timeline.",
+            tone: .technical,
+            targetLocale: nil,
+            provider: .openai,
+            model: "gpt-test",
+            sourceAppBundleID: "com.tinyspeck.slackmacgap",
+            sourceAppName: "Slack"
+        ),
+        at: "2026-12-12T10:00:00Z",
+        startExtraction: false
+    )
+    let point = KnowledgePoint(
+        id: "kp-v11-1",
+        polishRecordID: adopted.id,
+        kind: "phrasing",
+        title: "Discuss",
+        sourceSpan: "discuss about",
+        preferredText: "discuss",
+        rationale: "No about",
+        rationaleZh: "discuss 后不加 about",
+        confidence: 0.9,
+        schemaVersion: "2",
+        extractorProvider: "openai",
+        extractorModel: "gpt-test",
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z",
+        deletedAt: nil,
+        errorCategory: "preposition",
+        patternKey: "discuss-without-about",
+        patternTitle: "discuss 后不加 about",
+        microTip: "discuss + 宾语"
+    )
+    try await knowledge.insert([point])
+    let stored = try await knowledge.points(recordID: adopted.id)
+    expect(stored.first?.errorCategory == "preposition", "errorCategory round-trips")
+    expect(stored.first?.patternKey == "discuss-without-about", "patternKey round-trips")
+    expect(stored.first?.patternTitle == "discuss 后不加 about", "patternTitle round-trips")
+    expect(stored.first?.microTip == "discuss + 宾语", "microTip round-trips")
+
+    let entries = try await knowledge.fetchKnowledgeArchiveEntries()
+    expect(entries.map(\.point.id) == ["kp-v11-1"], "archive join returns live adopted point")
+    expect(entries.first?.sourceAppName == "Slack", "archive join includes source app")
+
+    _ = try await records.hideRecord(id: adopted.id, at: "2026-12-12T10:05:00Z")
+    expect(try await knowledge.fetchKnowledgeArchiveEntries().isEmpty, "hidden record leaves archive join")
+    _ = try await records.restoreRecord(id: adopted.id, at: "2026-12-12T10:06:00Z")
+    expect(try await knowledge.fetchKnowledgeArchiveEntries().map(\.point.id) == ["kp-v11-1"], "restore returns archive join row")
+
+    _ = try await knowledge.hidePoint(id: "kp-v11-1", at: "2026-12-12T10:07:00Z")
+    expect(try await knowledge.fetchKnowledgeArchiveEntries().isEmpty, "hidden point leaves archive join")
+    _ = try await knowledge.restorePoint(id: "kp-v11-1", at: "2026-12-12T10:08:00Z")
+    expect(try await knowledge.fetchKnowledgeArchiveEntries().count == 1, "restored point returns to archive join")
+
+    let termPositive = KnowledgePoint(
+        id: "kp-v11-term",
+        polishRecordID: adopted.id,
+        kind: "term",
+        title: "SLO",
+        sourceSpan: "SLO",
+        preferredText: "SLO",
+        rationale: "Keep abbreviation",
+        confidence: 0.9,
+        schemaVersion: "2",
+        extractorProvider: "openai",
+        extractorModel: "gpt-test",
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z",
+        deletedAt: nil
+    )
+    let termError = KnowledgePoint(
+        id: "kp-v11-term-error",
+        polishRecordID: adopted.id,
+        kind: "term",
+        title: "Discuss term",
+        sourceSpan: "discuss about",
+        preferredText: "discuss",
+        rationale: "Correction",
+        confidence: 0.9,
+        schemaVersion: "2",
+        extractorProvider: "openai",
+        extractorModel: "gpt-test",
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z",
+        deletedAt: nil,
+        errorCategory: "tech_terminology"
+    )
+    try await knowledge.insert([termPositive, termError])
+    let samples = try await voiceRepo.adoptedSynthesisSamples(limit: 20)
+    expect(samples.positiveKnowledge.contains(where: { $0.title == "SLO" }), "empty-category term remains a voice sample")
+    expect(!samples.positiveKnowledge.contains(where: { $0.preferredText == "discuss" && $0.kind == "term" }), "error-category term stays out of voice samples")
+
+    let beforeReset = try await knowledge.fetchKnowledgeArchiveEntries()
+    _ = try await voiceRepo.resetProfile(at: "2026-12-12T10:09:00Z")
+    let afterReset = try await knowledge.fetchKnowledgeArchiveEntries()
+    expect(afterReset.map(\.point.id) == beforeReset.map(\.point.id), "profile reset leaves weakness archive rows intact")
+    expect(try await records.record(id: adopted.id) != nil, "profile reset leaves polish records intact")
+}
+
+private func v12ReadWriteFSRSReview() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v12-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let dbURL = tempDir.appendingPathComponent("refine.sqlite")
+    _ = try DatabaseManager(databaseURL: dbURL, targetMigration: "v11_weakness_archive_and_micro_learning")
+    let db = try DatabaseManager(databaseURL: dbURL)
+
+    try await db.pool.read { conn in
+        for table in ["review_cards", "review_logs"] {
+            let ddl = try String.fetchOne(
+                conn,
+                sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                arguments: [table]
+            ) ?? ""
+            expect(!ddl.isEmpty, "\(table) exists after v12")
+            expect(!ddl.uppercased().contains("WITHOUT ROWID"), "\(table) must not use WITHOUT ROWID")
+            expect(!ddl.uppercased().contains("FOREIGN KEY"), "\(table) must not declare FOREIGN KEY")
+            expect(!ddl.uppercased().contains("CHECK"), "\(table) must not declare CHECK")
+            let indexSQLs = try String.fetchAll(
+                conn,
+                sql: "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL",
+                arguments: [table]
+            )
+            for idxSQL in indexSQLs {
+                expect(!idxSQL.uppercased().contains("UNIQUE"), "\(table) must not have non-PK UNIQUE index")
+            }
+        }
+        let cardIndexes = try String.fetchAll(
+            conn,
+            sql: "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'review_cards'"
+        )
+        expect(cardIndexes.contains("review_cards_due_at_idx"), "due_at ordinary index exists")
+        expect(cardIndexes.contains("review_cards_source_idx"), "source ordinary index exists")
+    }
+
+    let records = GRDBPolishRecordRepository(pool: db.pool)
+    let knowledge = GRDBKnowledgePointRepository(pool: db.pool)
+    let translations = GRDBTranslationRecordRepository(pool: db.pool)
+    let expressions = GRDBSavedExpressionRepository(pool: db.pool)
+    let diagnosis = GRDBReadWriteDiagnosisRepository(pool: db.pool)
+    let review = GRDBReviewCardRepository(pool: db.pool)
+
+    let adopted = try await records.insertAdopted(
+        PolishRecord.pendingDraft(
+            sourceText: "Please discuss about the timeline.",
+            polishedText: "Please discuss the timeline.",
+            tone: .technical,
+            targetLocale: nil,
+            provider: .openai,
+            model: "gpt-test",
+            sourceAppBundleID: "com.tinyspeck.slackmacgap",
+            sourceAppName: "Slack"
+        ),
+        at: "2026-12-12T10:00:00Z",
+        startExtraction: false
+    )
+    try await knowledge.insert([
+        KnowledgePoint(
+            id: "kp-v12-1",
+            polishRecordID: adopted.id,
+            kind: "phrasing",
+            title: "discuss",
+            sourceSpan: "discuss about",
+            preferredText: "discuss",
+            rationale: "drop about",
+            confidence: 0.9,
+            schemaVersion: "2",
+            extractorProvider: "openai",
+            extractorModel: "gpt-test",
+            createdAt: "2026-12-12T10:00:00Z",
+            updatedAt: "2026-12-12T10:00:00Z",
+            deletedAt: nil,
+            errorCategory: "preposition"
+        ),
+    ])
+    try await translations.insert(
+        TranslationRecord(
+            id: "tr-v12-1",
+            queryText: "mitigate",
+            normalizedQuery: "mitigate",
+            inputMode: .wordOrPhrase,
+            targetLocale: "zh-Hans",
+            translatedText: "缓解",
+            sourceAppName: "Slack",
+            createdAt: "2026-12-12T10:00:00Z",
+            updatedAt: "2026-12-12T10:00:00Z"
+        )
+    )
+    try await translations.insert(
+        TranslationRecord(
+            id: "tr-v12-2",
+            queryText: "mitigate",
+            normalizedQuery: "mitigate",
+            inputMode: .wordOrPhrase,
+            targetLocale: "zh-Hans",
+            translatedText: "缓解",
+            sourceAppName: "Slack",
+            createdAt: "2026-12-12T10:01:00Z",
+            updatedAt: "2026-12-12T10:01:00Z"
+        )
+    )
+    _ = try await expressions.saveOrUpdate(
+        SavedExpression(
+            id: "expr-v12-1",
+            kind: .sentence,
+            expressionText: "Happy to jump on a quick call.",
+            normalizedText: "happy to jump on a quick call.",
+            meaningOrTranslation: "方便的话可以快速通个电话",
+            sourceAppName: "Slack",
+            createdAt: "2026-12-12T10:00:00Z",
+            updatedAt: "2026-12-12T10:00:00Z"
+        )
+    )
+
+    let inputs = try await diagnosis.fetchReadWriteDiagnosisInputs()
+    expect(inputs.lookupSignals.contains(where: { $0.normalizedQuery == "mitigate" && $0.lookupCount >= 2 }), "diagnosis inputs include high-frequency lookups")
+    expect(inputs.savedExpressions.contains(where: { $0.id == "expr-v12-1" }), "diagnosis inputs include unhidden saved expressions")
+    expect(inputs.polishRecords.contains(where: { $0.id == adopted.id }), "diagnosis inputs include unhidden polish source text")
+    expect(inputs.knowledgeEntries.contains(where: { $0.point.id == "kp-v12-1" }), "diagnosis inputs include archive join rows")
+
+    _ = try await records.hideRecord(id: adopted.id, at: "2026-12-12T10:05:00Z")
+    let hiddenInputs = try await diagnosis.fetchReadWriteDiagnosisInputs()
+    expect(!hiddenInputs.polishRecords.contains(where: { $0.id == adopted.id }), "hidden polish record leaves diagnosis inputs")
+    expect(hiddenInputs.knowledgeEntries.isEmpty, "hidden parent record leaves knowledge entries")
+    _ = try await records.restoreRecord(id: adopted.id, at: "2026-12-12T10:06:00Z")
+    let restoredInputs = try await diagnosis.fetchReadWriteDiagnosisInputs()
+    expect(restoredInputs.polishRecords.contains(where: { $0.id == adopted.id }), "restore returns polish source text")
+
+    let payload = ReviewPromptPayload(
+        cardType: .spotFix,
+        promptText: "Please discuss about the timeline.",
+        hintZh: "介词搭配",
+        answerText: "Please discuss the timeline.",
+        contrastText: "Please discuss the timeline."
+    )
+    let first = try await review.enqueue(
+        sourceKind: .knowledgePoint,
+        sourceID: "kp-v12-1",
+        cardType: .spotFix,
+        payload: payload,
+        at: "2026-12-12T11:00:00Z"
+    )
+    expect(!first.alreadyEnrolled, "first enqueue creates a card")
+    let second = try await review.enqueue(
+        sourceKind: .knowledgePoint,
+        sourceID: "kp-v12-1",
+        cardType: .spotFix,
+        payload: payload,
+        at: "2026-12-12T11:01:00Z"
+    )
+    expect(second.alreadyEnrolled && second.card.id == first.card.id, "duplicate enqueue keeps the same active card")
+
+    let dueBeforeHide = try await review.dueCount(now: "2026-12-12T11:02:00Z")
+    expect(dueBeforeHide == 1, "new card is immediately due")
+    _ = try await records.hideRecord(id: adopted.id, at: "2026-12-12T11:03:00Z")
+    expect(try await review.dueCount(now: "2026-12-12T11:04:00Z") == 0, "hidden source drops dueCount")
+    expect(try await review.dueCards(now: "2026-12-12T11:04:00Z", limit: 8).isEmpty, "hidden source drops dueCards")
+    let stillThere = try await review.card(id: first.card.id)
+    expect(stillThere?.deletedAt == nil, "hiding a source does not change the card deleted_at")
+    _ = try await records.restoreRecord(id: adopted.id, at: "2026-12-12T11:05:00Z")
+    expect(try await review.dueCount(now: "2026-12-12T11:06:00Z") == 1, "restore returns the due card")
+
+    let scheduled = try ReviewScheduler.apply(
+        card: first.card,
+        rating: .good,
+        reviewedAt: Timestamp.date(from: "2026-12-12T11:07:00Z") ?? Date(),
+        durationMs: 900,
+        ratingMode: .four
+    )
+    try await review.commitReview(scheduled)
+    let updated = try await review.card(id: first.card.id)
+    let logs = try await review.logs(cardID: first.card.id)
+    expect(updated?.reps == 1, "commitReview updates the card")
+    expect(logs.count == 1 && logs.first?.rating == .good, "commitReview appends the review log")
+
+    expect(try await review.removeFromPlan(cardID: first.card.id, at: "2026-12-12T11:08:00Z"), "removeFromPlan soft-deletes the card")
+    expect(try await review.dueCount(now: "2026-12-12T11:09:00Z") == 0, "removed card leaves the due queue")
+    expect(try await review.logs(cardID: first.card.id).count == 1, "remove keeps answer history")
+    let rejoined = try await review.enqueue(
+        sourceKind: .knowledgePoint,
+        sourceID: "kp-v12-1",
+        cardType: .spotFix,
+        payload: payload,
+        at: "2026-12-12T11:10:00Z"
+    )
+    expect(!rejoined.alreadyEnrolled && rejoined.card.id == first.card.id, "re-join restores the removed card")
+    expect(try await review.logs(cardID: first.card.id).count == 1, "re-join keeps previous logs")
+
+    let beforeResetCards = try await review.card(id: first.card.id)
+    let voiceRepo = GRDBUserVoiceProfileRepository(pool: db.pool)
+    _ = try await voiceRepo.resetProfile(at: "2026-12-12T11:11:00Z")
+    expect(try await review.card(id: first.card.id)?.id == beforeResetCards?.id, "voice reset leaves review cards intact")
+    expect(try await review.logs(cardID: first.card.id).count == 1, "voice reset leaves review logs intact")
 }

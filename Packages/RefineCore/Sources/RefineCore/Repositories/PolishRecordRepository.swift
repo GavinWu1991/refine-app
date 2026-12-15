@@ -95,6 +95,7 @@ public protocol KnowledgePointRepository: Sendable {
     func userHiddenPoints() async throws -> [KnowledgePoint]
     func updatePointCanonicalFields(updates: [KnowledgePointAssignmentUpdate], at timestamp: String) async throws
     func ungroupedOrSingletonPoints(includeAll: Bool) async throws -> [KnowledgePoint]
+    func fetchKnowledgeArchiveEntries() async throws -> [KnowledgeArchiveEntry]
 }
 
 public extension KnowledgePointRepository {
@@ -105,6 +106,10 @@ public extension KnowledgePointRepository {
             return all
         }
         return all.filter { $0.conceptID == nil }
+    }
+
+    func fetchKnowledgeArchiveEntries() async throws -> [KnowledgeArchiveEntry] {
+        []
     }
 }
 

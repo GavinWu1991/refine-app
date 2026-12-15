@@ -6,6 +6,7 @@ struct GeneralSettingsView: View {
     var styleLibrary: StyleLibraryModel?
     var onOpenStyleOrdering: () -> Void
     var onOpenSceneTones: () -> Void
+    var onReviewPreferencesChanged: () -> Void = {}
 
     var body: some View {
         RefineSettingsGroup(icon: "text.bubble", title: "候选框与交互") {
@@ -156,6 +157,58 @@ struct GeneralSettingsView: View {
                 Toggle("地道表达自动跳过", isOn: Binding(
                     get: { candidatePreferences.preferences.enableSkipDetection },
                     set: { next in candidatePreferences.update { $0.enableSkipDetection = next } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "每日温习上限",
+                description: "今日推荐不超过这个数量，超出的到期卡片继续待温习"
+            ) {
+                RefineSegmentedControl(
+                    selection: candidatePreferences.preferences.reviewDailyCap,
+                    options: [5, 6, 7, 8, 9, 10].map { .init(value: $0, label: "\($0)") },
+                    onSelect: { next in
+                        candidatePreferences.update { $0.reviewDailyCap = next }
+                        onReviewPreferencesChanged()
+                    }
+                )
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "温习评价方式",
+                description: "四档为忘了 / 吃力 / 记得 / 秒懂；两档只保留忘了 / 记得"
+            ) {
+                RefineSegmentedControl(
+                    selection: candidatePreferences.preferences.reviewRatingMode,
+                    options: [
+                        .init(value: ReviewRatingMode.four, label: "四档"),
+                        .init(value: ReviewRatingMode.two, label: "两档"),
+                    ],
+                    onSelect: { next in
+                        candidatePreferences.update { $0.reviewRatingMode = next }
+                        onReviewPreferencesChanged()
+                    }
+                )
+            }
+
+            RefineHairline()
+
+            RefineSettingsRow(
+                title: "轻量到期徽标",
+                description: "默认关闭。打开后只在菜单栏和「复盘与练习」旁显示待温习数量，不发通知"
+            ) {
+                Toggle("轻量到期徽标", isOn: Binding(
+                    get: { candidatePreferences.preferences.showReviewDueBadge },
+                    set: { next in
+                        candidatePreferences.update { $0.showReviewDueBadge = next }
+                        onReviewPreferencesChanged()
+                    }
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)

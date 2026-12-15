@@ -7,6 +7,7 @@ public enum UsageLoopType: String, Codable, Sendable, CaseIterable, Equatable {
     case syntaxFix = "syntax_fix"
     case consolidation
     case translation
+    case reviewAssist = "review_assist"
 
     public var title: String {
         switch self {
@@ -16,6 +17,7 @@ public enum UsageLoopType: String, Codable, Sendable, CaseIterable, Equatable {
         case .syntaxFix: "语法纠错"
         case .consolidation: "整理归纳"
         case .translation: "划词翻译"
+        case .reviewAssist: "复盘辅助"
         }
     }
 }
