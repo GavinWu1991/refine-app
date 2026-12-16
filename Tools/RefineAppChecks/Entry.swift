@@ -26,6 +26,7 @@ enum RefineAppChecks {
         await polishSpeedAccelerationEndToEnd()
         await remoteUpdatesCatalogPricingEndToEnd()
         await multiCustomProvidersEndToEnd()
+        await onboardingWizardEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -1620,5 +1621,86 @@ enum RefineAppChecks {
         } catch {
             expect(false, "multiCustomProvidersEndToEnd threw \(error)")
         }
+    }
+
+    private static func onboardingWizardEndToEnd() async {
+        final class WizardKeyStore: APIKeyStore, @unchecked Sendable {
+            private var storage: [String: String] = [:]
+            func load(provider: ProviderPresetID) throws -> String? { storage[provider.rawValue] }
+            func save(key: String, provider: ProviderPresetID) throws { storage[provider.rawValue] = key }
+            func delete(provider: ProviderPresetID) throws { storage.removeValue(forKey: provider.rawValue) }
+        }
+
+        let suiteName = "com.refine.mac.tests.038.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let keys = WizardKeyStore()
+        let prefs = UserDefaultsProviderPreferences(defaults: defaults)
+
+        // 1. Fresh launch: neither permission nor model ready -> opens at .accessibility
+        let freshDecision = OnboardingWizardPolicy.evaluateLaunch(
+            OnboardingReadiness(
+                accessibilityGranted: false,
+                modelConfigured: false,
+                completedPreviously: defaults.bool(forKey: OnboardingWizardModel.completedDefaultsKey)
+            )
+        )
+        expect(freshDecision.shouldAutoPresent && freshDecision.initialStep == .accessibility, "fresh launch opens at step 1")
+
+        // 2. Partial close does NOT mark completed
+        let wizard1 = OnboardingWizardModel(
+            initialStep: freshDecision.initialStep,
+            keys: keys,
+            preferences: prefs,
+            defaults: defaults,
+            accessibilityChecker: { false }
+        )
+        wizard1.rawToken = "sk-ant-draft-secret"
+        wizard1.dismissForLater()
+        expect(!defaults.bool(forKey: OnboardingWizardModel.completedDefaultsKey), "incomplete dismiss does not mark completed")
+        expect(wizard1.rawToken.isEmpty, "draft token cleared from memory on dismiss")
+
+        // 3. Grant permission, relaunch without model -> skips step 1 to .modelSetup
+        let step2Decision = OnboardingWizardPolicy.evaluateLaunch(
+            OnboardingReadiness(
+                accessibilityGranted: true,
+                modelConfigured: false,
+                completedPreviously: defaults.bool(forKey: OnboardingWizardModel.completedDefaultsKey)
+            )
+        )
+        expect(step2Decision.shouldAutoPresent && step2Decision.initialStep == .modelSetup, "relaunch with permission skips to modelSetup")
+
+        let wizard2 = OnboardingWizardModel(
+            initialStep: step2Decision.initialStep,
+            keys: keys,
+            preferences: prefs,
+            defaults: defaults,
+            accessibilityChecker: { true }
+        )
+        // Token detection: sk-ant- -> .anthropic, sk- -> ambiguous
+        wizard2.rawToken = "sk-generic-key"
+        expect(wizard2.detectionResult == .ambiguous([.openai, .deepseek, .kimi, .siliconflow, .dashscope]), "sk- narrows candidates")
+        wizard2.rawToken = "\"sk-ant-api03-valid\""
+        expect(wizard2.selectedProvider == .anthropic, "unique sk-ant- auto-selects anthropic")
+
+        // Offline skipVerificationAndSave saves key ONLY to APIKeyStore
+        wizard2.skipVerificationAndSave()
+        expect((try? keys.load(provider: .anthropic)) == "sk-ant-api03-valid", "key stored in APIKeyStore")
+        expect(defaults.dictionaryRepresentation().values.allSatisfy { "\($0)".contains("sk-ant-api03-valid") == false }, "key never written to UserDefaults")
+        expect(wizard2.currentStep == .ready && wizard2.modelConfigured, "advances to ready step")
+
+        wizard2.completeAndDismiss()
+        expect(defaults.bool(forKey: OnboardingWizardModel.completedDefaultsKey), "completeAndDismiss persists completion flag")
+
+        // 4. Subsequent launch does not auto-present
+        let doneDecision = OnboardingWizardPolicy.evaluateLaunch(
+            OnboardingReadiness(
+                accessibilityGranted: true,
+                modelConfigured: true,
+                completedPreviously: defaults.bool(forKey: OnboardingWizardModel.completedDefaultsKey)
+            )
+        )
+        expect(!doneDecision.shouldAutoPresent && !doneDecision.shouldMarkCompletedSilently, "completed user does not auto-present")
     }
 }

@@ -36,10 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSWindow.willCloseNotification,
             object: nil
         )
-        if !bootstrap.setupComplete {
-            DispatchQueue.main.async { [weak self] in
-                self?.bootstrap.openSettings(tab: .models)
-            }
+        DispatchQueue.main.async { [weak self] in
+            self?.bootstrap.presentOnboardingIfNeededOnLaunch()
         }
     }
 
