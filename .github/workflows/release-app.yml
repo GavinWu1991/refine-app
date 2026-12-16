@@ -124,6 +124,8 @@ jobs:
           fi
 
       - name: 7. Publish Manifest & install.sh to gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ./Scripts/publish_gh_pages.sh \
             --mode release \

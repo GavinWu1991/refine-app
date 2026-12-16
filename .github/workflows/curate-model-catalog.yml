@@ -47,6 +47,8 @@ jobs:
 
       - name: 4. Publish Changed Catalogs to gh-pages (/config/)
         if: steps.curate.outputs.changed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ./Scripts/publish_gh_pages.sh \
             --mode catalog \

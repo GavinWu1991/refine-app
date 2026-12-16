@@ -78,8 +78,21 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 WORK_DIR="${TMP_DIR}/gh-pages"
 
-if git ls-remote --heads "$REMOTE_URL" "$BRANCH" | grep -q .; then
-  git clone --depth 1 --branch "$BRANCH" "$REMOTE_URL" "$WORK_DIR" >/dev/null 2>&1
+GIT_AUTH_ARGS=()
+if [[ "$REMOTE_URL" == https://github.com/* ]]; then
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    BASIC_AUTH="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+    GIT_AUTH_ARGS=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}")
+  else
+    EXISTING_HEADER="$(git -C "$REPO_DIR" config --get http.https://github.com/.extraheader 2>/dev/null || true)"
+    if [[ -n "$EXISTING_HEADER" ]]; then
+      GIT_AUTH_ARGS=(-c "http.https://github.com/.extraheader=${EXISTING_HEADER}")
+    fi
+  fi
+fi
+
+if git ${GIT_AUTH_ARGS[@]+"${GIT_AUTH_ARGS[@]}"} ls-remote --heads "$REMOTE_URL" "$BRANCH" | grep -q .; then
+  git ${GIT_AUTH_ARGS[@]+"${GIT_AUTH_ARGS[@]}"} clone --depth 1 --branch "$BRANCH" "$REMOTE_URL" "$WORK_DIR" >/dev/null 2>&1
 else
   git init "$WORK_DIR" >/dev/null 2>&1
   git -C "$WORK_DIR" checkout --orphan "$BRANCH" >/dev/null 2>&1
@@ -130,5 +143,5 @@ if [[ -z "$(git -C "$WORK_DIR" status --porcelain)" ]]; then
 fi
 
 git -C "$WORK_DIR" commit -m "$COMMIT_MESSAGE" >/dev/null
-git -C "$WORK_DIR" push origin "HEAD:${BRANCH}" >/dev/null
+git -C "$WORK_DIR" ${GIT_AUTH_ARGS[@]+"${GIT_AUTH_ARGS[@]}"} push origin "HEAD:${BRANCH}" >/dev/null
 echo "✅ Published ${MODE} artifacts to ${BRANCH} (${DOMAIN})."
