@@ -1,0 +1,20 @@
+name: 功能建议
+description: 提出新功能想法、日常写作场景需求或交互体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: 日常使用场景与痛点
+      description: 你在什么写作或工作场景下遇到了不便？
+      placeholder: 例如：在某类网页编辑器或邮件客户端中……
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的解决方案或交互方式
+      description: 你希望 Refine 如何解决这个问题？
+    validations:
+      required: true

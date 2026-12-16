@@ -1,14 +1,16 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+
+const repoURL = 'https://github.com/GavinWu1991/refine-app';
 ---
 
 <BaseLayout title="辅助功能权限指引 — Refine 文档">
   <article class="glass-card space-y-6 p-6 sm:p-8">
     <header class="space-y-2 border-b border-slate-200/70 pb-4 dark:border-white/10">
-      <p class="text-xs font-semibold uppercase tracking-wider text-accent">Permissions</p>
-      <h1 class="text-2xl font-bold sm:text-3xl">辅助功能权限（Accessibility）</h1>
+      <p class="text-xs font-semibold uppercase tracking-wider text-accent">权限说明</p>
+      <h1 class="text-2xl font-bold sm:text-3xl">为什么需要「辅助功能」权限？</h1>
       <p class="text-sm text-slate-600 dark:text-zinc-300">
-        Refine 通过 macOS 辅助功能接口读取当前选中文本并在你确认后原位写回。
+        Refine 只有在你主动按下快捷键时，才会读取当前选中的文字，并在你按回车确认后把润色结果替回原输入框。这一过程需要 macOS 的「辅助功能」授权才能跨应用完成。
       </p>
     </header>
 
@@ -16,19 +18,23 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
       <h2 class="text-lg font-semibold">首次授权步骤</h2>
       <ol class="list-decimal space-y-2 pl-5 text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
         <li>打开「系统设置 → 隐私与安全性 → 辅助功能」。</li>
-        <li>在列表中找到 <strong>Refine</strong> 并打开开关；若未出现在列表中，点击左下角「+」选择 <code class="rounded bg-slate-200/70 px-1 dark:bg-white/10">~/Applications/Refine.app</code>。</li>
-        <li>回到任意编辑器或聊天软件，选中英文并按下你设置的唤起快捷键即可弹出候选框。</li>
+        <li>在列表中找到 <strong>Refine</strong> 并打开开关；若列表里还没有它，点击左下角「+」选中 <strong>Refine.app</strong> 添加。</li>
+        <li>回到 Slack、邮件或文档编辑器，选中一段英文并按下快捷键，即可看到悬浮润色窗弹出。</li>
       </ol>
     </section>
 
     <section class="space-y-3 rounded-xl border border-amber-300/60 bg-amber-50/70 p-4 dark:border-amber-500/30 dark:bg-amber-950/30">
-      <h2 class="text-base font-semibold text-amber-900 dark:text-amber-200">覆盖升级后快捷键取词失效？</h2>
+      <h2 class="text-base font-semibold text-amber-900 dark:text-amber-200">更新新版本后突然取不到选中文字了？</h2>
       <p class="text-sm leading-relaxed text-amber-900/90 dark:text-amber-100/90">
-        由于 V1 采用 Ad-Hoc 自签名，每次新版本重编后的二进制签名摘要（<code class="rounded bg-black/10 px-1 dark:bg-white/10">cdhash</code>）都会变化，系统可能仍把授权记录在旧版本上。
+        因为 Refine 是独立开源打包的应用，覆盖安装新版本后，macOS 可能会把辅助功能授权还停留在旧版本记录上。
       </p>
       <p class="text-sm leading-relaxed text-amber-900/90 dark:text-amber-100/90">
-        只需在「系统设置 → 隐私与安全性 → 辅助功能」中选中旧的 <strong>Refine</strong> 项，点击底部「-」移除后重新添加或勾选即可恢复。应用标识（<code class="rounded bg-black/10 px-1 dark:bg-white/10">com.refine.mac</code>）保持不变，你的本机历史数据库与登录钥匙串里的 API Key 不会丢失。
+        只需在「系统设置 → 隐私与安全性 → 辅助功能」中选中 <strong>Refine</strong>，点底部「-」移除后再重新勾选或添加一次即可恢复。你的历史记录与钥匙串里的 API Key 都会完整保留。
       </p>
     </section>
+
+    <footer class="rounded-xl border border-slate-200/70 bg-slate-50/80 p-4 text-xs text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-zinc-300">
+      遇到问题或有改进建议？欢迎前往 <a href={`${repoURL}/issues/new/choose`} target="_blank" rel="noopener noreferrer" class="font-medium text-accent underline underline-offset-4">GitHub Issues 反馈</a>。
+    </footer>
   </article>
 </BaseLayout>

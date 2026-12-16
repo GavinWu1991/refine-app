@@ -1,6 +1,8 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
 
+const repoURL = 'https://github.com/GavinWu1991/refine-app';
+
 const chinaRecommended = [
   {
     name: 'DeepSeek',
@@ -11,19 +13,19 @@ const chinaRecommended = [
   {
     name: '阿里云百炼',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    models: '快环 qwen-turbo · 慢环 qwen-plus',
+    models: '日常润色 qwen-turbo · 深度整理 qwen-plus',
     keyUrl: 'https://bailian.console.aliyun.com/',
   },
   {
     name: '硅基流动 SiliconFlow',
     baseUrl: 'https://api.siliconflow.cn/v1',
-    models: '快环 Qwen/Qwen2.5-7B-Instruct · 慢环 deepseek-ai/DeepSeek-V3',
+    models: '日常润色 Qwen/Qwen2.5-7B-Instruct · 深度整理 deepseek-ai/DeepSeek-V3',
     keyUrl: 'https://cloud.siliconflow.cn/account/ak',
   },
   {
-    name: 'Ollama（本机）',
+    name: 'Ollama（本机离线）',
     baseUrl: 'http://127.0.0.1:11434/v1',
-    models: '快环 qwen2.5:1.5b · 慢环 qwen2.5:7b',
+    models: '日常润色 qwen2.5:1.5b · 深度整理 qwen2.5:7b',
     keyUrl: '',
   },
 ];
@@ -31,8 +33,10 @@ const chinaRecommended = [
 const otherPresets = [
   { name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', models: 'gpt-4o-mini / gpt-4o', keyUrl: 'https://platform.openai.com/api-keys' },
   { name: 'Anthropic', baseUrl: 'https://api.anthropic.com', models: 'claude-sonnet-4-5 / claude-haiku-4-5', keyUrl: 'https://console.anthropic.com/settings/keys' },
+  { name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', models: 'gemini-2.5-flash / gemini-2.5-pro', keyUrl: 'https://aistudio.google.com/apikey' },
   { name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', models: 'openai/gpt-4o-mini / anthropic/claude-sonnet-4', keyUrl: 'https://openrouter.ai/keys' },
   { name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', models: 'llama-3.1-8b-instant / llama-3.3-70b-versatile', keyUrl: 'https://console.groq.com/keys' },
+  { name: 'xAI (Grok)', baseUrl: 'https://api.x.ai/v1', models: 'grok-3-mini / grok-3', keyUrl: 'https://console.x.ai/' },
   { name: '智谱 BigModel', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', models: 'glm-4-flash / glm-4-plus', keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys' },
   { name: '月之暗面 Kimi', baseUrl: 'https://api.moonshot.cn/v1', models: 'moonshot-v1-8k / moonshot-v1-32k', keyUrl: 'https://platform.moonshot.cn/console/api-keys' },
   { name: 'LM Studio（本机）', baseUrl: 'http://127.0.0.1:1234/v1', models: 'qwen2.5-1.5b-instruct / qwen2.5-7b-instruct', keyUrl: '' },
@@ -43,23 +47,23 @@ const otherPresets = [
 <BaseLayout title="模型配置指南 — Refine 文档">
   <article class="glass-card space-y-8 p-6 sm:p-8">
     <header class="space-y-2 border-b border-slate-200/70 pb-4 dark:border-white/10">
-      <p class="text-xs font-semibold uppercase tracking-wider text-accent">Models</p>
-      <h1 class="text-2xl font-bold sm:text-3xl">模型配置与内置预设</h1>
+      <p class="text-xs font-semibold uppercase tracking-wider text-accent">模型配置</p>
+      <h1 class="text-2xl font-bold sm:text-3xl">挑选适合你的大模型与 API Key</h1>
       <p class="text-sm text-slate-600 dark:text-zinc-300">
-        以下 Base URL 与推荐模型均与应用内预设目录保持一致。你的 API Key 只保存在当前用户的 macOS 登录钥匙串中，不会上传到第三方服务器。
+        Refine 不绑架任何单一服务商：你可以填入自己常用的云端平台密钥，也可以直接使用本机离线模型。你的 API Key 只保存在你自己的苹果系统钥匙串中，不会上传到任何第三方服务器。
       </p>
     </header>
 
     <section class="space-y-4">
-      <h2 class="text-lg font-semibold">中国大陆常用推荐</h2>
+      <h2 class="text-lg font-semibold">国内直连推荐</h2>
       <div class="overflow-x-auto">
         <table class="w-full border-collapse text-left text-sm">
           <thead>
             <tr class="border-b border-slate-200 text-xs text-slate-500 dark:border-white/10 dark:text-zinc-400">
-              <th class="py-2.5 pr-4">预设</th>
-              <th class="py-2.5 pr-4">Base URL</th>
-              <th class="py-2.5 pr-4">应用内推荐模型</th>
-              <th class="py-2.5">获取 Key</th>
+              <th class="py-2.5 pr-4">平台名称</th>
+              <th class="py-2.5 pr-4">接口地址</th>
+              <th class="py-2.5 pr-4">推荐模型</th>
+              <th class="py-2.5">获取密钥</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-200/70 dark:divide-white/10">
@@ -71,10 +75,10 @@ const otherPresets = [
                 <td class="py-3 text-xs">
                   {item.keyUrl ? (
                     <a href={item.keyUrl} target="_blank" rel="noopener noreferrer" class="text-accent underline underline-offset-4">
-                      控制台申请
+                      前往控制台
                     </a>
                   ) : (
-                    <span class="text-slate-400">无需 Key</span>
+                    <span class="text-slate-400">无需密钥</span>
                   )}
                 </td>
               </tr>
@@ -93,7 +97,7 @@ const otherPresets = [
               <span class="text-sm font-semibold">{item.name}</span>
               {item.keyUrl && (
                 <a href={item.keyUrl} target="_blank" rel="noopener noreferrer" class="text-accent underline underline-offset-4">
-                  申请 Key
+                  申请密钥
                 </a>
               )}
             </div>
@@ -103,8 +107,12 @@ const otherPresets = [
         ))}
       </div>
       <p class="text-xs text-slate-500 dark:text-zinc-400">
-        另支持在应用内选择「自定义兼容端点」（OpenAI Chat Completions 协议）接入私有网关。
+        如果你使用企业内网代理或第三方中转网关，也可以在应用设置中添加多个自定义提供商（支持 OpenAI 兼容与 Anthropic 协议），并一键拉取模型列表与测试连接延迟。
       </p>
     </section>
+
+    <footer class="rounded-xl border border-slate-200/70 bg-slate-50/80 p-4 text-xs text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-zinc-300">
+      遇到问题或有改进建议？欢迎前往 <a href={`${repoURL}/issues/new/choose`} target="_blank" rel="noopener noreferrer" class="font-medium text-accent underline underline-offset-4">GitHub Issues 反馈</a>。
+    </footer>
   </article>
 </BaseLayout>

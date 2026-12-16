@@ -5,16 +5,27 @@ const entries = await Astro.glob('../content/changelog/*.md');
 const sorted = entries.sort((a, b) =>
   String(b.frontmatter.date ?? '').localeCompare(String(a.frontmatter.date ?? '')),
 );
+const repoURL = 'https://github.com/GavinWu1991/refine-app';
 ---
 
 <BaseLayout title="更新日志 — Refine">
   <div class="space-y-6">
-    <header class="space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-accent">Changelog</p>
-      <h1 class="text-2xl font-bold sm:text-3xl">更新日志</h1>
-      <p class="text-sm text-slate-600 dark:text-zinc-300">
-        以下记录直接渲染自仓库内的版本日志文档。
-      </p>
+    <header class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div class="space-y-2">
+        <p class="text-xs font-semibold uppercase tracking-wider text-accent">Changelog</p>
+        <h1 class="text-2xl font-bold sm:text-3xl">更新日志</h1>
+        <p class="text-sm text-slate-600 dark:text-zinc-300">
+          以下记录直接渲染自公开仓库内的版本日志文档。
+        </p>
+      </div>
+      <a
+        href={`${repoURL}/releases`}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex shrink-0 items-center rounded-xl border border-slate-300 bg-white/80 px-4 py-2 text-xs font-medium text-slate-800 transition hover:bg-white dark:border-white/15 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+      >
+        在 GitHub Releases 查看全部发布资产 →
+      </a>
     </header>
 
     <div class="space-y-6">

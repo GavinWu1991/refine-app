@@ -13,6 +13,7 @@ const installCommand = hasDlHost
   ? `curl -fsSL ${dlHost}/install.sh | bash`
   : 'curl -fsSL <PUBLIC_DL_HOST>/install.sh | bash';
 const installScriptUrl = hasDlHost ? `${dlHost}/install.sh` : '#download';
+const repoURL = 'https://github.com/GavinWu1991/refine-app';
 ---
 
 <BaseLayout>
@@ -20,7 +21,8 @@ const installScriptUrl = hasDlHost ? `${dlHost}/install.sh` : '#download';
     <div class="space-y-6 lg:col-span-7">
       <div class="flex flex-wrap items-center gap-2">
         <span class="pill-tag">macOS 14.0+</span>
-        <span class="pill-tag">Apple Silicon &amp; Intel</span>
+        <span class="pill-tag">Apple Silicon &amp; Intel 通用</span>
+        <span class="pill-tag">GitHub 开源免费</span>
         <span id="version-badge" class="pill-tag hidden border-accent/30 bg-accent-soft text-accent">
           <span id="badge-version">v1.0.0</span>
           <span aria-hidden="true">·</span>
@@ -29,57 +31,80 @@ const installScriptUrl = hasDlHost ? `${dlHost}/install.sh` : '#download';
       </div>
 
       <h1 class="text-3xl font-bold tracking-tight sm:text-5xl sm:leading-tight">
-        把英文改得地道，<br />也留下这次表达上的缺口。
+        写英文不再反复复制粘贴，<br />选中就能改，回车直接换。
       </h1>
 
       <p class="max-w-xl text-base leading-relaxed text-slate-600 dark:text-zinc-300 sm:text-lg">
-        macOS 14+ 原生英文润色工具。全局快捷键唤起，词级对比确认后原位写回；数据保存在本机应用支持目录，用户自备 API Key。
+        无论是回 Slack / Teams 消息、写英文邮件还是改文档，在任意应用里按下快捷键即可唤起润色：一眼看清改了哪，确认后直接替回原处。数据全留在你自己电脑，自备 API Key 即可使用。
       </p>
 
       <div id="download" class="glass-card space-y-4 p-5">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <button
-            id="copy-install-btn"
-            type="button"
-            data-command={installCommand}
-            class="inline-flex items-center justify-center rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
-          >
-            复制安装命令
-          </button>
-
           <a
             id="download-zip-btn"
-            href={hasDlHost ? `${dlHost}/latest.json` : '#download'}
-            class="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white/80 px-5 py-2.5 text-sm font-medium text-slate-800 transition hover:bg-white dark:border-white/15 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+            href={`${repoURL}/releases/latest`}
+            class="inline-flex items-center justify-center rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
           >
-            下载 zip 安装包
+            下载 macOS 安装包（.zip）
           </a>
 
-          {hasDlHost && (
-            <a
-              href={installScriptUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="text-xs text-slate-500 underline underline-offset-4 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-            >
-              先阅读 install.sh 源码
-            </a>
-          )}
-        </div>
+          <a
+            href="/docs/quickstart"
+            class="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white/80 px-4 py-2.5 text-sm font-medium text-slate-800 transition hover:bg-white dark:border-white/15 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+          >
+            3 分钟快速上手
+          </a>
 
-        <div class="flex items-center justify-between rounded-xl bg-slate-900 px-3.5 py-2.5 font-mono text-xs text-slate-100 dark:bg-black/60">
-          <code class="overflow-x-auto whitespace-nowrap">{installCommand}</code>
-          <span id="copy-status" class="ml-3 shrink-0 text-emerald-400 opacity-0 transition">已复制</span>
+          <a
+            href={repoURL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-xs text-slate-500 underline underline-offset-4 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+          >
+            在 GitHub 查看源码
+          </a>
         </div>
 
         <details class="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
           <summary class="cursor-pointer font-medium text-slate-700 dark:text-zinc-300">
-            首次打开提示「无法验证开发者」怎么办？
+            首次打开遇到 macOS 安全提示怎么办？
           </summary>
           <p class="mt-2">
-            V1 使用 Ad-Hoc 自签名且安装至 <code class="rounded bg-slate-200/70 px-1 dark:bg-white/10">~/Applications/Refine.app</code>（无需 sudo）。使用上方安装命令会自动清除隔离属性；若通过浏览器直接下载 zip 打开，请在访达中右键「Refine.app → 打开」，或在「系统设置 → 隐私与安全性」选择仍要打开，也可在终端执行：
-            <code class="mt-1 block rounded bg-slate-200/70 p-2 font-mono dark:bg-white/10">xattr -cr ~/Applications/Refine.app</code>
+            Refine 为独立开源打包，下载解压后将 <code class="rounded bg-slate-200/70 px-1 dark:bg-white/10">Refine.app</code> 拖入「应用程序」文件夹。首次打开若看到系统提示，只需在「访达」中右键点击应用并选择「打开」，或在「系统设置 → 隐私与安全性」底部点击「仍要打开」即可正常使用。
+            <a href="/architecture#distribution" class="ml-1 text-accent underline underline-offset-4">了解打包与校验细节 →</a>
           </p>
+        </details>
+
+        <details class="border-t border-slate-200/70 pt-3 text-xs leading-relaxed text-slate-600 dark:border-white/10 dark:text-zinc-400">
+          <summary class="cursor-pointer font-medium text-slate-700 dark:text-zinc-300">
+            偏好终端操作？使用一键安装命令
+          </summary>
+          <div class="mt-2.5 space-y-2">
+            <div class="flex items-center justify-between rounded-xl bg-slate-900 px-3.5 py-2.5 font-mono text-xs text-slate-100 dark:bg-black/60">
+              <code class="overflow-x-auto whitespace-nowrap">{installCommand}</code>
+              <button
+                id="copy-install-btn"
+                type="button"
+                data-command={installCommand}
+                class="ml-3 shrink-0 rounded-md bg-white/15 px-2.5 py-1 text-[11px] font-sans font-medium text-white transition hover:bg-white/25"
+              >
+                <span id="copy-label">复制命令</span>
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span>自动下载最新版本、校验文件完整性并安装到 ~/Applications（无需管理员权限）。</span>
+              {hasDlHost && (
+                <a
+                  href={installScriptUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-accent underline underline-offset-4"
+                >
+                  查看 install.sh 脚本内容
+                </a>
+              )}
+            </div>
+          </div>
         </details>
       </div>
     </div>
@@ -91,26 +116,26 @@ const installScriptUrl = hasDlHost ? `${dlHost}/install.sh` : '#download';
 
   <section class="mt-16 grid gap-6 md:grid-cols-3">
     <article class="glass-card space-y-2 p-6">
-      <div class="text-xs font-semibold uppercase tracking-wider text-accent">01 · 少打断</div>
-      <h2 class="text-base font-semibold">跨应用唤起，原位写回</h2>
+      <div class="text-xs font-semibold uppercase tracking-wider text-accent">01 · 不打断思路</div>
+      <h2 class="text-base font-semibold">任意应用选中，原地替换</h2>
       <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
-        直接在当前应用唤起毛玻璃悬浮窗，原样保留代码块、链接与工单号等受保护片段，确认后写回原文本框。
+        在聊天工具、邮件或文档里按下快捷键即可唤起悬浮润色，代码块、链接和工单号自动原样保留，按回车直接替回原处。
       </p>
     </article>
 
     <article class="glass-card space-y-2 p-6">
-      <div class="text-xs font-semibold uppercase tracking-wider text-accent">02 · 会沉淀</div>
-      <h2 class="text-base font-semibold">采纳即留档，FSRS 巩固</h2>
+      <div class="text-xs font-semibold uppercase tracking-wider text-accent">02 · 越用越顺手</div>
+      <h2 class="text-base font-semibold">记住好表达，按曲线温习</h2>
       <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
-        采纳结果进入本机 SQLite 历史档案与双语语料库，后台提炼表达知识点并用 FSRS 算法安排微练习复习。
+        每次采纳的好表达都会自动存进本机历史与双语语料库，并整理成轻量复习卡片，帮你真正改掉反复出现的表达习惯。
       </p>
     </article>
 
     <article class="glass-card space-y-2 p-6">
-      <div class="text-xs font-semibold uppercase tracking-wider text-accent">03 · 零信任</div>
-      <h2 class="text-base font-semibold">本机脱敏，自备钥匙</h2>
+      <div class="text-xs font-semibold uppercase tracking-wider text-accent">03 · 隐私留本机</div>
+      <h2 class="text-base font-semibold">敏感信息先隐藏，密钥自管</h2>
       <p class="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
-        数据库留在本机应用支持目录，API Key 只存当前用户登录钥匙串，敏感信息离机前于本机完成脱敏还原。
+        没有自建中转服务器。邮箱、手机号和密钥在发送前会自动隐藏，API Key 仅存于你自己的苹果系统钥匙串。
       </p>
     </article>
   </section>
@@ -122,41 +147,48 @@ const installScriptUrl = hasDlHost ? `${dlHost}/install.sh` : '#download';
   <V1FeatureList />
 
   <section class="mt-20">
-    <div class="glass-card flex flex-col items-start justify-between gap-6 p-6 sm:flex-row sm:items-center sm:p-8">
-      <div class="space-y-2">
-        <h2 class="text-xl font-bold tracking-tight sm:text-2xl">准备好让每天的英文表达更地道了吗？</h2>
-        <p class="text-sm text-slate-600 dark:text-zinc-300">
-          支持 macOS 14.0+（Apple Silicon 与 Intel 通用包），自备 API Key 即可立即开始使用。
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-3 shrink-0">
-        <a
-          href="/#download"
-          class="rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
-        >
-          立即下载安装
-        </a>
-        <a
-          href="/docs/quickstart"
-          class="rounded-xl border border-slate-300 bg-white/80 px-5 py-2.5 text-sm font-medium text-slate-800 transition hover:bg-white dark:border-white/15 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
-        >
-          阅读快速上手
-        </a>
+    <div class="glass-card space-y-6 p-6 sm:p-8">
+      <div class="flex flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
+        <div class="space-y-2">
+          <span class="pill-tag border-accent/30 bg-accent-soft text-accent">开源与社区反馈</span>
+          <h2 class="text-xl font-bold tracking-tight sm:text-2xl">源码公开可查，欢迎在 GitHub 交流反馈</h2>
+          <p class="max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+            Refine 已在 GitHub 开源（<code class="font-mono text-xs">GavinWu1991/refine-app</code>）。如果你在某个常用软件里遇到兼容问题、有更好的交互建议，或者想确认它的底层安全实现，欢迎随时来提 Issue 或查阅技术原理页。
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-3 shrink-0">
+          <a
+            href={`${repoURL}/issues/new/choose`}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
+          >
+            前往 GitHub 提反馈
+          </a>
+          <a
+            href="/architecture"
+            class="rounded-xl border border-slate-300 bg-white/80 px-5 py-2.5 text-sm font-medium text-slate-800 transition hover:bg-white dark:border-white/15 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+          >
+            查看技术原理
+          </a>
+        </div>
       </div>
     </div>
   </section>
 
   <script define:vars={{ dlHost, hasDlHost }}>
     const copyBtn = document.getElementById('copy-install-btn');
-    const copyStatus = document.getElementById('copy-status');
+    const copyLabel = document.getElementById('copy-label');
     if (copyBtn) {
       copyBtn.addEventListener('click', async () => {
         const cmd = copyBtn.getAttribute('data-command') || '';
         try {
           await navigator.clipboard.writeText(cmd);
-          if (copyStatus) {
-            copyStatus.classList.remove('opacity-0');
-            setTimeout(() => copyStatus.classList.add('opacity-0'), 1800);
+          if (copyLabel) {
+            copyLabel.textContent = '已复制 ✓';
+            setTimeout(() => {
+              copyLabel.textContent = '复制命令';
+            }, 1800);
           }
         } catch {
           // Clipboard blocked; leave command selectable
@@ -185,11 +217,11 @@ const installScriptUrl = hasDlHost ? `${dlHost}/install.sh` : '#download';
           }
           if (zipBtn) {
             zipBtn.setAttribute('href', data.downloadUrl);
-            zipBtn.textContent = `下载 v${data.version} (.zip)`;
+            zipBtn.textContent = `下载 macOS 安装包 v${data.version} (.zip)`;
           }
         })
         .catch(() => {
-          // Keep badge hidden when latest.json is unreachable
+          // Keep fallback GitHub Releases link when latest.json is unreachable
         });
     }
   </script>

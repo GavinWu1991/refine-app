@@ -35,10 +35,10 @@
         2. 唤起脱敏
       </button>
       <button type="button" class="demo-step-pill rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition" data-step="2">
-        3. 流式对比
+        3. 边写边看
       </button>
       <button type="button" class="demo-step-pill rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition" data-step="3">
-        4. 写回留档
+        4. 直接替换
       </button>
     </div>
 
@@ -47,7 +47,7 @@
       <div class="mb-2 flex items-center justify-between text-[11px] text-slate-400 dark:text-zinc-500">
         <span>发送给 @alex.chen</span>
         <span id="demo-toast" class="hidden rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-          ✓ 已原位写回 · 后台提炼 1 条表达知识点
+          ✓ 已替换原文 · 已记下 1 条地道表达
         </span>
       </div>
 
@@ -105,13 +105,13 @@
         <!-- Populated dynamically by script -->
       </div>
 
-      <!-- Footer telemetry + shortcuts -->
+      <!-- Footer shortcuts -->
       <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
-        <span id="demo-telemetry">360ms · 首字 135ms · 38 tok</span>
+        <span id="demo-telemetry">约 0.36 秒完成 · 首字瞬出</span>
         <div class="flex items-center gap-2">
-          <span><kbd class="rounded border border-slate-300 px-1 font-mono text-[10px] dark:border-white/20">↩</kbd> 写回</span>
-          <span><kbd class="rounded border border-slate-300 px-1 font-mono text-[10px] dark:border-white/20">Tab</kbd> 切换</span>
-          <span><kbd class="rounded border border-slate-300 px-1 font-mono text-[10px] dark:border-white/20">Esc</kbd> 秒断</span>
+          <span><kbd class="rounded border border-slate-300 px-1 font-mono text-[10px] dark:border-white/20">↩</kbd> 替换</span>
+          <span><kbd class="rounded border border-slate-300 px-1 font-mono text-[10px] dark:border-white/20">Tab</kbd> 换风格</span>
+          <span><kbd class="rounded border border-slate-300 px-1 font-mono text-[10px] dark:border-white/20">Esc</kbd> 取消</span>
         </div>
       </div>
     </div>
@@ -145,7 +145,7 @@
 
     const styleOutputs = {
       workplace: {
-        telemetry: '360ms · 首字 135ms · 38 tok',
+        telemetry: '约 0.36 秒完成 · 首字瞬出',
         diffHtml:
           '<span class="diff-del">Please help to check</span> <span class="diff-ins">Could you please take a look at</span> <span class="rounded bg-slate-200/80 px-1 font-mono text-[11px] dark:bg-white/15">REF-42</span> and <span class="rounded bg-amber-500/15 px-1 font-mono text-[11px] text-amber-700 dark:text-amber-300">[EMAIL_1]</span> <span class="diff-del">ASAP, thanks.</span> <span class="diff-ins">when you have a moment? Thanks!</span>',
         streamChunks: [
@@ -156,7 +156,7 @@
         ],
       },
       syntax: {
-        telemetry: '210ms · 首字 95ms · 24 tok',
+        telemetry: '约 0.21 秒完成 · 仅修语法',
         diffHtml:
           'Please <span class="diff-del">help to</span> check <span class="rounded bg-slate-200/80 px-1 font-mono text-[11px] dark:bg-white/15">REF-42</span> and <span class="rounded bg-amber-500/15 px-1 font-mono text-[11px] text-amber-700 dark:text-amber-300">[EMAIL_1]</span> <span class="diff-ins">as soon as possible,</span> thanks.',
         streamChunks: [
@@ -166,7 +166,7 @@
         ],
       },
       concise: {
-        telemetry: '290ms · 首字 115ms · 29 tok',
+        telemetry: '约 0.29 秒完成 · 更简洁',
         diffHtml:
           '<span class="diff-del">Please help to</span> <span class="diff-ins">Please</span> review <span class="rounded bg-slate-200/80 px-1 font-mono text-[11px] dark:bg-white/15">REF-42</span> and <span class="rounded bg-amber-500/15 px-1 font-mono text-[11px] text-amber-700 dark:text-amber-300">[EMAIL_1]</span> <span class="diff-del">ASAP,</span> <span class="diff-ins">when possible.</span> thanks.',
         streamChunks: [
@@ -178,10 +178,10 @@
     };
 
     const captions = [
-      '1/4 · 在任意应用选中草稿文本，AXUIElement 后台零卡顿读取选区',
-      '2/4 · 按下快捷键唤起毛玻璃悬浮窗，敏感邮箱在离机前于本机完成脱敏',
-      '3/4 · 实时流式输出，支持点击切换风格档与词级红绿对比预览',
-      '4/4 · 回车原位写回并自动还原邮箱，后台提炼表达知识点留档',
+      '1/4 · 在任意应用选中草稿，准备一键润色',
+      '2/4 · 按下快捷键唤起悬浮窗，发送前自动隐藏邮箱',
+      '3/4 · 实时逐字生成，红绿对比一眼看清改了哪',
+      '4/4 · 按回车直接替回原处并还原邮箱，自动记下地道表达',
     ];
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
