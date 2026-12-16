@@ -74,4 +74,18 @@ if ! grep -q '"1.0.1"' "${VERIFY_DIR}/latest.json"; then
   exit 1
 fi
 
+# 6. Invalid remote must fail immediately at ls-remote instead of creating an orphan branch
+if "$PUBLISH_SCRIPT" --mode release --source-dir "$RELEASE_DIR" --remote "${TMP_ROOT}/does-not-exist.git" --message "test: bad remote" >/dev/null 2>&1; then
+  echo "❌ Expected failure for non-existent remote" >&2
+  exit 1
+fi
+
+# 7. Running from a repo with a pre-existing GitHub extraheader succeeds cleanly
+CHECKOUT_SIM="${TMP_ROOT}/checkout-sim"
+git init "$CHECKOUT_SIM" >/dev/null 2>&1
+git -C "$CHECKOUT_SIM" remote add origin "$BARE_REMOTE"
+git -C "$CHECKOUT_SIM" config http.https://github.com/.extraheader "AUTHORIZATION: basic ZHVtbXk="
+printf '{"version":"1.0.2"}\n' > "${RELEASE_DIR}/latest.json"
+"$PUBLISH_SCRIPT" --mode release --source-dir "$RELEASE_DIR" --repo-dir "$CHECKOUT_SIM" --remote origin --message "test: extraheader repo"
+
 echo "✅ test_publish_gh_pages.sh passed!"

@@ -82,17 +82,24 @@ GIT_AUTH_ARGS=()
 if [[ "$REMOTE_URL" == https://github.com/* ]]; then
   if [[ -n "${GITHUB_TOKEN:-}" ]]; then
     BASIC_AUTH="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
-    GIT_AUTH_ARGS=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}")
+    GIT_AUTH_ARGS=(
+      -c "http.https://github.com/.extraheader="
+      -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}"
+    )
   else
     EXISTING_HEADER="$(git -C "$REPO_DIR" config --get http.https://github.com/.extraheader 2>/dev/null || true)"
     if [[ -n "$EXISTING_HEADER" ]]; then
-      GIT_AUTH_ARGS=(-c "http.https://github.com/.extraheader=${EXISTING_HEADER}")
+      GIT_AUTH_ARGS=(
+        -c "http.https://github.com/.extraheader="
+        -c "http.https://github.com/.extraheader=${EXISTING_HEADER}"
+      )
     fi
   fi
 fi
 
-if git ${GIT_AUTH_ARGS[@]+"${GIT_AUTH_ARGS[@]}"} ls-remote --heads "$REMOTE_URL" "$BRANCH" | grep -q .; then
-  git ${GIT_AUTH_ARGS[@]+"${GIT_AUTH_ARGS[@]}"} clone --depth 1 --branch "$BRANCH" "$REMOTE_URL" "$WORK_DIR" >/dev/null 2>&1
+LS_REMOTE_OUT="$(git -C "$TMP_DIR" ${GIT_AUTH_ARGS[@]+"${GIT_AUTH_ARGS[@]}"} ls-remote --heads "$REMOTE_URL" "$BRANCH")"
+if [[ -n "$LS_REMOTE_OUT" ]]; then
+  git -C "$TMP_DIR" ${GIT_AUTH_ARGS[@]+"${GIT_AUTH_ARGS[@]}"} clone --depth 1 --branch "$BRANCH" "$REMOTE_URL" "$WORK_DIR" >/dev/null
 else
   git init "$WORK_DIR" >/dev/null 2>&1
   git -C "$WORK_DIR" checkout --orphan "$BRANCH" >/dev/null 2>&1
