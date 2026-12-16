@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# CI 上传时会替换为 vars.PUBLIC_DL_HOST；本地直接执行时可通过环境变量覆写
+# CI 上传时会替换为 vars.PUBLIC_DL_HOST；默认指向 https://refine.gavwu.top，本地执行时可通过环境变量覆写
 PUBLIC_DL_HOST="${PUBLIC_DL_HOST:-__PUBLIC_DL_HOST__}"
 if [[ "$PUBLIC_DL_HOST" == "__PUBLIC_DL_HOST__" || -z "$PUBLIC_DL_HOST" ]]; then
-  echo "❌ 未配置 PUBLIC_DL_HOST，请通过环境变量传入或从官网下载链接执行。" >&2
-  exit 1
+  PUBLIC_DL_HOST="https://refine.gavwu.top"
 fi
 PUBLIC_DL_HOST="${PUBLIC_DL_HOST%/}"
 MANIFEST_URL="${PUBLIC_DL_HOST}/latest.json"

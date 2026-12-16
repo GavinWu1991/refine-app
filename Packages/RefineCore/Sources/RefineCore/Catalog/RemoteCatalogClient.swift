@@ -1,7 +1,7 @@
 import Foundation
 
 public enum RemoteEndpoints {
-    public static let dlHost = "https://refine-dl.gavwu.top"
+    public static let dlHost = "https://refine.gavwu.top"
     public static let websiteURL = URL(string: "https://refine.gavwu.top")!
     public static let latestManifestURL = URL(string: "\(dlHost)/latest.json")!
     public static let installScriptCommand = "curl -fsSL \(dlHost)/install.sh | bash"

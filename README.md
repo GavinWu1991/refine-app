@@ -2,16 +2,15 @@
 
 macOS 14.0+ 原生英文润色与表达复盘助手：跨应用毛玻璃悬浮窗、词级对比原位写回、即时划词翻译、本机 PII 脱敏、FSRS 间隔复习，自备 API Key（BYOK）。
 
-- **官方网站**：[https://refine.gavwu.top](https://refine.gavwu.top)
+- **官方网站与分发清单**：[https://refine.gavwu.top](https://refine.gavwu.top)
 - **源码与发布仓库**：[https://github.com/GavinWu1991/refine-app](https://github.com/GavinWu1991/refine-app)
-- **分发清单与安装脚本**：[https://refine-dl.gavwu.top](https://refine-dl.gavwu.top)
 
 ---
 
 ## 安装使用
 
 ```bash
-curl -fsSL https://refine-dl.gavwu.top/install.sh | bash
+curl -fsSL https://refine.gavwu.top/install.sh | bash
 ```
 
 安装脚本会自动拉取最新 Universal（Apple Silicon & Intel）安装包、校验 SHA-256、安装至 `~/Applications/Refine.app` 并清除 macOS Gatekeeper 隔离属性。也可以从官网下载 `.zip` 手动安装。

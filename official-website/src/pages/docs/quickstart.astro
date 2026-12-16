@@ -1,8 +1,9 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
 
-const rawHost = import.meta.env.PUBLIC_DL_HOST ?? '';
-const dlHost = rawHost.replace(/\/+$/, '');
+const rawHost = (import.meta.env.PUBLIC_DL_HOST ?? '').trim() || 'https://refine.gavwu.top';
+const normalizedHost = rawHost && !/^https?:\/\//i.test(rawHost) ? `https://${rawHost}` : rawHost;
+const dlHost = normalizedHost.replace(/\/+$/, '');
 const installCommand = dlHost
   ? `curl -fsSL ${dlHost}/install.sh | bash`
   : 'curl -fsSL <PUBLIC_DL_HOST>/install.sh | bash';

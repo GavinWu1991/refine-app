@@ -5,9 +5,12 @@ on:
     - cron: '0 2 * * 1' # 每周一 UTC 02:00 定时采集校验
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
-  group: curate-model-catalog
-  cancel-in-progress: true
+  group: gh-pages-publish
+  cancel-in-progress: false
 
 jobs:
   curate-and-publish:
@@ -24,7 +27,7 @@ jobs:
 
       - name: 3. Run Curator Tests & Generate Validated Catalogs
         env:
-          PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST }}
+          PUBLIC_DL_HOST: ${{ vars.PUBLIC_DL_HOST || 'https://refine.gavwu.top' }}
         run: |
           python3 -m unittest discover -s Scripts/catalog -p "test_*.py"
           mkdir -p ./build/catalogs ./build/existing
@@ -42,42 +45,10 @@ jobs:
           echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
         id: curate
 
-      - name: 4. Sync Changed Catalogs to Tencent COS (/config/)
+      - name: 4. Publish Changed Catalogs to gh-pages (/config/)
         if: steps.curate.outputs.changed == 'true'
-        env:
-          COS_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
-          COS_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
-          COS_DL_BUCKET: ${{ vars.TENCENT_DL_BUCKET }}
-          COS_REGION: ${{ vars.TENCENT_REGION }}
         run: |
-          if [ -z "$COS_SECRET_ID" ] || [ -z "$COS_SECRET_KEY" ] || [ -z "$COS_DL_BUCKET" ] || [ -z "$COS_REGION" ]; then
-            echo "❌ 缺少 COS 配置（请检查 TENCENT_SECRET_ID / TENCENT_SECRET_KEY / TENCENT_DL_BUCKET / TENCENT_REGION）。" >&2
-            exit 1
-          fi
-
-          wget -q https://cosbrowser.cloud.tencent.com/software/coscli/coscli-linux-amd64 -O /usr/local/bin/coscli
-          chmod +x /usr/local/bin/coscli
-
-          cat <<EOF > "$HOME/.cos.yaml"
-          cos:
-            base:
-              secretid: ${COS_SECRET_ID}
-              secretkey: ${COS_SECRET_KEY}
-              sessiontoken: ""
-              protocol: https
-            buckets:
-              - name: ${COS_DL_BUCKET}
-                alias: ${COS_DL_BUCKET}
-                region: ${COS_REGION}
-                endpoint: cos.${COS_REGION}.myqcloud.com
-          EOF
-          chmod 600 "$HOME/.cos.yaml"
-
-          coscli cp ./build/catalogs/models-catalog.json "cos://${COS_DL_BUCKET}/config/models-catalog.json" \
-            --meta "Content-Type:application/json; charset=utf-8#Cache-Control:public, max-age=300"
-          coscli cp ./build/catalogs/models-catalog.json.sha256 "cos://${COS_DL_BUCKET}/config/models-catalog.json.sha256" \
-            --meta "Content-Type:text/plain; charset=utf-8#Cache-Control:public, max-age=300"
-          coscli cp ./build/catalogs/pricing-catalog.json "cos://${COS_DL_BUCKET}/config/pricing-catalog.json" \
-            --meta "Content-Type:application/json; charset=utf-8#Cache-Control:public, max-age=300"
-          coscli cp ./build/catalogs/pricing-catalog.json.sha256 "cos://${COS_DL_BUCKET}/config/pricing-catalog.json.sha256" \
-            --meta "Content-Type:text/plain; charset=utf-8#Cache-Control:public, max-age=300"
+          ./Scripts/publish_gh_pages.sh \
+            --mode catalog \
+            --source-dir ./build/catalogs \
+            --message "chore(catalog): update remote model and pricing catalogs"

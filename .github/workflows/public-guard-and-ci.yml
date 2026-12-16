@@ -27,11 +27,13 @@ jobs:
           fi
           echo "✅ Public tree is clean of private paths."
 
-      - name: 3. Setup Python & Run Catalog Unit Tests
+      - name: 3. Setup Python & Run Script/Catalog Unit Tests
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python3 -m unittest discover -s Scripts/catalog -p "test_*.py"
+      - run: |
+          python3 -m unittest discover -s Scripts/catalog -p "test_*.py"
+          bash ./Scripts/test_publish_gh_pages.sh
 
       - name: 4. Setup Node.js & Verify Website Build
         uses: actions/setup-node@v4
@@ -41,7 +43,7 @@ jobs:
           cache-dependency-path: official-website/package-lock.json
       - working-directory: ./official-website
         env:
-          PUBLIC_DL_HOST: https://refine-dl.gavwu.top
+          PUBLIC_DL_HOST: https://refine.gavwu.top
         run: |
           npm ci
           npm run build

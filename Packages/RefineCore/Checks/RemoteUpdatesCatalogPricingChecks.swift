@@ -44,6 +44,15 @@ private func checkSemanticVersion() {
 }
 
 private func checkUpdateChecker() async {
+    expect(RemoteEndpoints.dlHost == "https://refine.gavwu.top", "RemoteEndpoints.dlHost unified to refine.gavwu.top")
+    expect(
+        RemoteEndpoints.latestManifestURL.absoluteString == "https://refine.gavwu.top/latest.json",
+        "latestManifestURL points to unified domain"
+    )
+    expect(
+        RemoteEndpoints.modelsCatalogURL.absoluteString == "https://refine.gavwu.top/config/models-catalog.json",
+        "modelsCatalogURL points to unified domain"
+    )
     final class UpdateStubProtocol: URLProtocol {
         nonisolated(unsafe) static var mode: String = "update"
         nonisolated(unsafe) static var lastHeaders: [String: String] = [:]

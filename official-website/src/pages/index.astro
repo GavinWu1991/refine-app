@@ -5,7 +5,7 @@ import ScreenshotShowcase from '../components/ScreenshotShowcase.astro';
 import FeatureDeepDive from '../components/FeatureDeepDive.astro';
 import V1FeatureList from '../components/V1FeatureList.astro';
 
-const rawHost = (import.meta.env.PUBLIC_DL_HOST ?? '').trim();
+const rawHost = (import.meta.env.PUBLIC_DL_HOST ?? '').trim() || 'https://refine.gavwu.top';
 const normalizedHost = rawHost && !/^https?:\/\//i.test(rawHost) ? `https://${rawHost}` : rawHost;
 const dlHost = normalizedHost.replace(/\/+$/, '');
 const hasDlHost = dlHost.length > 0;
