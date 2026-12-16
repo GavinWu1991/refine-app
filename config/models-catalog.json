@@ -1,0 +1,207 @@
+{
+  "schemaVersion": 1,
+  "catalogVersion": "2026.12.15.1",
+  "generatedAt": "2026-12-16T05:53:46Z",
+  "providers": [
+    {
+      "providerID": "openai",
+      "recommendedFastModel": "gpt-4.1-mini",
+      "recommendedSlowModel": "gpt-4.1",
+      "models": [
+        {
+          "id": "gpt-4.1-mini",
+          "contextWindow": 1000000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "strictJsonSchema",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "gpt-4.1-nano",
+          "contextWindow": 1000000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "strictJsonSchema",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "gpt-4.1",
+          "contextWindow": 1000000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "strictJsonSchema",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "gpt-4o-mini",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "strictJsonSchema",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "anthropic",
+      "recommendedFastModel": "claude-haiku-4-5",
+      "recommendedSlowModel": "claude-sonnet-4-5",
+      "models": [
+        {
+          "id": "claude-haiku-4-5",
+          "contextWindow": 200000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "claude-sonnet-4-5",
+          "contextWindow": 200000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "deepseek",
+      "recommendedFastModel": "deepseek-chat",
+      "recommendedSlowModel": "deepseek-chat",
+      "models": [
+        {
+          "id": "deepseek-chat",
+          "contextWindow": 64000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "deepseek-reasoner",
+          "contextWindow": 64000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "dashscope",
+      "recommendedFastModel": "qwen-plus",
+      "recommendedSlowModel": "qwen-max",
+      "models": [
+        {
+          "id": "qwen-turbo",
+          "contextWindow": 1000000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "qwen-plus",
+          "contextWindow": 131072,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "qwen-max",
+          "contextWindow": 32768,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "bigmodel",
+      "recommendedFastModel": "glm-4-flash",
+      "recommendedSlowModel": "glm-4-plus",
+      "models": [
+        {
+          "id": "glm-4-flash",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "glm-4-plus",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "kimi",
+      "recommendedFastModel": "moonshot-v1-8k",
+      "recommendedSlowModel": "moonshot-v1-32k",
+      "models": [
+        {
+          "id": "moonshot-v1-8k",
+          "contextWindow": 8192,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "moonshot-v1-32k",
+          "contextWindow": 32768,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "groq",
+      "recommendedFastModel": "llama-3.3-70b-versatile",
+      "recommendedSlowModel": "llama-3.3-70b-versatile",
+      "models": [
+        {
+          "id": "llama-3.3-70b-versatile",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        },
+        {
+          "id": "llama-3.1-8b-instant",
+          "contextWindow": 128000,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    },
+    {
+      "providerID": "ollama",
+      "recommendedFastModel": "qwen2.5:7b",
+      "recommendedSlowModel": "qwen2.5:7b",
+      "models": [
+        {
+          "id": "qwen2.5:7b",
+          "contextWindow": 32768,
+          "supportsStreaming": true,
+          "structuredOutputTier": "jsonObject",
+          "deprecated": false,
+          "replacementModelID": null
+        }
+      ]
+    }
+  ]
+}
