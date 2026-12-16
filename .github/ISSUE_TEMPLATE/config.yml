@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 快速上手与安装指南
+    url: https://refine.gavwu.top/docs/quickstart
+    about: 查看下载、首次打开安全提示与安装说明
+  - name: 模型配置与 API Key 指南
+    url: https://refine.gavwu.top/docs/models
+    about: 查看内置云端平台、本地模型与自定义网关配置说明
+  - name: 技术原理与安全架构
+    url: https://refine.gavwu.top/architecture
+    about: 了解模块边界、本机脱敏、登录钥匙串与开源校验机制

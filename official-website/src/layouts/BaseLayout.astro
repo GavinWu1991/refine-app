@@ -7,9 +7,11 @@ interface Props {
 }
 
 const {
-  title = 'Refine — macOS 原生英文润色与表达复盘助手',
-  description = 'macOS 14+ 原生润色工具：快捷键唤起、词级对比、原位写回、数据留在本机、自备 API Key。',
+  title = 'Refine — macOS 英文润色与表达助手',
+  description = '专为 macOS 打造的英文写作润色工具：任意应用快捷键唤起、一眼看清修改、回车直接替换，原文与密钥全留在自己电脑。',
 } = Astro.props;
+
+const repoURL = 'https://github.com/GavinWu1991/refine-app';
 ---
 
 <!doctype html>
@@ -33,21 +35,34 @@ const {
         </a>
 
         <nav class="hidden items-center gap-5 text-sm text-slate-600 dark:text-zinc-300 lg:flex" aria-label="主导航">
-          <a href="/#screenshots" class="hover:text-slate-950 dark:hover:text-white">截图演示</a>
-          <a href="/#features" class="hover:text-slate-950 dark:hover:text-white">核心特性</a>
-          <a href="/#v1-list" class="hover:text-slate-950 dark:hover:text-white">1.0 功能清单</a>
+          <a href="/#features" class="hover:text-slate-950 dark:hover:text-white">功能亮点</a>
+          <a href="/#screenshots" class="hover:text-slate-950 dark:hover:text-white">界面预览</a>
           <a href="/docs/quickstart" class="hover:text-slate-950 dark:hover:text-white">快速上手</a>
           <a href="/docs/models" class="hover:text-slate-950 dark:hover:text-white">模型配置</a>
-          <a href="/docs/permissions" class="hover:text-slate-950 dark:hover:text-white">辅助功能</a>
+          <a href="/architecture" class="hover:text-slate-950 dark:hover:text-white">技术原理</a>
           <a href="/changelog" class="hover:text-slate-950 dark:hover:text-white">更新日志</a>
         </nav>
 
-        <a
-          href="/#download"
-          class="rounded-full bg-accent px-4 py-1.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
-        >
-          立即下载
-        </a>
+        <div class="flex items-center gap-2.5">
+          <a
+            href={repoURL}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="GitHub 开源仓库"
+            title="在 GitHub 查看开源代码"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200/80 bg-white/70 text-slate-700 transition hover:bg-white hover:text-slate-950 dark:border-white/15 dark:bg-white/5 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-white"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
+            </svg>
+          </a>
+          <a
+            href="/#download"
+            class="rounded-full bg-accent px-4 py-1.5 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
+          >
+            立即下载
+          </a>
+        </div>
       </div>
     </header>
 
@@ -55,15 +70,41 @@ const {
       <slot />
     </main>
 
-    <footer class="border-t border-slate-200/70 py-8 text-sm text-slate-500 dark:border-white/10 dark:text-zinc-400">
-      <div class="mx-auto flex max-w-6xl flex-col gap-4 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <p>Refine · macOS 14.0+ 原生英文润色助手 · 数据留在本机</p>
-        <div class="flex flex-wrap items-center gap-4">
-          <a href="/docs/quickstart" class="hover:text-slate-800 dark:hover:text-zinc-200">安装指引</a>
-          <a href="/docs/permissions" class="hover:text-slate-800 dark:hover:text-zinc-200">辅助功能授权</a>
-          <a href="/docs/models" class="hover:text-slate-800 dark:hover:text-zinc-200">模型预设</a>
-          <a href="/changelog" class="hover:text-slate-800 dark:hover:text-zinc-200">更新日志</a>
-          <span class="text-slate-400 dark:text-zinc-500">问题反馈：敬请期待（无后端反馈表单）</span>
+    <footer class="border-t border-slate-200/70 py-10 text-sm text-slate-500 dark:border-white/10 dark:text-zinc-400">
+      <div class="mx-auto grid max-w-6xl gap-8 px-4 sm:grid-cols-2 sm:px-6 lg:grid-cols-4">
+        <div class="space-y-2">
+          <div class="font-semibold text-slate-800 dark:text-zinc-200">Refine</div>
+          <p class="text-xs leading-relaxed">
+            macOS 14.0+ 开源英文写作与表达助手。任意应用选中即改，数据留在本机，自备 API Key。
+          </p>
+        </div>
+
+        <div class="space-y-2">
+          <div class="font-medium text-slate-800 dark:text-zinc-200">使用文档</div>
+          <ul class="space-y-1.5 text-xs">
+            <li><a href="/docs/quickstart" class="hover:text-slate-900 dark:hover:text-white">快速上手</a></li>
+            <li><a href="/docs/permissions" class="hover:text-slate-900 dark:hover:text-white">辅助功能授权</a></li>
+            <li><a href="/docs/models" class="hover:text-slate-900 dark:hover:text-white">模型配置</a></li>
+            <li><a href="/changelog" class="hover:text-slate-900 dark:hover:text-white">更新日志</a></li>
+          </ul>
+        </div>
+
+        <div class="space-y-2">
+          <div class="font-medium text-slate-800 dark:text-zinc-200">开源与反馈</div>
+          <ul class="space-y-1.5 text-xs">
+            <li><a href={repoURL} target="_blank" rel="noopener noreferrer" class="hover:text-slate-900 dark:hover:text-white">GitHub 仓库</a></li>
+            <li><a href={`${repoURL}/issues/new?template=bug_report.yml`} target="_blank" rel="noopener noreferrer" class="hover:text-slate-900 dark:hover:text-white">提交 Bug</a></li>
+            <li><a href={`${repoURL}/issues/new?template=feature_request.yml`} target="_blank" rel="noopener noreferrer" class="hover:text-slate-900 dark:hover:text-white">功能建议</a></li>
+            <li><a href={`${repoURL}/releases`} target="_blank" rel="noopener noreferrer" class="hover:text-slate-900 dark:hover:text-white">Releases 发布资产</a></li>
+          </ul>
+        </div>
+
+        <div class="space-y-2">
+          <div class="font-medium text-slate-800 dark:text-zinc-200">技术与隐私</div>
+          <ul class="space-y-1.5 text-xs">
+            <li><a href="/architecture" class="hover:text-slate-900 dark:hover:text-white">技术原理与架构</a></li>
+            <li><a href="/architecture#privacy" class="hover:text-slate-900 dark:hover:text-white">本机优先与隐私脱敏说明</a></li>
+          </ul>
         </div>
       </div>
     </footer>

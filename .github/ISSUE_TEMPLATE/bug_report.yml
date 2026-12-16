@@ -1,0 +1,51 @@
+name: Bug 反馈
+description: 反馈在使用 Refine 过程中遇到的崩溃、兼容性问题或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **隐私安全提醒**：请**绝对不要**在 Issue 中粘贴任何 API Key、密码、Token、公司内部域名或包含个人/工作隐私的原文！如果必须附带示例文本，请先手动替换为脱敏占位文本。
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS 版本
+      description: 例如 macOS 15.2 (Apple Silicon) 或 macOS 14.7 (Intel)
+      placeholder: macOS 15.2 (M2)
+    validations:
+      required: true
+  - type: input
+    id: refine_version
+    attributes:
+      label: Refine 版本
+      description: 可在菜单栏「关于 Refine」或设置页底部查看
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: input
+    id: host_app
+    attributes:
+      label: 出问题的宿主应用
+      description: 你是在哪个软件里选中文字时遇到问题的？（例如 Slack、Chrome、Notion、VS Code、Mail）
+      placeholder: Slack / Google Chrome
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与预期表现
+      description: 请描述操作步骤、实际发生的情况以及你期望的行为
+      placeholder: |
+        1. 在某应用中选中一段英文
+        2. 按下快捷键唤起 Refine
+        3. 实际发生了…… / 预期应该……
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_confirm
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我已检查并确认提交内容中不包含 API Key、密码或敏感工作/个人原文
+          required: true

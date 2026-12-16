@@ -1,5 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
+
+const repoURL = 'https://github.com/GavinWu1991/refine-app';
 ---
 
 <BaseLayout title="页面未找到 — Refine">
@@ -7,11 +9,25 @@ import BaseLayout from '../layouts/BaseLayout.astro';
     <p class="text-sm font-semibold text-accent">404</p>
     <h1 class="text-2xl font-bold">找不到这个页面</h1>
     <p class="text-sm text-slate-600 dark:text-zinc-300">
-      你访问的地址可能已移动或不存在。请返回首页获取最新安装包与文档。
+      你访问的地址可能已移动或不存在。请返回首页获取最新安装包与使用指南，或前往 GitHub 反馈问题。
     </p>
-    <div class="pt-2">
+    <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
       <a href="/" class="inline-flex rounded-xl bg-accent px-5 py-2 text-sm font-medium text-white">
         返回首页
+      </a>
+      <a
+        href="/docs/quickstart"
+        class="inline-flex rounded-xl border border-slate-300 bg-white/80 px-4 py-2 text-sm font-medium text-slate-800 dark:border-white/15 dark:bg-white/5 dark:text-zinc-100"
+      >
+        快速上手
+      </a>
+      <a
+        href={`${repoURL}/issues/new/choose`}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex rounded-xl border border-slate-300 bg-white/80 px-4 py-2 text-sm font-medium text-slate-800 dark:border-white/15 dark:bg-white/5 dark:text-zinc-100"
+      >
+        GitHub 反馈
       </a>
     </div>
   </section>
