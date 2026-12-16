@@ -1,9 +1,9 @@
 {
-  "version": "1.0.0-alpha.4",
-  "buildNumber": 4,
-  "pubDate": "2026-12-16T07:47:31Z",
-  "downloadUrl": "https://github.com/GavinWu1991/refine-app/releases/download/v1.0.0-alpha.4/Refine-v1.0.0-alpha.4-macOS.zip",
-  "sha256": "30827ae445f8726a9ce901c1c267c53f0666dcba8d0858babc8ca2c12c1aca85",
+  "version": "1.0.0-alpha.5",
+  "buildNumber": 5,
+  "pubDate": "2026-12-16T15:37:21Z",
+  "downloadUrl": "https://github.com/GavinWu1991/refine-app/releases/download/v1.0.0-alpha.5/Refine-v1.0.0-alpha.5-macOS.zip",
+  "sha256": "f8af5e0c0bc1a9d442fdc1d4571b70797b7ca6dc9ba7e2f8aae90dac775e0656",
   "minMacOSVersion": "14.0",
-  "releaseNotes": "feat(providers): add multi-custom providers, live discovery, probe fallback, and reasoning filter (#1)\n\nCo-authored-by: Gavin <Gavin.Guohao.Wu_sa@kingland.com>\n"
+  "releaseNotes": "(fix) 纠正错误的提示文本 (#3)\n\nSigned-off-by: Gavin <wghusw@163.com>\n"
 }
