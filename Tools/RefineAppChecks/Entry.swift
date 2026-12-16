@@ -25,6 +25,7 @@ enum RefineAppChecks {
         await readWriteFSRSReviewEndToEnd()
         await polishSpeedAccelerationEndToEnd()
         await remoteUpdatesCatalogPricingEndToEnd()
+        await multiCustomProvidersEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -1515,6 +1516,109 @@ enum RefineAppChecks {
             expect(abs(dashboard.pricingInsights.totalUSD - 0.15) < 0.0001, "deleting custom price reverts dashboard total to $0.15")
         } catch {
             expect(false, "remoteUpdatesCatalogPricingEndToEnd threw \(error)")
+        }
+    }
+
+    private static func multiCustomProvidersEndToEnd() async {
+        final class TestKeyStore: APIKeyStore, @unchecked Sendable {
+            private var storage: [String: String] = [:]
+            func load(provider: ProviderPresetID) throws -> String? { storage[provider.rawValue] }
+            func save(key: String, provider: ProviderPresetID) throws { storage[provider.rawValue] = key }
+            func delete(provider: ProviderPresetID) throws { storage.removeValue(forKey: provider.rawValue) }
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("refine-app-036-\(UUID().uuidString)", isDirectory: true)
+        let suiteName = "com.refine.mac.tests.036.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("refine.sqlite"))
+            let customRepo = GRDBCustomProviderRepository(pool: db.pool)
+            let keys = TestKeyStore()
+            let prefs = UserDefaultsProviderPreferences(defaults: defaults)
+
+            // 1. Seed legacy custom_openai config + key before registry init
+            prefs.save(baseURL: "https://legacy-gateway.example.com/v1", model: "legacy-model", provider: .customOpenAI)
+            try keys.save(key: "sk-legacy", provider: .customOpenAI)
+
+            // Also configure OpenAI key so default-enabled invariant keeps it enabled
+            try keys.save(key: "sk-openai", provider: .openai)
+            prefs.saveConnectivity(.accepted, at: "2026-12-16T10:00:00Z", provider: .openai)
+
+            let registry = ProviderRegistryModel(repository: customRepo, keys: keys, preferences: prefs)
+
+            // Verify legacy migration
+            expect(registry.customProviders.contains(where: { $0.providerID == .customOpenAI }), "legacy custom_openai migrated")
+            expect(try keys.load(provider: .customOpenAI) == "sk-legacy", "legacy keychain key preserved")
+
+            // 2. Create two new custom providers (OpenAI compatible + Anthropic)
+            let createdOAI = registry.createCustomProvider(
+                displayName: "Relay OpenAI",
+                wireProtocol: .openaiCompatible,
+                baseURLString: "https://relay.example.com/v1",
+                defaultModel: "gpt-4o-mini",
+                requiresAPIKey: true,
+                structuredOutputMode: .auto,
+                extraHeaders: ["X-Title": "Refine"],
+                apiKey: "sk-relay"
+            )
+            let createdAnth = registry.createCustomProvider(
+                displayName: "Private Claude",
+                wireProtocol: .anthropic,
+                baseURLString: "https://claude-proxy.example.com",
+                defaultModel: "claude-sonnet-4-5",
+                requiresAPIKey: false,
+                structuredOutputMode: .strictJsonSchema,
+                extraHeaders: [:],
+                apiKey: ""
+            )
+            expect(createdOAI != nil && createdAnth != nil, "created 2 custom providers")
+            if let oaiID = createdOAI?.providerID, let anthID = createdAnth?.providerID {
+                expect(try keys.load(provider: oaiID) == "sk-relay", "custom key saved in keychain")
+                let liveCreds = LiveCredentials(keys: keys, preferences: prefs, customProviders: customRepo)
+                let loadedAnth = try liveCreds.credentials(for: anthID)
+                expect(loadedAnth?.wireProtocol == .anthropic, "Anthropic custom provider resolves wireProtocol")
+
+                // 3. Point all 4 routing slots to createdOAI, then delete it and verify cascade fallback
+                prefs.saveConnectivity(.accepted, at: "2026-12-16T11:00:00Z", provider: oaiID)
+                prefs.saveRoutingPolicy(
+                    ModelRoutingPolicy(
+                        isHybridEnabled: true,
+                        fastProviderID: oaiID,
+                        fastModelOverride: nil,
+                        slowLoopRoute: .custom(providerID: oaiID, model: "gpt-4o"),
+                        syntaxFixRoute: .custom(providerID: oaiID, model: "gpt-4o-mini"),
+                        translationRoute: .custom(providerID: oaiID, model: "gpt-4o-mini")
+                    )
+                )
+                registry.deleteCustomProvider(createdOAI!)
+                expect(try keys.load(provider: oaiID) == nil, "deleting custom provider removes keychain key")
+                let afterPolicy = prefs.routingPolicy()
+                expect(afterPolicy.fastProviderID != oaiID, "fast route fell back safely")
+                expect(afterPolicy.slowLoopRoute == .followFastLoop, "slow route fell back to followFastLoop")
+                expect(afterPolicy.syntaxFixRoute == .followFast, "syntaxFix route fell back to followFast")
+                expect(afterPolicy.translationRoute == .followFast, "translation route fell back to followFast")
+                expect(registry.routingFallbackNotice != nil, "routing fallback notice surfaced")
+            }
+
+            // 4. Default-enabled invariant & disable filtering
+            expect(registry.snapshot.enabledDescriptors.contains(where: { $0.id == .openai }), "configured openai enabled by default")
+            registry.setEnabled(false, for: .gemini)
+            expect(!registry.snapshot.enabledDescriptors.contains(where: { $0.id == .gemini }), "disabled gemini filtered out of enabledDescriptors")
+
+            // 5. Reorder persistence
+            if let anthID = createdAnth?.providerID {
+                registry.saveOrder([anthID, .openai])
+                expect(registry.snapshot.allDescriptors.first?.id == anthID, "reorder persisted first item")
+            }
+        } catch {
+            expect(false, "multiCustomProvidersEndToEnd threw \(error)")
         }
     }
 }

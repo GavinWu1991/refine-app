@@ -34,6 +34,7 @@ public final class DatabaseManager: Sendable {
         V11WeaknessArchiveAndMicroLearning.register(on: &migrator)
         V12ReadWriteFSRSReview.register(on: &migrator)
         V13CustomModelPrices.register(on: &migrator)
+        V14CustomProviders.register(on: &migrator)
         if let targetMigration {
             try migrator.migrate(pool, upTo: targetMigration)
         } else {

@@ -55,6 +55,9 @@ public struct ProviderPresetID: RawRepresentable, Hashable, Sendable, Codable, I
     // International cloud presets
     public static let openrouter = ProviderPresetID(rawValue: "openrouter")
     public static let groq = ProviderPresetID(rawValue: "groq")
+    public static let gemini = ProviderPresetID(rawValue: "gemini")
+    public static let requesty = ProviderPresetID(rawValue: "requesty")
+    public static let xai = ProviderPresetID(rawValue: "xai")
 
     // China & Chinese-friendly cloud presets
     public static let siliconflow = ProviderPresetID(rawValue: "siliconflow")
@@ -104,6 +107,7 @@ public struct LLMCredentials: Sendable, Equatable {
     public var model: String
     public var structuredOutputMode: StructuredOutputMode
     public var supportsStreamObfuscationOption: Bool
+    public var extraHeaders: [String: String]
 
     public init(
         provider: ProviderPresetID,
@@ -112,7 +116,8 @@ public struct LLMCredentials: Sendable, Equatable {
         baseURL: URL,
         model: String,
         structuredOutputMode: StructuredOutputMode? = nil,
-        supportsStreamObfuscationOption: Bool? = nil
+        supportsStreamObfuscationOption: Bool? = nil,
+        extraHeaders: [String: String] = [:]
     ) {
         let preset = ProviderCatalog.preset(for: provider)
         self.provider = provider
@@ -124,6 +129,7 @@ public struct LLMCredentials: Sendable, Equatable {
         self.supportsStreamObfuscationOption = supportsStreamObfuscationOption
             ?? preset?.supportsStreamObfuscationOption
             ?? false
+        self.extraHeaders = extraHeaders
     }
 }
 

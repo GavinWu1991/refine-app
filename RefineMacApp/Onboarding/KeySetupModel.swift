@@ -55,11 +55,14 @@ final class KeySetupModel {
     private(set) var providerStates: [ProviderState] = []
     private(set) var cachedCapability: StructuredOutputCapabilityEntry?
     private(set) var accessibilityTrusted = AccessibilityPermission.isTrusted()
+    private(set) var lastLatencyMs: Int?
     var onCredentialsChanged: () -> Void = {}
 
     private let store: any APIKeyStore
     private let preferences: UserDefaultsProviderPreferences
     private let capabilityCache: any StructuredOutputCapabilityCaching
+    let registry: ProviderRegistryModel?
+    private let customProviders: (any CustomProviderRepository)?
     private let probe = ConnectivityProbe()
     private var probeTask: Task<ConnectivityProbeResult, Never>?
     private var probeToken: UUID?
@@ -78,17 +81,27 @@ final class KeySetupModel {
     init(
         store: any APIKeyStore,
         preferences: UserDefaultsProviderPreferences,
-        capabilityCache: any StructuredOutputCapabilityCaching = InMemoryStructuredOutputCapabilityCache()
+        capabilityCache: any StructuredOutputCapabilityCaching = InMemoryStructuredOutputCapabilityCache(),
+        registry: ProviderRegistryModel? = nil,
+        customProviders: (any CustomProviderRepository)? = nil
     ) {
         self.store = store
         self.preferences = preferences
         self.capabilityCache = capabilityCache
+        self.registry = registry
+        self.customProviders = customProviders
         loadRoutingFields()
         refreshProviderStates()
         if let activeID = activeFastTarget?.providerID {
             provider = activeID
             selectedCategory = ProviderCatalog.preset(for: activeID)?.category ?? .cloud
         }
+        loadFields()
+    }
+
+    func syncFromRegistry() {
+        loadRoutingFields()
+        refreshProviderStates()
         loadFields()
     }
 
@@ -195,7 +208,25 @@ final class KeySetupModel {
     }
 
     var selectableRouteProviders: [ProviderPreset] {
-        ProviderCatalog.allPresets.filter {
+        if let registry {
+            return registry.snapshot.enabledDescriptors.compactMap { descriptor in
+                let s = state(for: descriptor.id)
+                guard s.isUsable || s.hasKey || s.allowsEmptyKey else { return nil }
+                return ProviderCatalog.preset(for: descriptor.id) ?? ProviderPreset(
+                    id: descriptor.id,
+                    displayName: descriptor.displayName,
+                    category: descriptor.category,
+                    wireProtocol: descriptor.wireProtocol,
+                    defaultBaseURL: descriptor.defaultBaseURL,
+                    recommendedModels: [],
+                    structuredOutputMode: descriptor.structuredOutputMode,
+                    supportsStreamObfuscationOption: false,
+                    requiresAPIKeyByDefault: descriptor.requiresAPIKey,
+                    apiKeyHelpURL: nil
+                )
+            }
+        }
+        return ProviderCatalog.allPresets.filter {
             let s = state(for: $0.id)
             return s.isUsable || s.hasKey || s.allowsEmptyKey
         }
@@ -204,9 +235,25 @@ final class KeySetupModel {
     func routeOptions(including selected: ProviderPresetID?) -> [ProviderPreset] {
         var list = selectableRouteProviders
         if let selected,
-           !list.contains(where: { $0.id == selected }),
-           let preset = ProviderCatalog.preset(for: selected) {
-            list.append(preset)
+           !list.contains(where: { $0.id == selected }) {
+            if let preset = ProviderCatalog.preset(for: selected) {
+                list.append(preset)
+            } else if let desc = registry?.snapshot.descriptor(for: selected) {
+                list.append(
+                    ProviderPreset(
+                        id: desc.id,
+                        displayName: desc.displayName,
+                        category: desc.category,
+                        wireProtocol: desc.wireProtocol,
+                        defaultBaseURL: desc.defaultBaseURL,
+                        recommendedModels: [],
+                        structuredOutputMode: desc.structuredOutputMode,
+                        supportsStreamObfuscationOption: false,
+                        requiresAPIKeyByDefault: desc.requiresAPIKey,
+                        apiKeyHelpURL: nil
+                    )
+                )
+            }
         }
         return list
     }
@@ -1176,8 +1223,89 @@ final class KeySetupModel {
     }
 
     private func refreshProviderStates() {
-        let snapshot = LiveProviderSnapshot(keys: store, preferences: preferences)
+        let snapshot = LiveProviderSnapshot(keys: store, preferences: preferences, customProviders: customProviders)
         providerStates = snapshot.providerStates()
+    }
+
+    func fetchModelsForCurrentProvider() async {
+        guard let url = EndpointPolicy.validateURL(baseURL) else {
+            setMessage("Base URL 无效，仅支持 http:// 或 https:// 地址。", tone: .negative)
+            return
+        }
+        let enteredKey = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = !enteredKey.isEmpty ? enteredKey : ((try? store.load(provider: provider)) ?? "")
+        let creds = LLMCredentials(
+            provider: provider,
+            wireProtocol: currentPreset.wireProtocol,
+            apiKey: effectiveKey,
+            baseURL: url,
+            model: modelName.trimmingCharacters(in: .whitespacesAndNewlines),
+            structuredOutputMode: structuredOutputMode,
+            extraHeaders: registry?.extraHeaders(for: provider) ?? preferences.extraHeaders(for: provider)
+        )
+        let models: [String]
+        if let registry {
+            models = await registry.fetchModels(for: provider, overrideCredentials: creds)
+            if let err = registry.lastError {
+                setMessage(err, tone: .negative)
+                return
+            }
+        } else {
+            switch await probe.fetchModels(creds) {
+            case .success(let res):
+                models = res.models
+                preferences.saveDiscoveredModels(models, for: provider)
+            case .failure:
+                setMessage("拉取模型列表失败，请检查地址与密钥。", tone: .negative)
+                return
+            }
+        }
+        discoveredModels = models
+        if modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let first = models.first {
+            modelName = first
+        }
+        setMessage(models.isEmpty ? "端点未返回可用模型。" : "已拉取 \(models.count) 个可用模型。", tone: models.isEmpty ? .warning : .positive)
+    }
+
+    func testConnectionWithLatency() async {
+        guard let url = EndpointPolicy.validateURL(baseURL) else {
+            setMessage("Base URL 无效，仅支持 http:// 或 https:// 地址。", tone: .negative)
+            return
+        }
+        let trimmedModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else {
+            setMessage("请先填写模型名称后再测试连接。", tone: .warning)
+            return
+        }
+        let enteredKey = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = !enteredKey.isEmpty ? enteredKey : ((try? store.load(provider: provider)) ?? "")
+        let creds = LLMCredentials(
+            provider: provider,
+            wireProtocol: currentPreset.wireProtocol,
+            apiKey: effectiveKey,
+            baseURL: url,
+            model: trimmedModel,
+            structuredOutputMode: structuredOutputMode,
+            extraHeaders: registry?.extraHeaders(for: provider) ?? preferences.extraHeaders(for: provider)
+        )
+        let result: ConnectionTestResult?
+        if let registry {
+            result = await registry.testConnection(for: provider, overrideCredentials: creds)
+        } else {
+            result = await probe.testConnection(creds)
+        }
+        guard let result else { return }
+        status = result.status
+        lastLatencyMs = result.status == .accepted ? result.latencyMs : nil
+        lastCheckedAt = Timestamp.string()
+        preferences.saveConnectivity(result.status, at: lastCheckedAt!, provider: provider)
+        refreshProviderStates()
+        if result.status == .accepted {
+            let fallbackSuffix = result.usedMaxCompletionTokensFallback ? "（已自动适配 max_completion_tokens）" : ""
+            setMessage("连接成功（延迟 \(result.latencyMs) ms）\(fallbackSuffix)。", tone: .positive)
+        } else {
+            setMessage(result.errorMessage ?? "连接测试失败。", tone: .negative)
+        }
     }
 
     private func clearLocalKey(clearStoredConnectivity: Bool) {

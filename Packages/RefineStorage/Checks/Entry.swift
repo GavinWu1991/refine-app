@@ -27,6 +27,7 @@ enum RefineStorageChecks {
             try await v11WeaknessArchiveAndMicroLearning()
             try await v12ReadWriteFSRSReview()
             try await v13CustomModelPrices()
+            try await v14CustomProviders()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -2032,4 +2033,62 @@ private func v13CustomModelPrices() async throws {
     try await repo.softDelete(id: entry.id, at: "2026-12-15T12:05:00Z")
     let active2 = try await repo.fetchActive()
     expect(active2.isEmpty, "softDelete hides custom model price from fetchActive")
+}
+
+private func v14CustomProviders() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v14-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("refine.sqlite"))
+
+    let columns = try await db.pool.read { db in
+        try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('custom_providers')")
+    }
+    expect(columns.contains("deleted_at"), "custom_providers includes deleted_at")
+    expect(columns.contains("ck_system_fields"), "custom_providers includes ck_system_fields")
+
+    let ddl = try await db.pool.read { db in
+        try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'custom_providers'")
+    } ?? ""
+    expect(!ddl.uppercased().contains("UNIQUE"), "custom_providers has no non-PK UNIQUE")
+    expect(!ddl.uppercased().contains("FOREIGN KEY"), "custom_providers has no FOREIGN KEY")
+    expect(!ddl.uppercased().contains("CHECK"), "custom_providers has no CHECK")
+    expect(!ddl.uppercased().contains("WITHOUT ROWID"), "custom_providers does not use WITHOUT ROWID")
+
+    let repo = GRDBCustomProviderRepository(pool: db.pool)
+    let first = CustomProviderDefinition.makeNew(
+        displayName: "Gateway A",
+        wireProtocol: .openaiCompatible,
+        baseURLString: "https://gateway-a.example.com/v1",
+        defaultModel: "gpt-4o-mini",
+        requiresAPIKey: true,
+        structuredOutputMode: .auto,
+        extraHeaders: ["X-Title": "Refine"],
+        isEnabled: true,
+        sortOrder: 2
+    )
+    let second = CustomProviderDefinition.makeNew(
+        displayName: "Gateway B (Anthropic)",
+        wireProtocol: .anthropic,
+        baseURLString: "https://gateway-b.example.com",
+        defaultModel: "claude-sonnet-4-5",
+        requiresAPIKey: false,
+        structuredOutputMode: .strictJsonSchema,
+        extraHeaders: [:],
+        isEnabled: true,
+        sortOrder: 1
+    )
+    try repo.upsert(first)
+    try repo.upsert(second)
+
+    let active = try repo.fetchAllActive()
+    expect(active.map(\.id) == [second.id, first.id], "fetchAllActive orders by sort_order ASC")
+    expect(try repo.fetch(providerID: first.providerID)?.extraHeaders["X-Title"] == "Refine", "extraHeaders persisted")
+
+    try repo.softDelete(id: first.id, deletedAt: "2026-12-16T12:00:00Z")
+    let afterDelete = try repo.fetchAllActive()
+    expect(afterDelete.map(\.id) == [second.id], "softDelete hides deleted provider")
+    expect(try repo.fetch(providerID: first.providerID) == nil, "fetch(providerID:) ignores soft-deleted")
 }

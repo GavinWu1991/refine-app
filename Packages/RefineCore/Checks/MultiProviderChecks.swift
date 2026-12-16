@@ -13,11 +13,11 @@ func runMultiProviderChecks() async {
 
 private func catalogPresetsAndLegacyCompatibility() {
     let expectedIDs: [ProviderPresetID] = [
-        .openai, .anthropic, .openrouter, .groq,
+        .openai, .anthropic, .openrouter, .groq, .gemini, .requesty, .xai,
         .siliconflow, .deepseek, .dashscope, .bigmodel, .kimi,
         .ollama, .lmStudio, .llamaCpp, .customOpenAI,
     ]
-    expect(ProviderCatalog.allPresets.count == 13, "catalog has 13 built-in presets")
+    expect(ProviderCatalog.allPresets.count == 16, "catalog has 16 built-in presets")
     for id in expectedIDs {
         expect(ProviderCatalog.preset(for: id) != nil, "preset exists for \(id.rawValue)")
     }
@@ -27,7 +27,7 @@ private func catalogPresetsAndLegacyCompatibility() {
     expect(ModelProvider.anthropic.rawValue == "anthropic", "legacy anthropic rawValue")
     expect(ProviderPresetID.openai.defaultModel == "gpt-4o-mini", "openai default model preserved")
     expect(ProviderPresetID.anthropic.defaultModel == "claude-sonnet-4-5", "anthropic default model preserved")
-    expect(ProviderCatalog.presets(in: .cloud).count == 9, "9 cloud presets")
+    expect(ProviderCatalog.presets(in: .cloud).count == 12, "12 cloud presets")
     expect(ProviderCatalog.presets(in: .local).count == 3, "3 local presets")
     expect(ProviderCatalog.presets(in: .custom).count == 1, "1 custom preset")
     expect(ProviderCatalog.displayName(forRawID: "siliconflow") == "硅基流动 SiliconFlow", "displayName resolves preset")
