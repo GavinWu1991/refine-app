@@ -43,3 +43,7 @@ build/
 official-website/node_modules/
 official-website/dist/
 official-website/.astro/
+
+# Python bytecode
+**/__pycache__/
+*.pyc

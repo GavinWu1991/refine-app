@@ -11,6 +11,7 @@ concurrency:
 
 jobs:
   curate-and-publish:
+    if: github.repository == 'GavinWu1991/refine-app'
     runs-on: ubuntu-latest
     steps:
       - name: 1. Checkout Repository
