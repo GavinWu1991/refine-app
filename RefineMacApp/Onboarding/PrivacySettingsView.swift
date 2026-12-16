@@ -114,7 +114,7 @@ struct PrivacySettingsView: View {
 
     private var polishDisplayDescription: String {
         if privacyPreferences.preferences.polishTextDisplay == .original {
-            return "紧凑框和展开框里的原文、流式结果和词级对比。带点状下划线的片段已经托名后发送，悬停会说明模型看到的是占位符。不改变发给模型的正文"
+            return "紧凑框和展开框里的原文、流式结果和词级对比。带点状下划线的片段已经脱敏后发送，悬停会说明模型看到的是占位符。不改变发给模型的正文"
         }
         return "紧凑框和展开框里的原文、流式结果和词级对比。不改变发给模型的正文"
     }
@@ -148,7 +148,7 @@ struct PrivacySettingsView: View {
                 Text(AliasTextSplitter.markedAttributed("原文"))
                     .font(RefineTheme.Font.rowDesc)
                     .frame(width: 28, alignment: .leading)
-                Text("点状下划线只在「润色文本中显示」为「显示原文」时出现，标出已经托名后发送的片段。悬停会显示「\(AliasMarkCopy.tooltip)」")
+                Text("点状下划线只在「润色文本中显示」为「显示原文」时出现，标出已经脱敏后发送的片段。悬停会显示「\(AliasMarkCopy.tooltip)」")
                     .font(RefineTheme.Font.rowDesc)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

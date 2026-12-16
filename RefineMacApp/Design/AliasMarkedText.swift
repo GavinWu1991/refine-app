@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum AliasMarkCopy {
-    static let tooltip = "已托名后发送，模型看到的是占位符"
+    static let tooltip = "已脱敏后发送，模型看到的是占位符"
 }
 
 struct AliasTextRun: Identifiable {
