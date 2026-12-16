@@ -1,9 +1,9 @@
 {
-  "version": "1.0.0-alpha.3",
-  "buildNumber": 3,
-  "pubDate": "2026-12-16T05:52:51Z",
-  "downloadUrl": "https://github.com/GavinWu1991/refine-app/releases/download/v1.0.0-alpha.3/Refine-v1.0.0-alpha.3-macOS.zip",
-  "sha256": "75569785634b225a795f0c63da83138bc0b4145b23e1f8a45cf131122800d735",
+  "version": "1.0.0-alpha.4",
+  "buildNumber": 4,
+  "pubDate": "2026-12-16T07:47:31Z",
+  "downloadUrl": "https://github.com/GavinWu1991/refine-app/releases/download/v1.0.0-alpha.4/Refine-v1.0.0-alpha.4-macOS.zip",
+  "sha256": "30827ae445f8726a9ce901c1c267c53f0666dcba8d0858babc8ca2c12c1aca85",
   "minMacOSVersion": "14.0",
-  "releaseNotes": "(fix) Fix action deploy page issues\n\n"
+  "releaseNotes": "feat(providers): add multi-custom providers, live discovery, probe fallback, and reasoning filter (#1)\n\nCo-authored-by: Gavin <Gavin.Guohao.Wu_sa@kingland.com>\n"
 }
