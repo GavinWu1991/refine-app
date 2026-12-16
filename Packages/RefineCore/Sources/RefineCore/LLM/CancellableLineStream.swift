@@ -90,17 +90,28 @@ enum CancellableLineStream {
     }
 }
 
-enum LLMHTTP {
-    static let anthropicVersion = "2026-10-21"
+public enum LLMHTTP {
+    public static let anthropicVersion = "2026-10-21"
 
-    static func endpoint(base: URL, path: String) -> URL? {
+    public static func endpoint(base: URL, path: String) -> URL? {
         var root = base.absoluteString
         if root.hasSuffix("/") { root.removeLast() }
         let suffix = path.hasPrefix("/") ? path : "/" + path
         return URL(string: root + suffix)
     }
 
-    static func jsonBody(_ object: [String: Any]) throws -> Data {
+    public static func jsonBody(_ object: [String: Any]) throws -> Data {
         try JSONSerialization.data(withJSONObject: object)
+    }
+
+    /// Applies non-sensitive custom headers before protocol headers (`Content-Type`, `Accept`, auth)
+    /// so authentication headers can never be overridden.
+    public static func applyExtraHeaders(_ headers: [String: String], to request: inout URLRequest) {
+        let sanitized = ExtraHeaderValidator.sanitizeForRequest(headers)
+        for key in sanitized.keys.sorted() {
+            if let value = sanitized[key] {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+        }
     }
 }

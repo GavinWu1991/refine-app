@@ -412,6 +412,7 @@ public struct SlowLoopClient: Sendable {
             url: url,
             body: body,
             headers: headers,
+            extraHeaders: credentials.extraHeaders,
             wireProtocol: .openaiCompatible
         )
         let usage = (object["usage"] as? [String: Any]).flatMap { OpenAISSE.parseOpenAIUsage($0) }
@@ -453,6 +454,7 @@ public struct SlowLoopClient: Sendable {
                 "x-api-key": credentials.apiKey,
                 "anthropic-version": LLMHTTP.anthropicVersion,
             ],
+            extraHeaders: credentials.extraHeaders,
             wireProtocol: .anthropic
         )
         let usage = AnthropicSSEParser.parseUsage(fromMessageObject: object)
@@ -472,12 +474,14 @@ public struct SlowLoopClient: Sendable {
         url: URL,
         body: [String: Any],
         headers: [String: String],
+        extraHeaders: [String: String],
         wireProtocol: ProviderProtocol
     ) async throws -> ([String: Any], String?) {
         try Task.checkCancellation()
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 60
+        LLMHTTP.applyExtraHeaders(extraHeaders, to: &request)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         for (field, value) in headers {
             request.setValue(value, forHTTPHeaderField: field)

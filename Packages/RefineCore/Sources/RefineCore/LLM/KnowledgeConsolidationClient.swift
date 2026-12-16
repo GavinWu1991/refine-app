@@ -118,7 +118,7 @@ public struct KnowledgeConsolidationClient: Sendable {
         if !trimmedKey.isEmpty {
             headers["Authorization"] = "Bearer \(trimmedKey)"
         }
-        let (object, requestID) = try await post(url: url, body: body, headers: headers)
+        let (object, requestID) = try await post(url: url, body: body, headers: headers, extraHeaders: credentials.extraHeaders)
         let usage = (object["usage"] as? [String: Any]).flatMap { OpenAISSE.parseOpenAIUsage($0) }
         let choice = (object["choices"] as? [[String: Any]])?.first
         let message = choice?["message"] as? [String: Any]
@@ -158,7 +158,8 @@ public struct KnowledgeConsolidationClient: Sendable {
             headers: [
                 "x-api-key": credentials.apiKey,
                 "anthropic-version": LLMHTTP.anthropicVersion,
-            ]
+            ],
+            extraHeaders: credentials.extraHeaders
         )
         let usage = AnthropicSSEParser.parseUsage(fromMessageObject: object)
         let blocks = object["content"] as? [[String: Any]] ?? []
@@ -172,11 +173,13 @@ public struct KnowledgeConsolidationClient: Sendable {
     private func post(
         url: URL,
         body: [String: Any],
-        headers: [String: String]
+        headers: [String: String],
+        extraHeaders: [String: String]
     ) async throws -> ([String: Any], String?) {
         try Task.checkCancellation()
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        LLMHTTP.applyExtraHeaders(extraHeaders, to: &request)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)

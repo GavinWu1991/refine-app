@@ -9,6 +9,7 @@ import RefineStorage
 final class AppBootstrap {
     private(set) var history: HistoryModel?
     private(set) var keys: KeySetupModel?
+    private(set) var providerRegistry: ProviderRegistryModel?
     private(set) var panel: PanelController?
     private(set) var customRedactionLibrary: CustomRedactionLibraryModel?
     private(set) var styleLibrary: StyleLibraryModel?
@@ -46,6 +47,7 @@ final class AppBootstrap {
             let diagnosisRepo = GRDBReadWriteDiagnosisRepository(pool: database.pool)
             let reviewCardsRepo = GRDBReviewCardRepository(pool: database.pool)
             let customPricesRepo = GRDBCustomModelPriceRepository(pool: database.pool)
+            let customProvidersRepo = GRDBCustomProviderRepository(pool: database.pool)
             let redactionLibrary = CustomRedactionLibraryModel(
                 repository: customRulesRepo,
                 privacyPreferences: privacyPreferences
@@ -54,10 +56,16 @@ final class AppBootstrap {
             redactionLibrary.reload()
             let keys = KeychainService()
             let preferences = UserDefaultsProviderPreferences()
+            let registry = ProviderRegistryModel(
+                repository: customProvidersRepo,
+                keys: keys,
+                preferences: preferences
+            )
+            self.providerRegistry = registry
             let capabilityCache = UserDefaultsStructuredOutputCapabilityCache()
-            let credentials = LiveCredentials(keys: keys, preferences: preferences)
+            let credentials = LiveCredentials(keys: keys, preferences: preferences, customProviders: customProvidersRepo)
             let loadFastLoopCredentials: @Sendable () -> LLMCredentials? = {
-                let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences)
+                let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences, customProviders: customProvidersRepo)
                 let states = snapshot.providerStates()
                 let policy = preferences.routingPolicy()
                 guard let fast = ProviderSelection.resolveFast(policy: policy, states: states) else {
@@ -73,7 +81,7 @@ final class AppBootstrap {
             self.styleLibrary = styles
             styles.reload()
             let loadSlowLoopCredentials: @Sendable () -> LLMCredentials? = {
-                let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences)
+                let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences, customProviders: customProvidersRepo)
                 let states = snapshot.providerStates()
                 let policy = preferences.routingPolicy()
                 if ProviderSelection.isSlowLoopDisabled(policy: policy) {
@@ -90,7 +98,7 @@ final class AppBootstrap {
                 return try? credentials.credentials(for: slow.providerID, modelOverride: slow.modelOverride)
             }
             let resolveVoiceTarget: @Sendable () -> ResolvedRouteTarget? = {
-                let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences)
+                let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences, customProviders: customProvidersRepo)
                 let states = snapshot.providerStates()
                 let policy = preferences.routingPolicy()
                 let fast = ProviderSelection.resolveFast(policy: policy, states: states)
@@ -210,8 +218,14 @@ final class AppBootstrap {
             let keyModel = KeySetupModel(
                 store: keys,
                 preferences: preferences,
-                capabilityCache: capabilityCache
+                capabilityCache: capabilityCache,
+                registry: registry,
+                customProviders: customProvidersRepo
             )
+            registry.onRegistryChanged = { [weak keyModel, weak self] in
+                keyModel?.syncFromRegistry()
+                self?.refreshSetupState()
+            }
             keyModel.onCredentialsChanged = { [weak self] in
                 self?.refreshSetupState()
             }
@@ -224,7 +238,7 @@ final class AppBootstrap {
                     translationRecords: translationRecordsRepo,
                     savedExpressions: savedExpressionsRepo,
                     credentials: credentials,
-                    providers: LiveProviderSnapshot(keys: keys, preferences: preferences),
+                    providers: LiveProviderSnapshot(keys: keys, preferences: preferences, customProviders: customProvidersRepo),
                     replacer: TextReplacementService(),
                     preferenceStore: candidatePreferences,
                     privacyPreferenceStore: privacyPreferences,

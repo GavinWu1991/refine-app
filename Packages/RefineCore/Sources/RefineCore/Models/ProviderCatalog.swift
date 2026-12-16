@@ -146,6 +146,51 @@ public enum ProviderCatalog {
             requiresAPIKeyByDefault: true,
             apiKeyHelpURL: URL(string: "https://console.groq.com/keys")
         ),
+        ProviderPreset(
+            id: .gemini,
+            displayName: "Google Gemini",
+            category: .cloud,
+            wireProtocol: .openaiCompatible,
+            defaultBaseURL: URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")!,
+            recommendedModels: [
+                RecommendedModel(id: "gemini-2.5-flash", label: "gemini-2.5-flash", role: .fastLoop, note: "低延迟日常润色"),
+                RecommendedModel(id: "gemini-2.5-pro", label: "gemini-2.5-pro", role: .slowLoop, note: "复杂改写与提炼"),
+            ],
+            structuredOutputMode: .auto,
+            supportsStreamObfuscationOption: false,
+            requiresAPIKeyByDefault: true,
+            apiKeyHelpURL: URL(string: "https://aistudio.google.com/apikey")
+        ),
+        ProviderPreset(
+            id: .requesty,
+            displayName: "Requesty",
+            category: .cloud,
+            wireProtocol: .openaiCompatible,
+            defaultBaseURL: URL(string: "https://router.requesty.ai/v1")!,
+            recommendedModels: [
+                RecommendedModel(id: "openai/gpt-4o-mini", label: "openai/gpt-4o-mini", role: .fastLoop),
+                RecommendedModel(id: "anthropic/claude-sonnet-4-5", label: "anthropic/claude-sonnet-4-5", role: .slowLoop),
+            ],
+            structuredOutputMode: .auto,
+            supportsStreamObfuscationOption: false,
+            requiresAPIKeyByDefault: true,
+            apiKeyHelpURL: URL(string: "https://app.requesty.ai/api-keys")
+        ),
+        ProviderPreset(
+            id: .xai,
+            displayName: "xAI (Grok)",
+            category: .cloud,
+            wireProtocol: .openaiCompatible,
+            defaultBaseURL: URL(string: "https://api.x.ai/v1")!,
+            recommendedModels: [
+                RecommendedModel(id: "grok-3-mini", label: "grok-3-mini", role: .fastLoop),
+                RecommendedModel(id: "grok-3", label: "grok-3", role: .slowLoop),
+            ],
+            structuredOutputMode: .auto,
+            supportsStreamObfuscationOption: false,
+            requiresAPIKeyByDefault: true,
+            apiKeyHelpURL: URL(string: "https://console.x.ai/")
+        ),
 
         // China & Chinese-friendly cloud
         ProviderPreset(

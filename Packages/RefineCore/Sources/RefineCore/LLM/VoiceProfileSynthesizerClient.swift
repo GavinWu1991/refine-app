@@ -379,6 +379,7 @@ public struct VoiceProfileSynthesizerClient: Sendable {
             url: url,
             body: body,
             headers: headers,
+            extraHeaders: credentials.extraHeaders,
             wireProtocol: .openaiCompatible
         )
         let choice = (object["choices"] as? [[String: Any]])?.first
@@ -419,6 +420,7 @@ public struct VoiceProfileSynthesizerClient: Sendable {
                 "x-api-key": credentials.apiKey,
                 "anthropic-version": LLMHTTP.anthropicVersion,
             ],
+            extraHeaders: credentials.extraHeaders,
             wireProtocol: .anthropic
         )
         let blocks = object["content"] as? [[String: Any]] ?? []
@@ -437,12 +439,14 @@ public struct VoiceProfileSynthesizerClient: Sendable {
         url: URL,
         body: [String: Any],
         headers: [String: String],
+        extraHeaders: [String: String],
         wireProtocol: ProviderProtocol
     ) async throws -> [String: Any] {
         try Task.checkCancellation()
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 60
+        LLMHTTP.applyExtraHeaders(extraHeaders, to: &request)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         for (field, value) in headers {
             request.setValue(value, forHTTPHeaderField: field)
@@ -548,6 +552,7 @@ public struct VoiceProfileSynthesizerClient: Sendable {
                     "x-api-key": credentials.apiKey,
                     "anthropic-version": LLMHTTP.anthropicVersion,
                 ],
+                extraHeaders: credentials.extraHeaders,
                 wireProtocol: .anthropic
             )
             if object["stop_reason"] as? String == "refusal" {
@@ -595,7 +600,7 @@ public struct VoiceProfileSynthesizerClient: Sendable {
             if !trimmedKey.isEmpty {
                 headers["Authorization"] = "Bearer \(trimmedKey)"
             }
-            let object = try await post(url: url, body: body, headers: headers, wireProtocol: .openaiCompatible)
+            let object = try await post(url: url, body: body, headers: headers, extraHeaders: credentials.extraHeaders, wireProtocol: .openaiCompatible)
             let choice = (object["choices"] as? [[String: Any]])?.first
             let message = choice?["message"] as? [String: Any]
             if let refusal = message?["refusal"] as? String,

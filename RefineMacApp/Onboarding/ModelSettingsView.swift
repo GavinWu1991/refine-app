@@ -6,15 +6,26 @@ struct ModelSettingsView: View {
     @Bindable var model: KeySetupModel
     var remoteCatalog: RemoteCatalogModel? = nil
 
+    @State private var showNewCustomSheet = false
+    @State private var editingCustomProvider: CustomProviderDefinition?
+    @State private var showRegistryManager = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
             quickSetupCard
             if let remoteCatalog {
                 remoteCatalogBanner(remoteCatalog)
             }
+            if let notice = model.registry?.routingFallbackNotice {
+                GlassNoticeBanner(notice, tone: .warning, icon: "arrow.triangle.branch")
+            }
             DisclosureGroup(isExpanded: $model.advancedSettingsExpanded) {
                 VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
                     taskRoutesCard
+                    if let registry = model.registry {
+                        customProvidersCard(registry)
+                        providerRegistryCard(registry)
+                    }
                     providerSelectorCard
                     modelConnectionCard
                 }
@@ -28,6 +39,129 @@ struct ModelSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+        .sheet(isPresented: $showNewCustomSheet) {
+            if let registry = model.registry {
+                CustomProviderEditorSheet(registry: registry, existing: nil)
+            }
+        }
+        .sheet(item: $editingCustomProvider) { custom in
+            if let registry = model.registry {
+                CustomProviderEditorSheet(registry: registry, existing: custom)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func customProvidersCard(_ registry: ProviderRegistryModel) -> some View {
+        RefineSettingsGroup(icon: "server.rack", title: "自定义提供商（无限多网关）") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("支持添加任意数量的 OpenAI Compatible 与 Anthropic 端点，API Key 仅存系统登录钥匙串。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("新增自定义提供商") {
+                        showNewCustomSheet = true
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                }
+
+                if registry.customProviders.isEmpty {
+                    Text("尚未配置自定义提供商，点击右上角「新增自定义提供商」添加中转网关或私有部署。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(registry.customProviders) { custom in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(custom.displayName)
+                                        .font(.subheadline.weight(.medium))
+                                    GlassStatusBadge(
+                                        text: custom.wireProtocol == .anthropic ? "Anthropic" : "OpenAI 兼容",
+                                        tone: .neutral
+                                    )
+                                    if !custom.requiresAPIKey {
+                                        GlassStatusBadge(text: "免鉴权", tone: .positive)
+                                    }
+                                    if let ms = registry.latencyByProvider[custom.providerID] {
+                                        GlassStatusBadge(text: "\(ms) ms", tone: .positive)
+                                    }
+                                }
+                                Text("\(custom.baseURLString) · \(custom.defaultModel.isEmpty ? "未设默认模型" : custom.defaultModel)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { custom.isEnabled },
+                                set: { registry.setEnabled($0, for: custom.providerID) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+
+                            Button("编辑") { editingCustomProvider = custom }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                            Button("复制") { _ = registry.duplicateCustomProvider(custom) }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                            Button("删除") { registry.deleteCustomProvider(custom) }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private func providerRegistryCard(_ registry: ProviderRegistryModel) -> some View {
+        RefineSettingsGroup(icon: "arrow.up.arrow.down.circle", title: "提供商启用与显示排序") {
+            VStack(alignment: .leading, spacing: 8) {
+                DisclosureGroup("管理全部 \(registry.snapshot.allDescriptors.count) 个提供商的启用与排序", isExpanded: $showRegistryManager) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(registry.snapshot.allDescriptors) { desc in
+                            HStack(spacing: 8) {
+                                Text(desc.displayName)
+                                    .font(.caption.weight(.medium))
+                                GlassStatusBadge(text: desc.category.title, tone: .neutral)
+                                Spacer()
+                                Button {
+                                    registry.moveProvider(id: desc.id, delta: -1)
+                                } label: {
+                                    Image(systemName: "arrow.up")
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.mini)
+
+                                Button {
+                                    registry.moveProvider(id: desc.id, delta: 1)
+                                } label: {
+                                    Image(systemName: "arrow.down")
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.mini)
+
+                                Toggle("", isOn: Binding(
+                                    get: { desc.isEnabled },
+                                    set: { registry.setEnabled($0, for: desc.id) }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                            }
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+            }
+            .padding(14)
         }
     }
 
@@ -125,6 +259,15 @@ struct ModelSettingsView: View {
                         }
                     }
                     Spacer(minLength: 8)
+                    Button("测试连接") {
+                        Task { await model.testConnectionWithLatency() }
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .disabled(model.isChecking)
+                    if let latencyMs = model.lastLatencyMs ?? model.registry?.latencyByProvider[model.provider] {
+                        GlassStatusBadge(text: "\(latencyMs) ms", tone: .positive)
+                    }
                     if let remoteCatalog {
                         Button(remoteCatalog.isRefreshing ? "刷新中…" : "刷新目录") {
                             Task { await remoteCatalog.refresh(manual: true) }
@@ -181,6 +324,13 @@ struct ModelSettingsView: View {
                             text: $model.modelName
                         )
                         .textFieldStyle(.roundedBorder)
+                        .disabled(model.isChecking)
+
+                        Button("拉取模型列表") {
+                            Task { await model.fetchModelsForCurrentProvider() }
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
                         .disabled(model.isChecking)
 
                         if !model.currentPreset.recommendedModels.isEmpty || !model.discoveredModels.isEmpty {

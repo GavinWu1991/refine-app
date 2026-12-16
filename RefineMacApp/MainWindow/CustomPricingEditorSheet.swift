@@ -34,7 +34,13 @@ struct CustomPricingEditorSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         Picker("平台", selection: $selectedProvider) {
-                            ForEach(ProviderPresetID.allCases.filter { ProviderCatalog.preset(for: $0)?.category != .local }) { id in
+                            let builtIns = ProviderPresetID.allCases.filter { ProviderCatalog.preset(for: $0)?.category != .local }
+                            let extras = Set(model.allEvents.map(\.provider))
+                                .union(model.customPrices.map(\.providerID))
+                                .map { ProviderPresetID(rawValue: $0) }
+                                .filter { !builtIns.contains($0) }
+                                .sorted { $0.rawValue < $1.rawValue }
+                            ForEach(builtIns + extras) { id in
                                 Text(id.displayName).tag(id)
                             }
                         }

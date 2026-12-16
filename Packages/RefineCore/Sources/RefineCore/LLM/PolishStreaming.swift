@@ -165,6 +165,7 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = 60
+        LLMHTTP.applyExtraHeaders(request.credentials.extraHeaders, to: &urlRequest)
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         let trimmedKey = request.credentials.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -307,9 +308,13 @@ public struct AnthropicClient: PolishStreaming, Sendable {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = 60
+        LLMHTTP.applyExtraHeaders(request.credentials.extraHeaders, to: &urlRequest)
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        urlRequest.setValue(request.credentials.apiKey, forHTTPHeaderField: "x-api-key")
+        let trimmedKey = request.credentials.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            urlRequest.setValue(trimmedKey, forHTTPHeaderField: "x-api-key")
+        }
         urlRequest.setValue(LLMHTTP.anthropicVersion, forHTTPHeaderField: "anthropic-version")
 
         let maxTokens = request.accelerationMode == .disabled
@@ -368,6 +373,7 @@ private func parse(_ lines: AsyncThrowingStream<String, Error>, anthropic: Bool)
     AsyncThrowingStream { continuation in
         let task = Task {
             var parser = AnthropicSSEParser()
+            var reasoningFilter = ReasoningTagFilter()
             var sawDelta = false
             var sawTerminal = false
             var wasTruncated = false
@@ -380,11 +386,18 @@ private func parse(_ lines: AsyncThrowingStream<String, Error>, anthropic: Bool)
                         switch event {
                         case .delta(let text):
                             sawDelta = true
-                            continuation.yield(.delta(text))
+                            let filtered = reasoningFilter.consume(text)
+                            if !filtered.isEmpty {
+                                continuation.yield(.delta(filtered))
+                            }
                         case .usage(let usage):
                             continuation.yield(.usage(usage))
                         case .done:
                             if anthropic {
+                                let remaining = reasoningFilter.finish()
+                                if !remaining.isEmpty {
+                                    continuation.yield(.delta(remaining))
+                                }
                                 if let usage = parser.latestUsage {
                                     continuation.yield(.usage(usage))
                                 }
@@ -394,12 +407,20 @@ private func parse(_ lines: AsyncThrowingStream<String, Error>, anthropic: Bool)
                             }
                             sawTerminal = true
                             if isDoneMarker {
+                                let remaining = reasoningFilter.finish()
+                                if !remaining.isEmpty {
+                                    continuation.yield(.delta(remaining))
+                                }
                                 continuation.yield(.finished(truncated: wasTruncated))
                                 continuation.finish()
                                 return
                             }
                         case .truncated:
                             if anthropic {
+                                let remaining = reasoningFilter.finish()
+                                if !remaining.isEmpty {
+                                    continuation.yield(.delta(remaining))
+                                }
                                 if let usage = parser.latestUsage {
                                     continuation.yield(.usage(usage))
                                 }
@@ -422,6 +443,10 @@ private func parse(_ lines: AsyncThrowingStream<String, Error>, anthropic: Bool)
                 }
                 try Task.checkCancellation()
                 if sawTerminal {
+                    let remaining = reasoningFilter.finish()
+                    if !remaining.isEmpty {
+                        continuation.yield(.delta(remaining))
+                    }
                     continuation.yield(.finished(truncated: wasTruncated))
                     continuation.finish()
                 } else {

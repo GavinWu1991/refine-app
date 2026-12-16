@@ -68,6 +68,7 @@ enum RefineCoreChecks {
         runTranslationVaultChecks()
         runWeaknessArchiveAndMicroLearningChecks()
         runReadWriteFSRSReviewChecks()
+        await runMultiCustomProvidersChecks()
         print("RefineCore checks passed")
     }
 }
