@@ -23,6 +23,8 @@ final class AppBootstrap {
     private(set) var activeModelSummary: String?
     private var settingsWindow: SettingsWindowController?
     private var historyWindow: HistoryWindowController?
+    private var onboardingWindow: OnboardingWindowController?
+    private var didDismissOnboardingThisSession = false
     private var didStart = false
     weak var statusBar: StatusBarController?
 
@@ -310,6 +312,64 @@ final class AppBootstrap {
             settingsWindow = SettingsWindowController(bootstrap: self)
         }
         settingsWindow?.show(tab: tab)
+    }
+
+    func presentOnboardingIfNeededOnLaunch() {
+        refreshSetupState()
+        let readiness = OnboardingReadiness(
+            accessibilityGranted: AccessibilityPermission.isTrusted(),
+            modelConfigured: setupComplete,
+            completedPreviously: UserDefaults.standard.bool(forKey: OnboardingWizardModel.completedDefaultsKey)
+        )
+        let decision = OnboardingWizardPolicy.evaluateLaunch(readiness)
+        if decision.shouldMarkCompletedSilently {
+            UserDefaults.standard.set(true, forKey: OnboardingWizardModel.completedDefaultsKey)
+            return
+        }
+        guard decision.shouldAutoPresent, !didDismissOnboardingThisSession else { return }
+        openOnboardingWizard(manual: false, initialStep: decision.initialStep)
+    }
+
+    func openOnboardingWizard(manual: Bool, initialStep: OnboardingStep? = nil) {
+        if manual {
+            didDismissOnboardingThisSession = false
+        }
+        let step: OnboardingStep = {
+            if let initialStep { return initialStep }
+            let decision = OnboardingWizardPolicy.evaluateLaunch(
+                OnboardingReadiness(
+                    accessibilityGranted: AccessibilityPermission.isTrusted(),
+                    modelConfigured: setupComplete,
+                    completedPreviously: false
+                )
+            )
+            return decision.initialStep
+        }()
+
+        let wizardModel = OnboardingWizardModel(
+            initialStep: step,
+            keys: KeychainService(),
+            preferences: UserDefaultsProviderPreferences(),
+            onOpenAdvancedSettings: { [weak self] in
+                self?.openSettings(tab: .models)
+            },
+            onCredentialsSaved: { [weak self] in
+                self?.keys?.syncFromRegistry()
+                self?.refreshSetupState()
+            },
+            onCompleted: { [weak self] in
+                self?.refreshSetupState()
+            },
+            onDismiss: { [weak self] in
+                self?.didDismissOnboardingThisSession = true
+                let controller = self?.onboardingWindow
+                self?.onboardingWindow = nil
+                controller?.close()
+            }
+        )
+        let controller = OnboardingWindowController(model: wizardModel)
+        onboardingWindow = controller
+        controller.show()
     }
 
     func openPrivacySettings(openLibrary: Bool = false, prefillPattern: String? = nil) {

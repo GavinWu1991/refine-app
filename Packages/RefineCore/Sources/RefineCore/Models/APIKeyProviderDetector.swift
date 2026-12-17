@@ -7,10 +7,10 @@ public enum APIKeyDetectionResult: Sendable, Equatable {
 }
 
 public enum APIKeyProviderDetector {
-    /// Local prefix check. Returns nil when the trimmed text is empty.
-    /// The result never includes the key or a URL.
+    /// Pure local prefix check. Returns `nil` when the trimmed text is empty.
+    /// Never performs network I/O and never embeds the key or a URL in the result.
     public static func detect(from rawKey: String) -> APIKeyDetectionResult? {
-        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = stripMatchingQuotes(rawKey.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty else { return nil }
 
         if trimmed.hasPrefix("sk-ant-") {
@@ -25,9 +25,37 @@ public enum APIKeyProviderDetector {
         if trimmed.hasPrefix("gsk_") {
             return .matched(.groq)
         }
+        if trimmed.hasPrefix("AIza") {
+            return .matched(.gemini)
+        }
+        if trimmed.hasPrefix("xai-") {
+            return .matched(.xai)
+        }
+        if isBigModelKeyFormat(trimmed) {
+            return .matched(.bigmodel)
+        }
         if trimmed.hasPrefix("sk-") {
             return .ambiguous([.openai, .deepseek, .kimi, .siliconflow, .dashscope])
         }
         return .unknown
+    }
+
+    private static func stripMatchingQuotes(_ value: String) -> String {
+        guard value.count >= 2 else { return value }
+        if (value.hasPrefix("\"") && value.hasSuffix("\""))
+            || (value.hasPrefix("'") && value.hasSuffix("'"))
+        {
+            return String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return value
+    }
+
+    private static func isBigModelKeyFormat(_ value: String) -> Bool {
+        let parts = value.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        let prefix = parts[0]
+        let secret = parts[1]
+        guard prefix.count == 32, !secret.isEmpty else { return false }
+        return prefix.allSatisfy { $0.isHexDigit }
     }
 }

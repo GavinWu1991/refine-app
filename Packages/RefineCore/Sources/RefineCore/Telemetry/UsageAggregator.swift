@@ -15,12 +15,13 @@ public enum UsageAggregator {
         return active.filter { $0.createdAt >= cutoffStamp }
     }
 
-    public static func summarize(_ events: [LLMUsageEvent]) -> UsageSummary {
-        let active = events.filter { $0.deletedAt == nil }
-        guard !active.isEmpty else {
-            return .empty
-        }
+    private struct PriceKey: Hashable {
+        let provider: String
+        let model: String
+    }
 
+    private struct UsageAccumulator {
+        var count = 0
         var fastAttemptCount = 0
         var adoptedFastCount = 0
         var totalPrompt = 0
@@ -34,7 +35,8 @@ public enum UsageAggregator {
         var costSum = 0.0
         var unpricedCount = 0
 
-        for event in active {
+        mutating func add(_ event: LLMUsageEvent, priceCache: inout [PriceKey: ModelReferencePrice?]) {
+            count += 1
             if event.loopType == .fast {
                 fastAttemptCount += 1
                 if let recordID = event.polishRecordID, !recordID.isEmpty {
@@ -51,54 +53,91 @@ public enum UsageAggregator {
                 ttftCount += 1
             }
             durationSum += event.durationMs
-            if let cost = UsagePricingCatalog.estimatedCostUSD(for: event) {
-                costSum += cost
-            } else {
-                unpricedCount += 1
+
+            if event.billingMode == .localFree {
+                return
             }
+            let key = PriceKey(provider: event.provider, model: event.model)
+            let resolvedPrice: ModelReferencePrice?
+            if let cached = priceCache[key] {
+                resolvedPrice = cached
+            } else {
+                let lookedUp = UsagePricingCatalog.price(
+                    for: event.model,
+                    provider: ProviderPresetID(rawValue: event.provider)
+                )
+                priceCache[key] = lookedUp
+                resolvedPrice = lookedUp
+            }
+            guard let price = resolvedPrice else {
+                unpricedCount += 1
+                return
+            }
+            let cached = min(event.cachedTokens ?? 0, event.promptTokens)
+            let uncachedPrompt = max(0, event.promptTokens - cached)
+            let cachedRate = price.cachedInputUSDPer1M ?? price.inputUSDPer1M
+            let inputCost = (Double(uncachedPrompt) / 1_000_000.0) * price.inputUSDPer1M
+            let cachedCost = (Double(cached) / 1_000_000.0) * cachedRate
+            let outputCost = (Double(event.completionTokens) / 1_000_000.0) * price.outputUSDPer1M
+            costSum += inputCost + cachedCost + outputCost
         }
 
-        let acceptanceRate: Double? = fastAttemptCount > 0
-            ? Double(adoptedFastCount) / Double(fastAttemptCount)
+        var averageTTFTMs: Int? {
+            ttftCount > 0 ? Int((Double(ttftSum) / Double(ttftCount)).rounded()) : nil
+        }
+
+        var averageDurationMs: Int? {
+            count > 0 ? Int((Double(durationSum) / Double(count)).rounded()) : nil
+        }
+    }
+
+    public static func summarize(_ events: [LLMUsageEvent]) -> UsageSummary {
+        var acc = UsageAccumulator()
+        var priceCache: [PriceKey: ModelReferencePrice?] = [:]
+        for event in events where event.deletedAt == nil {
+            acc.add(event, priceCache: &priceCache)
+        }
+        guard acc.count > 0 else {
+            return .empty
+        }
+
+        let acceptanceRate: Double? = acc.fastAttemptCount > 0
+            ? Double(acc.adoptedFastCount) / Double(acc.fastAttemptCount)
             : nil
-        let averageTTFTMs: Int? = ttftCount > 0
-            ? Int((Double(ttftSum) / Double(ttftCount)).rounded())
-            : nil
-        let averageDurationMs: Int? = Int((Double(durationSum) / Double(active.count)).rounded())
 
         return UsageSummary(
-            totalEvents: active.count,
-            fastAttemptCount: fastAttemptCount,
-            adoptedFastCount: adoptedFastCount,
+            totalEvents: acc.count,
+            fastAttemptCount: acc.fastAttemptCount,
+            adoptedFastCount: acc.adoptedFastCount,
             acceptanceRate: acceptanceRate,
-            totalPromptTokens: totalPrompt,
-            totalCompletionTokens: totalCompletion,
-            totalCachedTokens: totalCached,
-            totalReasoningTokens: totalReasoning,
-            totalTokens: totalTokens,
-            averageTTFTMs: averageTTFTMs,
-            averageDurationMs: averageDurationMs,
-            estimatedCostUSD: costSum,
-            unpricedEventCount: unpricedCount
+            totalPromptTokens: acc.totalPrompt,
+            totalCompletionTokens: acc.totalCompletion,
+            totalCachedTokens: acc.totalCached,
+            totalReasoningTokens: acc.totalReasoning,
+            totalTokens: acc.totalTokens,
+            averageTTFTMs: acc.averageTTFTMs,
+            averageDurationMs: acc.averageDurationMs,
+            estimatedCostUSD: acc.costSum,
+            unpricedEventCount: acc.unpricedCount
         )
     }
 
     public static func breakdownByModel(_ events: [LLMUsageEvent]) -> [UsageDimensionRow] {
-        let active = events.filter { $0.deletedAt == nil }
-        let grandTotal = active.reduce(0) { $0 + $1.totalTokens }
-        var grouped: [String: [LLMUsageEvent]] = [:]
-        for event in active {
-            let key = "\(event.provider)::\(event.model)"
-            grouped[key, default: []].append(event)
+        var grandTotal = 0
+        var grouped: [PriceKey: UsageAccumulator] = [:]
+        var priceCache: [PriceKey: ModelReferencePrice?] = [:]
+        for event in events where event.deletedAt == nil {
+            grandTotal += event.totalTokens
+            let key = PriceKey(provider: event.provider, model: event.model)
+            grouped[key, default: UsageAccumulator()].add(event, priceCache: &priceCache)
         }
-        return grouped.map { key, items in
-            let first = items[0]
-            let providerName = ProviderPresetID(rawValue: first.provider).displayName
+        return grouped.map { key, acc in
+            let providerName = ProviderPresetID(rawValue: key.provider).displayName
             return makeRow(
-                id: key,
-                title: first.model.isEmpty ? "未知模型" : first.model,
+                id: "\(key.provider)::\(key.model)",
+                title: key.model.isEmpty ? "未知模型" : key.model,
                 subtitle: providerName,
-                events: items,
+                accumulator: acc,
                 grandTotalTokens: grandTotal
             )
         }
@@ -109,19 +148,20 @@ public enum UsageAggregator {
     }
 
     public static func breakdownByLoopType(_ events: [LLMUsageEvent]) -> [UsageDimensionRow] {
-        let active = events.filter { $0.deletedAt == nil }
-        let grandTotal = active.reduce(0) { $0 + $1.totalTokens }
-        var grouped: [UsageLoopType: [LLMUsageEvent]] = [:]
-        for event in active {
-            grouped[event.loopType, default: []].append(event)
+        var grandTotal = 0
+        var grouped: [UsageLoopType: UsageAccumulator] = [:]
+        var priceCache: [PriceKey: ModelReferencePrice?] = [:]
+        for event in events where event.deletedAt == nil {
+            grandTotal += event.totalTokens
+            grouped[event.loopType, default: UsageAccumulator()].add(event, priceCache: &priceCache)
         }
         return UsageLoopType.allCases.compactMap { loopType in
-            guard let items = grouped[loopType], !items.isEmpty else { return nil }
+            guard let acc = grouped[loopType], acc.count > 0 else { return nil }
             return makeRow(
                 id: loopType.rawValue,
                 title: loopType.title,
                 subtitle: nil,
-                events: items,
+                accumulator: acc,
                 grandTotalTokens: grandTotal
             )
         }
@@ -131,14 +171,15 @@ public enum UsageAggregator {
         _ events: [LLMUsageEvent],
         styleNames: [String: String] = [:]
     ) -> [UsageDimensionRow] {
-        let active = events.filter { $0.deletedAt == nil && $0.loopType == .fast }
-        let grandTotal = active.reduce(0) { $0 + $1.totalTokens }
-        var grouped: [String: [LLMUsageEvent]] = [:]
-        for event in active {
+        var grandTotal = 0
+        var grouped: [String: UsageAccumulator] = [:]
+        var priceCache: [PriceKey: ModelReferencePrice?] = [:]
+        for event in events where event.deletedAt == nil && event.loopType == .fast {
+            grandTotal += event.totalTokens
             let key = event.styleID ?? "unknown"
-            grouped[key, default: []].append(event)
+            grouped[key, default: UsageAccumulator()].add(event, priceCache: &priceCache)
         }
-        return grouped.map { styleID, items in
+        return grouped.map { styleID, acc in
             let resolvedTitle = styleNames[styleID]
                 ?? PolishStyleID.builtinTone(for: styleID)?.title
                 ?? (styleID == "unknown" ? "未指定风格" : styleID)
@@ -146,7 +187,7 @@ public enum UsageAggregator {
                 id: styleID,
                 title: resolvedTitle,
                 subtitle: nil,
-                events: items,
+                accumulator: acc,
                 grandTotalTokens: grandTotal
             )
         }
@@ -160,24 +201,23 @@ public enum UsageAggregator {
         id: String,
         title: String,
         subtitle: String?,
-        events: [LLMUsageEvent],
+        accumulator: UsageAccumulator,
         grandTotalTokens: Int
     ) -> UsageDimensionRow {
-        let summary = summarize(events)
         let share = grandTotalTokens > 0
-            ? Double(summary.totalTokens) / Double(grandTotalTokens)
+            ? Double(accumulator.totalTokens) / Double(grandTotalTokens)
             : 0
         return UsageDimensionRow(
             id: id,
             title: title,
             subtitle: subtitle,
-            callCount: events.count,
-            totalTokens: summary.totalTokens,
+            callCount: accumulator.count,
+            totalTokens: accumulator.totalTokens,
             tokenShare: share,
-            averageTTFTMs: summary.averageTTFTMs,
-            averageDurationMs: summary.averageDurationMs,
-            estimatedCostUSD: summary.estimatedCostUSD,
-            hasUnpricedCalls: summary.unpricedEventCount > 0
+            averageTTFTMs: accumulator.averageTTFTMs,
+            averageDurationMs: accumulator.averageDurationMs,
+            estimatedCostUSD: accumulator.costSum,
+            hasUnpricedCalls: accumulator.unpricedCount > 0
         )
     }
 }
