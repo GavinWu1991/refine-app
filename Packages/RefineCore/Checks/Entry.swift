@@ -70,6 +70,7 @@ enum RefineCoreChecks {
         runReadWriteFSRSReviewChecks()
         await runMultiCustomProvidersChecks()
         runOnboardingWizardChecks()
+        runHotkeyLifecycleChecks()
         print("RefineCore checks passed")
     }
 }

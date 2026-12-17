@@ -75,6 +75,11 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         anchorID: String?
     ) async -> CapturedSelection {
         let snapshot = await MainActor.run { PasteboardSnapshot.take() }
+        await waitForModifiersToRelease(upTo: 0.25)
+        if Task.isCancelled {
+            await MainActor.run { snapshot.restore() }
+            return .emptyDraft
+        }
         let mute = OutputMute.engage()
         postCommandC()
         try? await Task.sleep(nanoseconds: 120_000_000)
@@ -91,6 +96,16 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             fieldFrame: fieldFrame,
             anchorID: anchorID
         )
+    }
+
+    private func waitForModifiersToRelease(upTo seconds: Double) async {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if Task.isCancelled { return }
+            let flags = CGEventSource.flagsState(.combinedSessionState)
+            if flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]).isEmpty { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     private func names(for pid: pid_t?) async -> (String?, String?) {

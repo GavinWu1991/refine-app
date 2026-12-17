@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Foundation
+import RefineCore
 
 public enum HotkeyManager {
     public static func onPolish(_ handler: @escaping @Sendable () -> Void) {
@@ -31,9 +32,8 @@ private final class HotkeyCenter: @unchecked Sendable {
     private var syntaxHotKey: EventHotKeyRef?
     private var translateHotKey: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
-    private var globalKeyUp: Any?
-    private var localKeyUp: Any?
-    private var pressedID: UInt32?
+    private var triggerMachine = HotkeyTriggerStateMachine()
+    private var fallbackWorkItem: DispatchWorkItem?
     private let signature: OSType = 0x5246_4E45
     private let polishID: UInt32 = 1
     private let syntaxID: UInt32 = 2
@@ -44,7 +44,6 @@ private final class HotkeyCenter: @unchecked Sendable {
         polishHandler = handler
         lock.unlock()
         installHandlerIfNeeded()
-        installKeyUpMonitors()
         registerPolishShortcutIfNeeded()
     }
 
@@ -53,7 +52,6 @@ private final class HotkeyCenter: @unchecked Sendable {
         syntaxHandler = handler
         lock.unlock()
         installHandlerIfNeeded()
-        installKeyUpMonitors()
         registerSyntaxShortcutIfNeeded()
     }
 
@@ -62,7 +60,6 @@ private final class HotkeyCenter: @unchecked Sendable {
         translateHandler = handler
         lock.unlock()
         installHandlerIfNeeded()
-        installKeyUpMonitors()
         registerTranslateShortcutIfNeeded()
     }
 
@@ -74,7 +71,9 @@ private final class HotkeyCenter: @unchecked Sendable {
         polishHotKey = nil
         syntaxHotKey = nil
         translateHotKey = nil
-        pressedID = nil
+        triggerMachine.reset()
+        fallbackWorkItem?.cancel()
+        fallbackWorkItem = nil
         lock.unlock()
         if let polish { UnregisterEventHotKey(polish) }
         if let syntax { UnregisterEventHotKey(syntax) }
@@ -189,64 +188,54 @@ private final class HotkeyCenter: @unchecked Sendable {
             return status == noErr ? OSStatus(eventNotHandledErr) : status
         }
         if kind == kEventHotKeyPressed {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             lock.lock()
-            pressedID = hotKeyID.id
+            fallbackWorkItem?.cancel()
+            let token = triggerMachine.press(id: hotKeyID.id, nowMs: nowMs)
+            let workItem = DispatchWorkItem { [weak self] in
+                self?.fireFallback(token: token)
+            }
+            fallbackWorkItem = workItem
+            let delayMs = Int(triggerMachine.fallbackDelayMs)
             lock.unlock()
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: workItem)
             return noErr
         }
-        fireIfPressed(hotKeyID.id)
+        fireIfReleased(hotKeyID.id)
         return noErr
     }
 
-    private func installKeyUpMonitors() {
-        guard Thread.isMainThread else { return }
-        let mask: NSEvent.EventTypeMask = [.keyUp]
-        if globalKeyUp == nil {
-            globalKeyUp = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
-                self?.noteKeyUp(event)
-            }
-        }
-        if localKeyUp == nil {
-            localKeyUp = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-                self?.noteKeyUp(event)
-                return event
-            }
-        }
-    }
-
-    private func noteKeyUp(_ event: NSEvent) {
+    private func fireIfReleased(_ id: UInt32) {
         lock.lock()
-        let pressed = pressedID
-        lock.unlock()
-        guard let pressed else { return }
-        let code = UInt32(event.keyCode)
-        switch pressed {
-        case polishID where code == GlobalShortcutStore.current.keyCode:
-            fireIfPressed(polishID)
-        case syntaxID where code == GlobalShortcutStore.syntaxFix?.keyCode:
-            fireIfPressed(syntaxID)
-        case translateID where code == GlobalShortcutStore.translate?.keyCode:
-            fireIfPressed(translateID)
-        default:
-            break
-        }
-    }
-
-    private func fireIfPressed(_ id: UInt32) {
-        lock.lock()
-        guard pressedID == id else {
+        guard triggerMachine.release(id: id) else {
             lock.unlock()
             return
         }
-        pressedID = nil
-        let handler: (@Sendable () -> Void)?
-        switch id {
-        case syntaxID: handler = syntaxHandler
-        case translateID: handler = translateHandler
-        default: handler = polishHandler
-        }
+        fallbackWorkItem?.cancel()
+        fallbackWorkItem = nil
+        let handler = handler(for: id)
         lock.unlock()
         handler?()
+    }
+
+    private func fireFallback(token: UInt64) {
+        lock.lock()
+        guard let id = triggerMachine.fallbackTimeout(token: token) else {
+            lock.unlock()
+            return
+        }
+        fallbackWorkItem = nil
+        let handler = handler(for: id)
+        lock.unlock()
+        handler?()
+    }
+
+    private func handler(for id: UInt32) -> (@Sendable () -> Void)? {
+        switch id {
+        case syntaxID: syntaxHandler
+        case translateID: translateHandler
+        default: polishHandler
+        }
     }
 }
 
