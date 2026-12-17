@@ -31,31 +31,38 @@ public final class GRDBUsageEventRepository: UsageEventRepository, Sendable {
 
     public func fetchEvents(since: String?, until: String?, includeDeleted: Bool) async throws -> [LLMUsageEvent] {
         try await pool.read { db in
-            var request = LLMUsageEventRow.all()
+            var clauses: [String] = []
+            var args: [DatabaseValueConvertible?] = []
             if !includeDeleted {
-                request = request.filter(Column("deleted_at") == nil)
+                clauses.append("deleted_at IS NULL")
             }
             if let since {
-                request = request.filter(Column("created_at") >= since)
+                clauses.append("created_at >= ?")
+                args.append(since)
             }
             if let until {
-                request = request.filter(Column("created_at") <= until)
+                clauses.append("created_at <= ?")
+                args.append(until)
             }
-            return try request
-                .order(Column("created_at").desc)
-                .fetchAll(db)
-                .map { $0.toDomain() }
+            let whereClause = clauses.isEmpty ? "" : " WHERE " + clauses.joined(separator: " AND ")
+            let sql = """
+                SELECT \(LLMUsageEventRow.domainSelectColumns)
+                FROM llm_usage_events\(whereClause)
+                ORDER BY created_at DESC
+                """
+            return try LLMUsageEventRow.fetchDomainEvents(db, sql: sql, arguments: StatementArguments(args))
         }
     }
 
     public func fetchByPolishRecordID(_ polishRecordID: String) async throws -> [LLMUsageEvent] {
         try await pool.read { db in
-            try LLMUsageEventRow
-                .filter(Column("polish_record_id") == polishRecordID)
-                .filter(Column("deleted_at") == nil)
-                .order(Column("created_at").asc)
-                .fetchAll(db)
-                .map { $0.toDomain() }
+            let sql = """
+                SELECT \(LLMUsageEventRow.domainSelectColumns)
+                FROM llm_usage_events
+                WHERE polish_record_id = ? AND deleted_at IS NULL
+                ORDER BY created_at ASC
+                """
+            return try LLMUsageEventRow.fetchDomainEvents(db, sql: sql, arguments: [polishRecordID])
         }
     }
 
