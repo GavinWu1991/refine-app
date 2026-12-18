@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import RefineCore
 import RefineStorage
@@ -27,6 +28,7 @@ enum RefineAppChecks {
         await remoteUpdatesCatalogPricingEndToEnd()
         await multiCustomProvidersEndToEnd()
         await onboardingWizardEndToEnd()
+        await inputMonitoringEliminationChecks()
         print("RefineApp checks passed")
     }
 
@@ -1702,5 +1704,82 @@ enum RefineAppChecks {
             )
         )
         expect(!doneDecision.shouldAutoPresent && !doneDecision.shouldMarkCompletedSilently, "completed user does not auto-present")
+    }
+
+    private static func inputMonitoringEliminationChecks() async {
+        // 1. PanelDismissMonitor lifecycle: draft local mode, selection Carbon/teardown, menu tracking, and Esc cancel
+        let panel = FloatingPanel()
+        let monitor = PanelDismissMonitor(panel: panel)
+        monitor.assumePanelVisibleForTesting = true
+
+        var dismissed = false
+        monitor.onDismiss = { dismissed = true }
+        monitor.isDraftSession = { true }
+
+        monitor.setEnabled(true)
+        expect(monitor.currentScopeForTesting == .localDraft, "draft mode activates localDraft scope")
+        expect(!monitor.hasActiveTapForTesting, "draft mode never creates CGEventTap")
+
+        let escSwallowed = monitor.handleKey(
+            keyCode: Int64(PanelShortcutLifecyclePolicy.escapeKeyCode),
+            isDown: true,
+            hasCommand: false,
+            hasShift: false,
+            hasOptionOrControl: false
+        )
+        expect(escSwallowed && dismissed, "Esc triggers onDismiss and is swallowed")
+
+        monitor.setEnabled(false)
+        expect(monitor.currentScopeForTesting == .inactive, "setEnabled(false) resets scope to inactive")
+        expect(!monitor.hasActiveTapForTesting, "setEnabled(false) leaves no active CGEventTap")
+
+        // Selection mode + menu tracking teardown/restore
+        monitor.isDraftSession = { false }
+        monitor.setEnabled(true)
+        expect(monitor.currentScopeForTesting != .inactive, "selection mode activates non-inactive scope")
+
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+        expect(monitor.currentScopeForTesting == .inactive, "menu tracking forces scope to inactive")
+        expect(!monitor.hasActiveTapForTesting, "menu tracking destroys any active CGEventTap")
+
+        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: nil)
+        expect(monitor.currentScopeForTesting != .inactive, "ending menu tracking restores active scope")
+
+        monitor.setEnabled(false)
+        expect(monitor.currentScopeForTesting == .inactive && !monitor.hasActiveTapForTesting, "final disable leaves clean inactive state")
+
+        // 2. Static source audit across app/Packages and app/RefineMacApp
+        let entryURL = URL(fileURLWithPath: #filePath)
+        let appRoot = entryURL
+            .deletingLastPathComponent() // RefineAppChecks
+            .deletingLastPathComponent() // Tools
+            .deletingLastPathComponent() // app
+        let scanRoots = [
+            appRoot.appendingPathComponent("Packages", isDirectory: true),
+            appRoot.appendingPathComponent("RefineMacApp", isDirectory: true),
+        ]
+        var swiftFiles: [URL] = []
+        let fm = FileManager.default
+        for root in scanRoots {
+            if let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: nil) {
+                while let url = enumerator.nextObject() as? URL {
+                    if url.pathExtension == "swift" && !url.path.contains("/.build/") {
+                        swiftFiles.append(url)
+                    }
+                }
+            }
+        }
+        expect(!swiftFiles.isEmpty, "static audit found swift source files")
+        for fileURL in swiftFiles {
+            guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else { continue }
+            expect(!content.contains("addGlobalMonitorForEvents"), "no addGlobalMonitorForEvents in \(fileURL.lastPathComponent)")
+            expect(!content.contains("CGRequestListenEventAccess"), "no CGRequestListenEventAccess in \(fileURL.lastPathComponent)")
+            if content.contains("CGEvent.tapCreate") {
+                expect(
+                    content.contains("CFRunLoopRemoveSource") && content.contains("CFMachPortInvalidate"),
+                    "CGEvent.tapCreate in \(fileURL.lastPathComponent) must pair with CFRunLoopRemoveSource and CFMachPortInvalidate"
+                )
+            }
+        }
     }
 }

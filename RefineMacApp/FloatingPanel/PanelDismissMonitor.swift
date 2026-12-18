@@ -1,12 +1,14 @@
 import AppKit
 import CoreGraphics
+import RefineCore
+import RefineMacSystem
 
 /// Handles the panel's keys while it is visible: Esc dismisses it, and Cmd+1/2/3 adopt a card.
 ///
-/// Selection mode may not be key, so SwiftUI `onKeyPress` does not always see these keys. A session
-/// event tap uses the same Accessibility permission as text capture. It swallows only the keys it
-/// handles, so the source app never sees Esc or Cmd+1/2/3 while the panel is up. Mouse events are not
-/// touched, so buttons and resizing keep working.
+/// Draft mode uses only an in-process local monitor. Selection mode prefers transient Carbon hotkeys
+/// (`PanelHotkeyBridge`) registered only while the panel is visible, falling back to an on-demand
+/// `CGEventTap` that is completely destroyed (`CFRunLoopRemoveSource` + `CFMachPortInvalidate`) on
+/// hide, menu tracking, or `deinit` so no persistent input tap lingers when idle.
 @MainActor
 final class PanelDismissMonitor: NSObject {
     var isDraftSession: () -> Bool = { false }
@@ -22,13 +24,21 @@ final class PanelDismissMonitor: NSObject {
     var onToggleExpand: () -> Void = {}
     var onForceRewrite: () -> Void = {}
 
+    var preferCarbonHotkeys = true
+    var assumePanelVisibleForTesting = false
+    private(set) var currentScopeForTesting: PanelShortcutScope = .inactive
+
+    var hasActiveTapForTesting: Bool {
+        tapBox.hasActiveTap
+    }
+
     private weak var panel: FloatingPanel?
     private var isActive = false
     private var menuIsTracking = false
     private var didRegisterNotifications = false
-    private var escTap: CFMachPort?
-    private var escRunLoopSource: CFRunLoopSource?
-    private var localMonitor: Any?
+    private let hotkeyBridge = PanelHotkeyBridge()
+    private let tapBox = TapResourceBox()
+    private let localMonitorBox = LocalMonitorBox()
     /// Key codes whose key-down we consumed. Their key-up is consumed too, so no app sees half a key.
     private var swallowedKeyUps = Set<Int64>()
 
@@ -37,16 +47,21 @@ final class PanelDismissMonitor: NSObject {
         super.init()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        hotkeyBridge.unregisterAll()
+        tapBox.destroy()
+        localMonitorBox.remove()
+    }
+
     func setEnabled(_ enabled: Bool) {
-        if enabled {
-            installIfNeeded()
-        }
         isActive = enabled
-        if !enabled {
-            swallowedKeyUps.removeAll()
+        if enabled {
+            registerMenuNotificationsIfNeeded()
+            syncInterceptionScope()
+        } else {
+            teardownInterception()
         }
-        guard let escTap else { return }
-        CGEvent.tapEnable(tap: escTap, enable: enabled)
     }
 
     fileprivate static func from(bits: UInt) -> PanelDismissMonitor? {
@@ -55,26 +70,28 @@ final class PanelDismissMonitor: NSObject {
     }
 
     fileprivate func reenableTapIfNeeded() {
-        guard isActive, let escTap else { return }
-        CGEvent.tapEnable(tap: escTap, enable: true)
+        guard isActive, !menuIsTracking, currentScopeForTesting == .selectionEphemeralTap else { return }
+        tapBox.reenable()
     }
 
     /// Decides whether a key event is ours. Returns `true` to swallow it.
-    fileprivate func handleKey(
+    func handleKey(
         keyCode: Int64,
         isDown: Bool,
         hasCommand: Bool,
         hasShift: Bool,
         hasOptionOrControl: Bool
     ) -> Bool {
-        guard isActive, panel?.isVisible == true, !menuIsTracking else { return false }
+        let isVisible = assumePanelVisibleForTesting || (panel?.isVisible == true)
+        guard isActive, isVisible, !menuIsTracking else { return false }
 
         if !isDown {
             return swallowedKeyUps.remove(keyCode) != nil
         }
 
         // Esc always cancels and dismisses (both selection and draft).
-        if keyCode == Int64(Self.escapeKeyCode), !hasCommand, !hasShift, !hasOptionOrControl {
+        if keyCode == Int64(PanelShortcutLifecyclePolicy.escapeKeyCode),
+           !hasCommand, !hasShift, !hasOptionOrControl {
             swallowedKeyUps.insert(keyCode)
             onDismiss()
             return true
@@ -83,7 +100,8 @@ final class PanelDismissMonitor: NSObject {
         let isDraft = isDraftSession()
 
         // Return (36) and Numpad Enter (76)
-        if keyCode == Int64(Self.returnKeyCode) || keyCode == Int64(Self.keypadEnterKeyCode) {
+        if keyCode == Int64(PanelShortcutLifecyclePolicy.returnKeyCode)
+            || keyCode == Int64(PanelShortcutLifecyclePolicy.keypadEnterKeyCode) {
             if isDraft {
                 if hasCommand, !hasShift, !hasOptionOrControl {
                     let isRepeat = swallowedKeyUps.contains(keyCode)
@@ -112,7 +130,8 @@ final class PanelDismissMonitor: NSObject {
         }
 
         // Tab / Shift+Tab cycles tone in selection sessions only (never intercepted in draft).
-        if keyCode == Int64(Self.tabKeyCode), !isDraft, !hasCommand, !hasOptionOrControl {
+        if keyCode == Int64(PanelShortcutLifecyclePolicy.tabKeyCode),
+           !isDraft, !hasCommand, !hasOptionOrControl {
             let isRepeat = swallowedKeyUps.contains(keyCode)
             swallowedKeyUps.insert(keyCode)
             if !isRepeat {
@@ -121,9 +140,9 @@ final class PanelDismissMonitor: NSObject {
             return true
         }
 
-        // Cmd+D cycles diff display mode; Cmd+E toggles expanded/compact view.
+        // Cmd+D cycles diff display mode; Cmd+E toggles expanded/compact view; Cmd+R forces rewrite.
         if hasCommand, !hasShift, !hasOptionOrControl {
-            if keyCode == Int64(Self.diffKeyCode) {
+            if keyCode == Int64(PanelShortcutLifecyclePolicy.diffKeyCode) {
                 let isRepeat = swallowedKeyUps.contains(keyCode)
                 swallowedKeyUps.insert(keyCode)
                 if !isRepeat {
@@ -131,7 +150,7 @@ final class PanelDismissMonitor: NSObject {
                 }
                 return true
             }
-            if keyCode == Int64(Self.expandKeyCode) {
+            if keyCode == Int64(PanelShortcutLifecyclePolicy.expandKeyCode) {
                 let isRepeat = swallowedKeyUps.contains(keyCode)
                 swallowedKeyUps.insert(keyCode)
                 if !isRepeat {
@@ -139,7 +158,7 @@ final class PanelDismissMonitor: NSObject {
                 }
                 return true
             }
-            if keyCode == Int64(Self.forceRewriteKeyCode) {
+            if keyCode == Int64(PanelShortcutLifecyclePolicy.forceRewriteKeyCode) {
                 let isRepeat = swallowedKeyUps.contains(keyCode)
                 swallowedKeyUps.insert(keyCode)
                 if !isRepeat {
@@ -151,7 +170,7 @@ final class PanelDismissMonitor: NSObject {
 
         // Cmd+1..8 selects style tab within active slot limit (never adopts).
         if hasCommand, !hasShift, !hasOptionOrControl,
-           let index = Self.styleKeyCodes.firstIndex(of: keyCode),
+           let index = PanelShortcutLifecyclePolicy.styleKeyCodes.firstIndex(of: UInt32(keyCode)),
            index < maxStyleShortcutCount() {
             let isRepeat = swallowedKeyUps.contains(keyCode)
             swallowedKeyUps.insert(keyCode)
@@ -163,37 +182,105 @@ final class PanelDismissMonitor: NSObject {
         return false
     }
 
-    private func installIfNeeded() {
-        if !didRegisterNotifications {
-            didRegisterNotifications = true
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(menuBeganTracking),
-                name: NSMenu.didBeginTrackingNotification,
-                object: nil
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(menuEndedTracking),
-                name: NSMenu.didEndTrackingNotification,
-                object: nil
-            )
-        }
-        // Retry creating the event tap if Accessibility permission was granted after an earlier attempt.
-        if escTap == nil {
-            installEscapeTap()
-        }
-        if escTap != nil {
-            if let localMonitor {
-                NSEvent.removeMonitor(localMonitor)
-                self.localMonitor = nil
-            }
-        } else if localMonitor == nil {
-            installLocalMonitor()
+    private func dispatchAction(_ action: PanelShortcutAction) {
+        let isVisible = assumePanelVisibleForTesting || (panel?.isVisible == true)
+        guard isActive, isVisible, !menuIsTracking else { return }
+        switch action {
+        case .dismiss:
+            onDismiss()
+        case .primaryAction:
+            onPrimaryAction()
+        case .secondaryAction:
+            onSecondaryAction()
+        case .draftCommandReturn:
+            onDraftCommandReturn()
+        case .cycleTone(let backward):
+            onCycleTone(backward)
+        case .cycleDiffMode:
+            onCycleDiffMode()
+        case .toggleExpand:
+            onToggleExpand()
+        case .forceRewrite:
+            onForceRewrite()
+        case .selectStyle(let index):
+            onSelectTone(index)
         }
     }
 
-    private func installEscapeTap() {
+    private func registerMenuNotificationsIfNeeded() {
+        guard !didRegisterNotifications else { return }
+        didRegisterNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(menuBeganTracking),
+            name: NSMenu.didBeginTrackingNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(menuEndedTracking),
+            name: NSMenu.didEndTrackingNotification,
+            object: nil
+        )
+    }
+
+    private func syncInterceptionScope() {
+        teardownInterception()
+        let isVisible = assumePanelVisibleForTesting || (panel?.isVisible == true)
+        let isDraft = isDraftSession()
+
+        let initialScope = PanelShortcutLifecyclePolicy.resolveScope(
+            isEnabled: isActive,
+            isPanelVisible: isVisible,
+            isMenuTracking: menuIsTracking,
+            isDraftSession: isDraft,
+            preferCarbonHotkeys: preferCarbonHotkeys,
+            carbonRegistrationSucceeded: true
+        )
+
+        switch initialScope {
+        case .inactive:
+            currentScopeForTesting = .inactive
+        case .localDraft:
+            installLocalMonitor()
+            currentScopeForTesting = .localDraft
+        case .selectionCarbonHotkeys:
+            let bindings = PanelShortcutLifecyclePolicy.bindings(
+                isDraftSession: false,
+                maxStyleShortcutCount: maxStyleShortcutCount()
+            )
+            let registered = hotkeyBridge.register(bindings: bindings) { [weak self] action in
+                self?.dispatchAction(action)
+            }
+            if registered {
+                currentScopeForTesting = .selectionCarbonHotkeys
+            } else {
+                activateEphemeralTapOrLocalFallback()
+            }
+        case .selectionEphemeralTap:
+            activateEphemeralTapOrLocalFallback()
+        }
+    }
+
+    private func activateEphemeralTapOrLocalFallback() {
+        if installEscapeTap() {
+            currentScopeForTesting = .selectionEphemeralTap
+        } else {
+            installLocalMonitor()
+            currentScopeForTesting = .localDraft
+        }
+    }
+
+    private func teardownInterception() {
+        hotkeyBridge.unregisterAll()
+        tapBox.destroy()
+        localMonitorBox.remove()
+        swallowedKeyUps.removeAll()
+        currentScopeForTesting = .inactive
+    }
+
+    @discardableResult
+    private func installEscapeTap() -> Bool {
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -202,18 +289,20 @@ final class PanelDismissMonitor: NSObject {
             eventsOfInterest: mask,
             callback: panelDismissKeyTap,
             userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else { return }
-        escTap = tap
+        ) else { return false }
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        escRunLoopSource = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: false)
+        if let source {
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        CGEvent.tapEnable(tap: tap, enable: true)
+        tapBox.set(tap: tap, source: source)
+        return true
     }
 
-    /// Fallback when the event tap cannot be created: handles the same keys when the panel is key.
+    /// Used for draft mode (where the panel is key) or as fallback when no global tap/hotkey is active.
     private func installLocalMonitor() {
-        guard escTap == nil else { return }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+        guard !localMonitorBox.hasMonitor else { return }
+        if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp], handler: { [weak self] event in
             let keyCode = Int64(event.keyCode)
             let isDown = event.type == .keyDown
             let flags = event.modifierFlags
@@ -227,28 +316,72 @@ final class PanelDismissMonitor: NSObject {
                 ) ?? false
             }
             return handled ? nil : event
+        }) {
+            localMonitorBox.set(monitor)
         }
     }
 
     @objc
     private func menuBeganTracking(_ notification: Notification) {
         menuIsTracking = true
+        teardownInterception()
     }
 
     @objc
     private func menuEndedTracking(_ notification: Notification) {
         menuIsTracking = false
+        if isActive {
+            syncInterceptionScope()
+        }
+    }
+}
+
+private final class TapResourceBox: @unchecked Sendable {
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+
+    var hasActiveTap: Bool { tap != nil }
+
+    func set(tap: CFMachPort, source: CFRunLoopSource?) {
+        self.tap = tap
+        self.source = source
     }
 
-    private static let escapeKeyCode: UInt16 = 53
-    private static let returnKeyCode: UInt16 = 36
-    private static let keypadEnterKeyCode: UInt16 = 76
-    private static let tabKeyCode: UInt16 = 48
-    private static let diffKeyCode: UInt16 = 2
-    private static let expandKeyCode: UInt16 = 14
-    private static let forceRewriteKeyCode: UInt16 = 15
-    /// ANSI key codes for 1 through 8 in slot order.
-    private static let styleKeyCodes: [Int64] = [18, 19, 20, 21, 23, 22, 26, 28]
+    func reenable() {
+        guard let tap else { return }
+        CGEvent.tapEnable(tap: tap, enable: true)
+    }
+
+    func destroy() {
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+        }
+        if let source {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        if let tap {
+            CFMachPortInvalidate(tap)
+        }
+        tap = nil
+        source = nil
+    }
+}
+
+private final class LocalMonitorBox: @unchecked Sendable {
+    private var monitor: Any?
+
+    var hasMonitor: Bool { monitor != nil }
+
+    func set(_ monitor: Any) {
+        self.monitor = monitor
+    }
+
+    func remove() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
 }
 
 private func panelDismissKeyTap(
