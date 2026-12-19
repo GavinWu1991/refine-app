@@ -13,6 +13,16 @@ public enum FastLoopPrompts {
     If anything can be improved, output only the full rewritten text. Never output the skip line together with a rewrite.
     """
 
+    /// Appended when polishing structured rich text using controlled semantic tags.
+    public static let richTextRule = """
+    Rich-text preservation rules (strictly mandatory):
+    The draft uses controlled semantic markup: <p>, <h1>..<h6>, <ul>, <ol>, <li>, <blockquote>, <b>, <i>, <s>, <code>, <a data-id="L#">...</a>, and <att id="A#"/>.
+    - Rewrite ONLY the natural language text inside tags and the visible anchor text inside <a data-id="...">...</a>.
+    - Preserve every <att id="..."/> self-closing anchor verbatim, in its exact original paragraph, without dropping, duplicating, or moving it to another paragraph.
+    - Preserve every <a data-id="...">...</a> attribute and ID verbatim without adding, removing, or merging link IDs.
+    - Keep all semantic tags properly closed and balanced. Output only the rewritten markup with no markdown fences or commentary.
+    """
+
     /// Layer 1 immutable guardrails shared across built-in and custom styles.
     public static let coreGuardrails = """
     You are Refine, a writing assistant for professional workplace messages across Slack, Teams, Jira, GitLab merge requests, and browsers.

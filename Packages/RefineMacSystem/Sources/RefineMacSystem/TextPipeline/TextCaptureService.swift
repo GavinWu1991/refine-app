@@ -43,6 +43,19 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             return .emptyDraft
         case .text:
             let identity = await names(for: outcome.pid)
+            if Self.shouldProbeRichText(bundleIdentifier: identity.0) {
+                let richCapture = await clipboardFallback(
+                    pid: outcome.pid,
+                    frame: outcome.frame,
+                    fieldFrame: outcome.fieldFrame,
+                    anchorID: outcome.anchorID,
+                    fallbackPlainText: outcome.text,
+                    fallbackRoute: .direct
+                )
+                if richCapture.richDocument != nil {
+                    return richCapture
+                }
+            }
             return CapturePresentation.make(
                 rawText: outcome.text,
                 route: .direct,
@@ -68,11 +81,51 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         }
     }
 
+    private static let plainTextOnlyBundleIDs: Set<String> = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.github.wez.wezterm",
+        "net.kovidgoyal.kitty",
+        "com.mitchellh.ghostty",
+        "com.apple.dt.Xcode",
+        "com.microsoft.VSCode",
+        "dev.zed.Zed",
+        "com.sublimetext.4",
+        "com.todesktop.230313mzl4w4u92", // Cursor
+    ]
+
+    private static let richTextHostBundleIDs: Set<String> = [
+        "com.apple.mail",
+        "com.apple.Notes",
+        "com.apple.TextEdit",
+        "com.apple.iWork.Pages",
+        "com.microsoft.Word",
+        "notion.id",
+        "com.tinyspeck.slackmacgap",
+        "com.electron.lark",
+        "com.bytedance.feishu",
+        "com.google.Chrome",
+        "com.apple.Safari",
+        "com.microsoft.edgemac",
+        "com.microsoft.edgemac.Beta",
+        "company.thebrowser.Browser",
+    ]
+
+    private static func shouldProbeRichText(bundleIdentifier: String?) -> Bool {
+        guard let bundleIdentifier else { return false }
+        if plainTextOnlyBundleIDs.contains(bundleIdentifier) {
+            return false
+        }
+        return richTextHostBundleIDs.contains(bundleIdentifier)
+    }
+
     private func clipboardFallback(
         pid: pid_t?,
         frame: SelectionFrame?,
         fieldFrame: SelectionFrame?,
-        anchorID: String?
+        anchorID: String?,
+        fallbackPlainText: String? = nil,
+        fallbackRoute: CaptureRoute = .clipboard
     ) async -> CapturedSelection {
         let snapshot = await MainActor.run { PasteboardSnapshot.take() }
         await waitForModifiersToRelease(upTo: 0.25)
@@ -83,13 +136,35 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         let mute = OutputMute.engage()
         postCommandC()
         try? await Task.sleep(nanoseconds: 120_000_000)
-        let copied = await MainActor.run { PasteboardSnapshot.currentPlainText() }
+        let (copied, richResult) = await MainActor.run { () -> (String, (document: RichDocumentIR, context: RichAssetContext)?) in
+            let plain = PasteboardSnapshot.currentPlainText()
+            let rich = RichPasteboardCodec.decodeFromPasteboard()
+            return (plain, rich)
+        }
         await MainActor.run { snapshot.restore() }
         OutputMute.restore(mute)
         let identity = await names(for: pid)
+
+        if let richResult, richResult.document.hasRichContent {
+            RichAssetStore.shared.store(richResult.context)
+            var selection = CapturePresentation.make(
+                rawText: richResult.document.plainTextSummary,
+                route: fallbackRoute,
+                bundleIdentifier: identity.0,
+                appName: identity.1,
+                frame: frame,
+                fieldFrame: fieldFrame,
+                anchorID: anchorID
+            )
+            selection.richDocument = richResult.document
+            selection.richAssetContextID = richResult.context.contextID
+            return selection
+        }
+
+        let effectiveText = copied.isEmpty ? (fallbackPlainText ?? "") : copied
         return CapturePresentation.make(
-            rawText: copied,
-            route: .clipboard,
+            rawText: effectiveText,
+            route: fallbackRoute,
             bundleIdentifier: identity.0,
             appName: identity.1,
             frame: frame,

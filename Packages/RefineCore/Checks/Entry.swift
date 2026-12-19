@@ -71,6 +71,7 @@ enum RefineCoreChecks {
         await runMultiCustomProvidersChecks()
         runOnboardingWizardChecks()
         runHotkeyLifecycleChecks()
+        runRichTextChecks()
         print("RefineCore checks passed")
     }
 }

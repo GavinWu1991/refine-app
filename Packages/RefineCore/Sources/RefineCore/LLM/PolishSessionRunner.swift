@@ -54,6 +54,7 @@ public struct PolishSessionRunner: Sendable {
         targetLocale: String? = nil,
         voiceProfileSummary: String? = nil,
         allowsSkip: Bool = false,
+        richTextMode: Bool = false,
         accelerationMode: PolishAccelerationMode = .polish,
         resultCache: PolishResultCache? = .shared,
         credentials: LLMCredentials,
@@ -68,6 +69,7 @@ public struct PolishSessionRunner: Sendable {
                     targetLocale: targetLocale,
                     voiceProfileSummary: voiceProfileSummary,
                     allowsSkip: allowsSkip,
+                    richTextMode: richTextMode,
                     accelerationMode: accelerationMode,
                     credentials: credentials
                 )

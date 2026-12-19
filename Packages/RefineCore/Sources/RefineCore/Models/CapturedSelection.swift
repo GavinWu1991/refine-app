@@ -33,6 +33,10 @@ public struct CapturedSelection: Sendable, Equatable {
     public var isWhitespaceOnly: Bool
     /// Points at the capture-side anchor (focused element and selected text). `nil` for drafts.
     public var anchorID: String?
+    /// Non-nil when the captured selection contains rich formatting, links, or attachments.
+    public var richDocument: RichDocumentIR?
+    /// Points to the in-memory `RichAssetContext` holding local binary payloads.
+    public var richAssetContextID: String?
 
     public init(
         text: String,
@@ -44,7 +48,9 @@ public struct CapturedSelection: Sendable, Equatable {
         route: CaptureRoute,
         isPartialPreview: Bool,
         isWhitespaceOnly: Bool = false,
-        anchorID: String? = nil
+        anchorID: String? = nil,
+        richDocument: RichDocumentIR? = nil,
+        richAssetContextID: String? = nil
     ) {
         self.text = text
         self.bundleIdentifier = bundleIdentifier
@@ -56,6 +62,8 @@ public struct CapturedSelection: Sendable, Equatable {
         self.isPartialPreview = isPartialPreview
         self.isWhitespaceOnly = isWhitespaceOnly
         self.anchorID = anchorID
+        self.richDocument = richDocument
+        self.richAssetContextID = richAssetContextID
     }
 
     public static let emptyDraft = CapturedSelection(
@@ -107,6 +115,31 @@ public enum ReplacementOutcome: Sendable, Equatable {
     case failed(ReplacementFailure)
 }
 
+public struct RichPasteboardPayload: Sendable, Equatable {
+    public var rtfdData: Data?
+    public var rtfData: Data?
+    public var htmlData: Data?
+    public var plainText: String
+
+    public init(
+        rtfdData: Data? = nil,
+        rtfData: Data? = nil,
+        htmlData: Data? = nil,
+        plainText: String
+    ) {
+        self.rtfdData = rtfdData
+        self.rtfData = rtfData
+        self.htmlData = htmlData
+        self.plainText = plainText
+    }
+}
+
+public enum RichReplacementOutcome: Sendable, Equatable {
+    case replaced(method: ReplacementMethod)
+    case fallbackCopied
+    case failed(ReplacementFailure)
+}
+
 public protocol TextReplacing: Sendable {
     /// Replaces the captured selection in its source app.
     /// - Parameters:
@@ -122,4 +155,24 @@ public protocol TextReplacing: Sendable {
         bundleIdentifier: String?,
         route: CaptureRoute
     ) async -> ReplacementOutcome
+
+    func replaceRichSelection(
+        payload: RichPasteboardPayload,
+        originalPlainText: String,
+        anchorID: String?,
+        bundleIdentifier: String?,
+        route: CaptureRoute
+    ) async -> RichReplacementOutcome
+}
+
+public extension TextReplacing {
+    func replaceRichSelection(
+        payload: RichPasteboardPayload,
+        originalPlainText: String,
+        anchorID: String?,
+        bundleIdentifier: String?,
+        route: CaptureRoute
+    ) async -> RichReplacementOutcome {
+        .fallbackCopied
+    }
 }

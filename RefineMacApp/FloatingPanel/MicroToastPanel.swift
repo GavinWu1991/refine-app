@@ -6,6 +6,7 @@ enum MicroToastMessage: Equatable {
     case copied
     case replaced
     case copiedReplaceFallback
+    case richCopiedReplaceFallback
 
     var text: String {
         switch self {
@@ -15,6 +16,8 @@ enum MicroToastMessage: Equatable {
             "✓ 已替换"
         case .copiedReplaceFallback:
             "✓ 已复制（原文处未能替换）"
+        case .richCopiedReplaceFallback:
+            "✓ 已复制富文本（原文处未能替换）"
         }
     }
 }

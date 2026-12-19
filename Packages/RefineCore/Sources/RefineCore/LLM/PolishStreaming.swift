@@ -6,6 +6,7 @@ public struct PolishRequest: Sendable {
     public var targetLocale: String?
     public var voiceProfileSummary: String?
     public var allowsSkip: Bool
+    public var richTextMode: Bool
     public var accelerationMode: PolishAccelerationMode
     public var systemPromptOverride: String?
     public var userMessageOverride: String?
@@ -21,6 +22,7 @@ public struct PolishRequest: Sendable {
         targetLocale: String?,
         voiceProfileSummary: String? = nil,
         allowsSkip: Bool = false,
+        richTextMode: Bool = false,
         accelerationMode: PolishAccelerationMode = .polish,
         systemPromptOverride: String? = nil,
         userMessageOverride: String? = nil,
@@ -31,6 +33,7 @@ public struct PolishRequest: Sendable {
         self.targetLocale = targetLocale
         self.voiceProfileSummary = voiceProfileSummary
         self.allowsSkip = allowsSkip
+        self.richTextMode = richTextMode
         self.accelerationMode = accelerationMode
         self.systemPromptOverride = systemPromptOverride
         self.userMessageOverride = userMessageOverride
@@ -89,7 +92,8 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
             source: request.sourceText,
             targetLocaleOverride: request.targetLocale,
             voiceProfileSummary: request.voiceProfileSummary,
-            allowsSkip: request.allowsSkip
+            allowsSkip: request.allowsSkip,
+            richTextMode: request.richTextMode
         )
         let systemPrompt = request.systemPromptOverride ?? composed.systemPrompt
         let userMessage = request.userMessageOverride ?? composed.userMessage
@@ -260,7 +264,8 @@ public struct AnthropicClient: PolishStreaming, Sendable {
             source: request.sourceText,
             targetLocaleOverride: request.targetLocale,
             voiceProfileSummary: request.voiceProfileSummary,
-            allowsSkip: request.allowsSkip
+            allowsSkip: request.allowsSkip,
+            richTextMode: request.richTextMode
         )
         let systemPrompt = request.systemPromptOverride ?? composed.systemPrompt
         let userMessage = request.userMessageOverride ?? composed.userMessage

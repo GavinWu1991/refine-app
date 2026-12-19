@@ -20,7 +20,8 @@ public enum StylePromptComposer {
         source: String,
         targetLocaleOverride: String? = nil,
         voiceProfileSummary: String? = nil,
-        allowsSkip: Bool = false
+        allowsSkip: Bool = false,
+        richTextMode: Bool = false
     ) -> ComposedPolishPrompt {
         let trimmedDirective = style.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         let styleLabel = style.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -46,6 +47,10 @@ public enum StylePromptComposer {
 
         if allowsSkip {
             systemPrompt += "\n\n\(FastLoopPrompts.skipRule)"
+        }
+
+        if richTextMode {
+            systemPrompt += "\n\n\(FastLoopPrompts.richTextRule)"
         }
 
         let effectiveLocale = normalizedLocale(style.targetLocale)

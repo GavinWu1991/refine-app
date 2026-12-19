@@ -68,6 +68,75 @@ public struct TextReplacementService: TextReplacing, Sendable {
         }
     }
 
+    public func replaceRichSelection(
+        payload: RichPasteboardPayload,
+        originalPlainText: String,
+        anchorID: String?,
+        bundleIdentifier: String?,
+        route: CaptureRoute
+    ) async -> RichReplacementOutcome {
+        let cancelFlag = CancelFlag()
+        guard AccessibilityPermission.isTrusted() else {
+            await MainActor.run { PasteboardGuard.copyRichToClipboard(payload: payload) }
+            return .fallbackCopied
+        }
+        guard let anchorID, let anchor = CaptureAnchorStore.shared.anchor(id: anchorID) else {
+            await MainActor.run { PasteboardGuard.copyRichToClipboard(payload: payload) }
+            return .fallbackCopied
+        }
+
+        if await Self.bringToFront(pid: anchor.pid, cancelFlag: cancelFlag) != nil {
+            await MainActor.run { PasteboardGuard.copyRichToClipboard(payload: payload) }
+            return .fallbackCopied
+        }
+
+        let isPlainControl = await Self.runOnAXQueue {
+            Self.isPlainTextOnlyControl(element: anchor.element, bundleIdentifier: bundleIdentifier)
+        }
+        if isPlainControl {
+            await MainActor.run { PasteboardGuard.copyRichToClipboard(payload: payload) }
+            return .fallbackCopied
+        }
+
+        let outcome = await PasteboardGuard.pasteRich(
+            payload: payload,
+            chromiumFamily: ReplacementPlan.isChromiumFamily(bundleID: bundleIdentifier)
+        )
+        switch outcome {
+        case .pasted:
+            return .replaced(method: .paste)
+        case .cancelled:
+            return .failed(.timedOut)
+        case .secureInput, .failed:
+            await MainActor.run { PasteboardGuard.copyRichToClipboard(payload: payload) }
+            return .fallbackCopied
+        }
+    }
+
+    private static let plainTextHostBundleIDs: Set<String> = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.github.wez.wezterm",
+        "net.kovidgoyal.kitty",
+        "com.mitchellh.ghostty",
+        "com.apple.dt.Xcode",
+        "com.microsoft.VSCode",
+        "dev.zed.Zed",
+        "com.sublimetext.4",
+    ]
+
+    private static func isPlainTextOnlyControl(element: AXUIElement, bundleIdentifier: String?) -> Bool {
+        if let bundleIdentifier, plainTextHostBundleIDs.contains(bundleIdentifier) {
+            return true
+        }
+        AXUIElementSetMessagingTimeout(element, 0.4)
+        let role = stringAttribute(kAXRoleAttribute, of: element).value
+        if role == (kAXTextFieldRole as String) {
+            return true
+        }
+        return false
+    }
+
     private struct Request: Sendable {
         var text: String
         var original: String

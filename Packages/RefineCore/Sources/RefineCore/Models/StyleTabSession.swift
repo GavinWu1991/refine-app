@@ -459,22 +459,25 @@ public enum TabPromptComposer {
         source: String,
         targetLocaleOverride: String? = nil,
         voiceProfileSummary: String? = nil,
-        allowsSkip: Bool = false
+        allowsSkip: Bool = false,
+        richTextMode: Bool = false
     ) -> ComposedPolishPrompt {
         if style.id == PolishStyleID.syntaxFix {
+            let system = richTextMode ? "\(SyntaxFixPrompts.system)\n\n\(FastLoopPrompts.richTextRule)" : SyntaxFixPrompts.system
             let userMessage = """
             Target language: keep
             Draft:
             \(source)
             """
-            return ComposedPolishPrompt(systemPrompt: SyntaxFixPrompts.system, userMessage: userMessage)
+            return ComposedPolishPrompt(systemPrompt: system, userMessage: userMessage)
         }
         return StylePromptComposer.compose(
             style: style,
             source: source,
             targetLocaleOverride: targetLocaleOverride,
             voiceProfileSummary: voiceProfileSummary,
-            allowsSkip: allowsSkip
+            allowsSkip: allowsSkip,
+            richTextMode: richTextMode
         )
     }
 }

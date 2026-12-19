@@ -32,6 +32,50 @@ struct PolishPanelView: View {
         .onAppear {
             model.refreshAccessibility()
         }
+        .alert(
+            "确认移除受保护附件？",
+            isPresented: Binding(
+                get: { model.richSession?.pendingAttachmentDeleteID != nil },
+                set: { if !$0 { model.cancelDeleteRichAttachment() } }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                model.cancelDeleteRichAttachment()
+            }
+            Button("移除", role: .destructive) {
+                model.confirmDeleteRichAttachment()
+            }
+        } message: {
+            Text("该图片或附件原本处于锁定保护状态。移除后写回原文将不再包含此附件。")
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.richSession?.zoomedAttachmentID != nil },
+                set: { if !$0 { model.closeRichAttachmentZoom() } }
+            )
+        ) {
+            if let anchorID = model.richSession?.zoomedAttachmentID,
+               let data = model.richAttachmentFullData(for: anchorID),
+               let nsImage = NSImage(data: data) {
+                VStack(spacing: 12) {
+                    Image(nsImage: nsImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: 520, maxHeight: 420)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    Button("关闭") {
+                        model.closeRichAttachmentZoom()
+                    }
+                    .buttonStyle(.glass)
+                }
+                .padding(16)
+                .background(
+                    reduceTransparency
+                        ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+                        : AnyShapeStyle(.thinMaterial)
+                )
+            }
+        }
         .onChange(of: model.sourceText) { _, _ in
             model.refreshAccessibility()
             if model.origin == .draft {
@@ -84,6 +128,11 @@ struct PolishPanelView: View {
                     .font(RefineTheme.Font.hint)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("refine.panel.syntaxFixBadge")
+            }
+
+            if let richBadge = model.richLockedBadgeText {
+                RefinePillTag(text: richBadge, style: .accent)
+                    .accessibilityIdentifier("refine.panel.richBadge")
             }
 
             Spacer(minLength: 4)
@@ -237,8 +286,13 @@ struct PolishPanelView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     syntaxFixNotices
                     if !model.syntaxFixCleanNotice {
-                        candidateBodyText(for: model.selectedTab)
-                            .accessibilityIdentifier("refine.panel.body")
+                        if model.isRichSession, let doc = model.activeRichDocument {
+                            compactRichBody(doc)
+                                .accessibilityIdentifier("refine.panel.body")
+                        } else {
+                            candidateBodyText(for: model.selectedTab)
+                                .accessibilityIdentifier("refine.panel.body")
+                        }
                     }
                     if model.hasMissingPlaceholdersForSelectedStyle {
                         GlassNoticeBanner(
@@ -697,8 +751,12 @@ struct PolishPanelView: View {
 
             syntaxFixNotices
             if !model.syntaxFixCleanNotice {
-                candidateBodyText(for: tab, font: RefineTheme.Font.candidateBody)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if model.isRichSession, tab.status == .completed {
+                    expandedRichPreviewSection(tab: tab)
+                } else {
+                    candidateBodyText(for: tab, font: RefineTheme.Font.candidateBody)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
 
             if !model.missingPlaceholders(for: tab.id).isEmpty {
@@ -895,5 +953,267 @@ struct PolishPanelView: View {
                     .accessibilityIdentifier("refine.panel.body")
             }
         }
+    }
+
+    // MARK: - Rich Text Preview, Diff & Inline Edit
+
+    private func compactRichBody(_ doc: RichDocumentIR) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(doc.plainTextSummary)
+                .font(RefineTheme.Font.candidateBody)
+                .foregroundStyle(.primary)
+                .lineLimit(3)
+                .lineSpacing(3)
+
+            if !doc.allAttachments.isEmpty || !doc.allLinks.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(doc.allAttachments, id: \.id) { anchor in
+                        richLockedPill(
+                            icon: anchor.kind == .image ? "photo" : "paperclip",
+                            label: anchor.previewLabel
+                        )
+                    }
+                    ForEach(doc.allLinks, id: \.id) { link in
+                        richLockedPill(
+                            icon: "link",
+                            label: link.visibleText.isEmpty ? link.id : link.visibleText
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func richLockedPill(icon: String, label: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 10))
+            Text(label)
+                .font(RefineTheme.Font.hint)
+                .lineLimit(1)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(
+            Capsule(style: .continuous)
+                .fill(
+                    reduceTransparency
+                        ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+                        : AnyShapeStyle(.thinMaterial)
+                )
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(RefineTheme.stroke(reduceTransparency: reduceTransparency), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func expandedRichPreviewSection(tab: StyleTabSession) -> some View {
+        if case let .invalid(violations) = model.activeRichIntegrityResult {
+            VStack(alignment: .leading, spacing: 8) {
+                GlassNoticeBanner(
+                    "完整性校验未通过（" + violations.map(\.userDescription).joined(separator: "；") + "）",
+                    tone: .warning,
+                    icon: "exclamationmark.triangle"
+                ) {
+                    HStack(spacing: 6) {
+                        Button("仅复制纯文本") {
+                            model.adopt(tab.id, copyOnly: true)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.mini)
+                    }
+                }
+                Text(tab.text)
+                    .font(RefineTheme.Font.candidateBody)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        } else if let doc = model.activeRichDocument, let rich = model.richSession {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    ForEach(RichPreviewDisplayMode.allCases, id: \.self) { mode in
+                        RefineIconChip(
+                            title: mode.title,
+                            isActive: !rich.isInlineEditing && rich.previewMode == mode
+                        ) {
+                            model.setRichInlineEditing(false)
+                            model.setRichPreviewMode(mode)
+                        }
+                    }
+
+                    RefineIconChip(
+                        title: "微调",
+                        isActive: rich.isInlineEditing
+                    ) {
+                        model.setRichInlineEditing(!rich.isInlineEditing)
+                    }
+                    Spacer()
+                }
+
+                if rich.isInlineEditing {
+                    richInlineEditor(doc)
+                } else if rich.previewMode == .diff {
+                    RichDiffReadout(segments: model.activeRichDiffSegments)
+                } else {
+                    richFormattedPreview(doc)
+                }
+            }
+        } else {
+            candidateBodyText(for: tab, font: RefineTheme.Font.candidateBody)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func richFormattedPreview(_ doc: RichDocumentIR) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(doc.blocks.enumerated()), id: \.offset) { _, block in
+                richBlockView(block)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func richBlockView(_ block: RichBlock) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let textSpans = block.spans.filter {
+                if case .attachment = $0 { return false }
+                return true
+            }
+            if !textSpans.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    switch block {
+                    case .unorderedListItem:
+                        Text("•").foregroundStyle(.secondary)
+                    case let .orderedListItem(index, _, _):
+                        Text("\(index).").foregroundStyle(.secondary)
+                    case .blockquote:
+                        Rectangle()
+                            .fill(RefineTheme.accent.opacity(0.6))
+                            .frame(width: 2)
+                    case .paragraph, .heading:
+                        EmptyView()
+                    }
+                    richAttributedText(from: textSpans, block: block)
+                        .textSelection(.enabled)
+                }
+            }
+
+            ForEach(attachments(in: block.spans), id: \.id) { anchor in
+                if anchor.kind == .image,
+                   let data = model.richAttachmentThumbnailData(for: anchor.id),
+                   let nsImage = NSImage(data: data) {
+                    Button {
+                        model.openRichAttachmentZoom(anchor.id)
+                    } label: {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxHeight: 120)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(RefineTheme.stroke(reduceTransparency: reduceTransparency), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("点击放大查看原图")
+                } else {
+                    richLockedPill(icon: "paperclip", label: anchor.previewLabel)
+                }
+            }
+        }
+    }
+
+    private func richAttributedText(from spans: [RichSpan], block: RichBlock) -> Text {
+        var result = Text("")
+        for span in spans {
+            switch span {
+            case let .text(str, styles):
+                var t = Text(str)
+                if styles.contains(.bold) { t = t.bold() }
+                if styles.contains(.italic) { t = t.italic() }
+                if styles.contains(.strikethrough) { t = t.strikethrough() }
+                if styles.contains(.inlineCode) { t = t.font(.system(.body, design: .monospaced)) }
+                result = result + t
+            case let .link(node):
+                result = result + Text(node.visibleText)
+                    .foregroundStyle(RefineTheme.accent)
+                    .underline()
+            case .attachment:
+                break
+            }
+        }
+        if case let .heading(level, _) = block {
+            let size: CGFloat = level == 1 ? 16 : (level == 2 ? 15 : 14)
+            return result.font(.system(size: size, weight: .semibold)).foregroundStyle(.primary)
+        }
+        return result.font(RefineTheme.Font.candidateBody).foregroundStyle(.primary)
+    }
+
+    private func richInlineEditor(_ doc: RichDocumentIR) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(doc.blocks.enumerated()), id: \.offset) { idx, block in
+                VStack(alignment: .leading, spacing: 4) {
+                    let textOnly = block.spans.compactMap { span -> String? in
+                        switch span {
+                        case let .text(str, _): return str
+                        case .link, .attachment: return nil
+                        }
+                    }.joined()
+
+                    TextField(
+                        "编辑段落文字…",
+                        text: Binding(
+                            get: { textOnly },
+                            set: { model.updateRichInlineBlockText(blockIndex: idx, newText: $0) }
+                        ),
+                        axis: .vertical
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(RefineTheme.Font.candidateBody)
+
+                    let blockAttachments = attachments(in: block.spans)
+                    if !blockAttachments.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(blockAttachments, id: \.id) { anchor in
+                                HStack(spacing: 4) {
+                                    richLockedPill(
+                                        icon: anchor.kind == .image ? "photo" : "paperclip",
+                                        label: anchor.previewLabel
+                                    )
+                                    Button {
+                                        model.requestDeleteRichAttachment(anchor.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("移除受保护附件（需确认）")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func attachments(in spans: [RichSpan]) -> [RichAttachmentAnchor] {
+        var result: [RichAttachmentAnchor] = []
+        for span in spans {
+            switch span {
+            case let .attachment(anchor):
+                result.append(anchor)
+            case let .link(node):
+                result.append(contentsOf: attachments(in: node.children))
+            case .text:
+                break
+            }
+        }
+        return result
     }
 }

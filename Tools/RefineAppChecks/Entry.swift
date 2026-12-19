@@ -29,6 +29,7 @@ enum RefineAppChecks {
         await multiCustomProvidersEndToEnd()
         await onboardingWizardEndToEnd()
         await inputMonitoringEliminationChecks()
+        await richTextPolishAndPreservationEndToEnd()
         print("RefineApp checks passed")
     }
 
@@ -1781,5 +1782,156 @@ enum RefineAppChecks {
                 )
             }
         }
+    }
+
+    private static func richTextPolishAndPreservationEndToEnd() async {
+        final class RichTestReplacer: TextReplacing, @unchecked Sendable {
+            var nextRichOutcome: RichReplacementOutcome = .replaced(method: .paste)
+            var capturedPayloads: [RichPasteboardPayload] = []
+
+            func replaceSelection(
+                text: String,
+                original: String,
+                anchorID: String?,
+                bundleIdentifier: String?,
+                route: CaptureRoute
+            ) async -> ReplacementOutcome {
+                .replaced(method: .accessibility)
+            }
+
+            func replaceRichSelection(
+                payload: RichPasteboardPayload,
+                originalPlainText: String,
+                anchorID: String?,
+                bundleIdentifier: String?,
+                route: CaptureRoute
+            ) async -> RichReplacementOutcome {
+                capturedPayloads.append(payload)
+                return nextRichOutcome
+            }
+        }
+
+        let att = RichAttachmentAnchor(
+            id: "A1",
+            kind: .image,
+            previewLabel: "图片 #1",
+            displaySize: RichAttachmentSize(width: 240, height: 120),
+            paragraphIndex: 0
+        )
+        let link = RichLinkNode(
+            id: "L1",
+            url: "https://refine.app/docs",
+            children: [.text("文档", styles: [.bold])]
+        )
+        let doc = RichDocumentIR(
+            blocks: [.paragraph(spans: [
+                .text("请查看 ", styles: []),
+                .link(link),
+                .text(" 并核对 ", styles: []),
+                .attachment(att),
+            ])],
+            sourceFormat: .rtfd
+        )
+
+        let ctx = RichAssetContext(
+            contextID: "ctx-rich-e2e",
+            attachments: [
+                "A1": RichAssetPayload(
+                    anchorID: "A1",
+                    kind: .image,
+                    previewLabel: "图片 #1",
+                    displaySize: RichAttachmentSize(width: 240, height: 120),
+                    rawData: Data([0x89, 0x50, 0x4E, 0x47])
+                )
+            ],
+            links: ["L1": "https://refine.app/docs"]
+        )
+        RichAssetStore.shared.store(ctx)
+
+        let selection = CapturedSelection(
+            text: doc.plainTextSummary,
+            bundleIdentifier: "com.apple.mail",
+            appName: "Mail",
+            frame: nil,
+            isDraft: false,
+            route: .clipboard,
+            isPartialPreview: false,
+            anchorID: "anchor-1",
+            richDocument: doc,
+            richAssetContextID: ctx.contextID
+        )
+
+        // 1. Integrity failure hard-blocks overwrite
+        let badStream = FakePolishStream()
+        for styleID in [PolishStyleID.casual, PolishStyleID.technical, PolishStyleID.formal, PolishStyleID.syntaxFix] {
+            badStream.enqueue(styleID: styleID, .success(chunks: ["<p>请查看 文档</p>"]))
+        }
+        let badModel = makeModel(stream: badStream, replacer: FakeTextReplacer())
+        badModel.apply(selection)
+        let badDone = await waitUntil { badModel.selectedTab.status == .completed }
+        expect(badDone, "bad rich stream completes")
+        expect(badModel.activeRichIntegrityResult?.isValid == false, "missing A1 and L1 fails integrity check")
+        badModel.adopt(badModel.selectedStyleID)
+        expect(badModel.message?.contains("已阻止覆盖原富文本") == true, "integrity failure blocks adopt")
+        badModel.cancelAndDismiss()
+        expect(RichAssetStore.shared.context(id: ctx.contextID) == nil, "cancelAndDismiss evicts RichAssetStore context")
+
+        // 2. Valid rich polish, inline edit, attachment delete protection, and lightweight history
+        RichAssetStore.shared.store(ctx)
+        let goodStream = FakePolishStream()
+        for styleID in [PolishStyleID.casual, PolishStyleID.technical, PolishStyleID.formal, PolishStyleID.syntaxFix] {
+            goodStream.enqueue(styleID: styleID, .success(chunks: ["<p>请阅览<a data-id=\"L1\"><b>文档</b></a>并核对<att id=\"A1\"/></p>"]))
+        }
+        let records = InMemoryPolishRecordRepository()
+        let richReplacer = RichTestReplacer()
+        let goodModel = makeModel(stream: goodStream, replacer: FakeTextReplacer(), records: records)
+        // Use a model wired with richReplacer for adopt verification
+        let goodModelWithRichReplacer = PolishPanelModel(
+            records: records,
+            credentials: StubCredentialsProvider(LLMCredentials(
+                provider: .openai,
+                apiKey: "sk-test-token",
+                baseURL: URL(string: "http://127.0.0.1:9999")!,
+                model: "gpt-4o-mini"
+            )),
+            providers: StubProviderSnapshot(
+                states: [ProviderState(
+                    provider: .openai,
+                    hasKey: true,
+                    hasModelName: true,
+                    status: .accepted,
+                    checkedAt: "2026-12-19T00:00:00Z"
+                )],
+                preferred: .openai
+            ),
+            replacer: richReplacer,
+            preferenceStore: CandidatePreferenceStore(defaults: UserDefaults(suiteName: "com.refine.mac.tests.\(UUID().uuidString)")!),
+            privacyPreferenceStore: PrivacyPreferenceStore(defaults: UserDefaults(suiteName: "com.refine.mac.tests.\(UUID().uuidString)")!),
+            clientFactory: { _ in goodStream },
+            clearAnchor: {},
+            copyText: { _ in },
+            onAdopted: { _, _ in }
+        )
+        _ = goodModel
+        goodModelWithRichReplacer.apply(selection)
+        let goodDone = await waitUntil { goodModelWithRichReplacer.selectedTab.status == .completed }
+        expect(goodDone, "valid rich stream completes")
+        expect(goodModelWithRichReplacer.activeRichIntegrityResult?.isValid == true, "valid rich markup passes integrity")
+
+        // Inline edit + attachment delete confirmation guard
+        goodModelWithRichReplacer.updateRichInlineBlockText(blockIndex: 0, newText: "请仔细阅览 ")
+        expect(goodModelWithRichReplacer.activeRichDocument?.plainTextSummary.contains("请仔细阅览") == true, "inline edit updates text")
+        goodModelWithRichReplacer.requestDeleteRichAttachment("A1")
+        expect(goodModelWithRichReplacer.richSession?.pendingAttachmentDeleteID == "A1", "attachment delete requires confirmation")
+        goodModelWithRichReplacer.cancelDeleteRichAttachment()
+        expect(goodModelWithRichReplacer.activeRichDocument?.attachmentCount == 1, "cancelling delete keeps A1")
+
+        // Adopt writes rich payload and lightweight plainTextSummary to history
+        goodModelWithRichReplacer.adopt(goodModelWithRichReplacer.selectedStyleID)
+        let saved = await waitUntil { !records.records.isEmpty }
+        expect(saved, "adopted rich polish saves lightweight history")
+        expect(records.records.first?.polishedText?.contains("[图片]") == true, "history stores [图片] placeholder")
+        expect(richReplacer.capturedPayloads.count == 1, "richReplacer received encoded payload")
+        expect(RichAssetStore.shared.context(id: ctx.contextID) == nil, "adopt evicts RichAssetStore context")
     }
 }

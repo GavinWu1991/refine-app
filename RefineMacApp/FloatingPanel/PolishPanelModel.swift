@@ -15,6 +15,32 @@ enum TranslationPhase: Equatable {
     case failed(String)
 }
 
+enum RichPreviewDisplayMode: String, Sendable, Equatable, CaseIterable {
+    case formatted
+    case diff
+
+    var title: String {
+        switch self {
+        case .formatted: return "排版预览"
+        case .diff: return "词级 Diff"
+        }
+    }
+}
+
+struct RichPolishSessionState {
+    var originalDocument: RichDocumentIR
+    var assetContextID: String
+    var previewMode: RichPreviewDisplayMode = .formatted
+    var integrityResultByStyleID: [String: RichIntegrityResult] = [:]
+    var editableDocumentByStyleID: [String: RichDocumentIR] = [:]
+    var isInlineEditing: Bool = false
+    var pendingAttachmentDeleteID: String?
+    var zoomedAttachmentID: String?
+    var redactedOriginalDocument: RichDocumentIR?
+    var redactionMap: SessionRedactionMap = .empty
+    var encodedOutboundMarkup: String?
+}
+
 /// What the panel is showing right now, apart from the per-style tab sessions.
 enum PanelPhase: Equatable {
     /// Nothing started yet (draft mode, or a draft waiting for the user to press 润色).
@@ -133,6 +159,7 @@ final class PolishPanelModel {
 
     /// Active in-memory redaction state for the current session; destroyed immediately on cancel/dismiss/adopt.
     private(set) var sessionRedaction: RedactionResult?
+    private(set) var richSession: RichPolishSessionState?
     private var streamingDisplayBuffers: [String: RedactionStreamDisplayBuffer] = [:]
     private var streamingDisplay: [String: RedactionDisplayText] = [:]
     private(set) var missingPlaceholdersByStyleID: [String: [String]] = [:]
@@ -411,6 +438,7 @@ final class PolishPanelModel {
     ) {
         cancelSession()
         cancelTranslation()
+        clearRichSession()
         panelMode = .polish
         adoptTask?.cancel()
         adoptTask = nil
@@ -457,11 +485,20 @@ final class PolishPanelModel {
             preferredStyleID: preferredStyleID,
             sourceText: selection.text
         )
+        if let richDoc = selection.richDocument {
+            richSession = RichPolishSessionState(
+                originalDocument: richDoc,
+                assetContextID: selection.richAssetContextID ?? ""
+            )
+        }
         provider = nil
         message = nil
         phase = .idle
 
-        if preferSyntaxFix && selection.isWhitespaceOnly {
+        if let richDoc = selection.richDocument, !richDoc.hasPolishableText {
+            phase = .idle
+            message = "选区仅包含图片或附件，没有可润色的文字。"
+        } else if preferSyntaxFix && selection.isWhitespaceOnly {
             phase = .running
             syntaxFixCleanNotice = true
             message = Self.syntaxFixCleanMessage
@@ -573,6 +610,36 @@ final class PolishPanelModel {
             targetStyleID = coordinator.startSelectionSession(sessionID: id, sourceText: source)
         }
 
+        if var rich = richSession {
+            sessionRedaction = nil
+            let docToSend: RichDocumentIR
+            if !isFastLoopLocalLoopback && privacyPrefs.isEnabled {
+                let redacted = RichRedactionBridge.redact(
+                    rich.originalDocument,
+                    engine: redactionEngine,
+                    preferences: privacyPrefs,
+                    customRules: compiled
+                )
+                rich.redactedOriginalDocument = redacted.document
+                rich.redactionMap = redacted.map
+                docToSend = redacted.document
+            } else {
+                rich.redactedOriginalDocument = nil
+                rich.redactionMap = .empty
+                docToSend = rich.originalDocument
+            }
+            let markup = RichMarkupCodec.encode(docToSend)
+            rich.encodedOutboundMarkup = markup
+            richSession = rich
+            startStream(
+                for: targetStyleID,
+                sessionID: id,
+                source: markup,
+                credentials: ready
+            )
+            return
+        }
+
         if isFastLoopLocalLoopback || !privacyPrefs.isEnabled {
             sessionRedaction = nil
             startStream(
@@ -656,7 +723,8 @@ final class PolishPanelModel {
         missingPlaceholdersByStyleID.removeValue(forKey: styleID)
         tabUsageReadouts.removeValue(forKey: styleID)
         usageEventIDsByStyleID.removeValue(forKey: styleID)
-        let outboundSource = sessionRedaction?.redactedText ?? source
+        let isRich = richSession != nil
+        let outboundSource = isRich ? (richSession?.encodedOutboundMarkup ?? source) : (sessionRedaction?.redactedText ?? source)
         let voiceProfileSummary = styleID == PolishStyleID.syntaxFix ? nil : voiceProfileSummaryProvider()
         let allowsSkip = allowsSkip(for: tab.style)
         if allowsSkip {
@@ -671,7 +739,8 @@ final class PolishPanelModel {
             source: outboundSource,
             targetLocaleOverride: nil,
             voiceProfileSummary: voiceProfileSummary,
-            allowsSkip: allowsSkip
+            allowsSkip: allowsSkip,
+            richTextMode: isRich
         )
         promptVersionByStyleID[styleID] = StylePromptComposer.promptVersion(allowsSkip: allowsSkip)
         activeTelemetryByStyleID[styleID] = ActiveTabTelemetry(
@@ -691,6 +760,7 @@ final class PolishPanelModel {
             sourceText: outboundSource,
             voiceProfileSummary: voiceProfileSummary,
             allowsSkip: allowsSkip,
+            richTextMode: isRich,
             accelerationMode: accelerationMode,
             credentials: ready,
             style: tab.style,
@@ -885,6 +955,19 @@ final class PolishPanelModel {
         }
         let chosen = ready.provider
 
+        if let rich = richSession {
+            let integrity = rich.integrityResultByStyleID[styleID]
+            let editableDoc = rich.editableDocumentByStyleID[styleID] ?? integrity?.document
+            if !copyOnly, let integrity, !integrity.isValid {
+                message = "非文本内容完整性校验未通过，已阻止覆盖原富文本。请手工修正或选择「仅复制纯文本」。"
+                return
+            }
+            if !copyOnly, editableDoc == nil {
+                message = "富文本结果尚未校验完成，请稍候或选择「仅复制纯文本」。"
+                return
+            }
+        }
+
         let redaction = sessionRedaction
         let finalUserText: String
         if let redaction, redaction.hasRedactions {
@@ -973,9 +1056,49 @@ final class PolishPanelModel {
         activeAdoptToken = token
         message = nil
 
+        let richAssetContextID = richSession?.assetContextID
+        let richFinalDoc: RichDocumentIR? = richSession.flatMap { rich in
+            rich.editableDocumentByStyleID[styleID] ?? rich.integrityResultByStyleID[styleID]?.document
+        }
+        let richPayload: RichPasteboardPayload? = (!copyOnly && richFinalDoc != nil)
+            ? RichPasteboardCodec.encodeToPasteboardPayload(
+                document: richFinalDoc!,
+                context: richAssetContextID.flatMap { RichAssetStore.shared.context(id: $0) }
+            )
+            : nil
+        let effectiveHistorySource = richSession?.originalDocument.plainTextSummary ?? historySourceText
+        let effectiveHistoryPolished = richFinalDoc?.plainTextSummary ?? historyPolishedText
+        let richPlainCopyText = richFinalDoc?.plainTextSummary ?? finalUserText
+
         adoptTask = Task { [weak self, replacer, copyText, records, onAdopted] in
             let result: AdoptionResult
-            if replaceInSource {
+            if let richPayload {
+                if replaceInSource {
+                    let outcome = await replacer.replaceRichSelection(
+                        payload: richPayload,
+                        originalPlainText: effectiveHistorySource,
+                        anchorID: anchorID,
+                        bundleIdentifier: bundle,
+                        route: route
+                    )
+                    switch outcome {
+                    case .replaced:
+                        result = .done(toast: .replaced, recordedText: effectiveHistoryPolished, accessibilityDenied: false)
+                    case .fallbackCopied:
+                        result = .done(toast: .richCopiedReplaceFallback, recordedText: effectiveHistoryPolished, accessibilityDenied: false)
+                    case .failed(let failure):
+                        PasteboardGuard.copyRichToClipboard(payload: richPayload)
+                        result = .done(
+                            toast: .richCopiedReplaceFallback,
+                            recordedText: effectiveHistoryPolished,
+                            accessibilityDenied: failure == .accessibilityDenied
+                        )
+                    }
+                } else {
+                    await MainActor.run { PasteboardGuard.copyRichToClipboard(payload: richPayload) }
+                    result = .done(toast: .copied, recordedText: effectiveHistoryPolished, accessibilityDenied: false)
+                }
+            } else if replaceInSource {
                 let outcome = await replacer.replaceSelection(
                     text: framedText,
                     original: original,
@@ -985,23 +1108,24 @@ final class PolishPanelModel {
                 )
                 switch outcome {
                 case .replaced:
-                    result = .done(toast: .replaced, recordedText: historyPolishedText, accessibilityDenied: false)
+                    result = .done(toast: .replaced, recordedText: effectiveHistoryPolished, accessibilityDenied: false)
                 case .unconfirmed:
                     result = .unconfirmed
                 case .failed(let failure):
-                    copyText(finalUserText)
+                    copyText(richPlainCopyText)
                     result = .done(
                         toast: .copiedReplaceFallback,
-                        recordedText: historyPolishedText,
+                        recordedText: effectiveHistoryPolished,
                         accessibilityDenied: failure == .accessibilityDenied
                     )
                 }
             } else {
-                copyText(finalUserText)
-                result = .done(toast: .copied, recordedText: historyPolishedText, accessibilityDenied: false)
+                copyText(richPlainCopyText)
+                result = .done(toast: .copied, recordedText: effectiveHistoryPolished, accessibilityDenied: false)
             }
 
             guard let self else { return }
+            self.clearRichSession()
             defer {
                 if self.activeAdoptToken == token {
                     self.adoptTask = nil
@@ -1018,7 +1142,7 @@ final class PolishPanelModel {
             }
 
             var draft = PolishRecord.pendingDraft(
-                sourceText: historySourceText,
+                sourceText: effectiveHistorySource,
                 polishedText: recordedText,
                 style: adoptedStyle,
                 targetLocale: nil,
@@ -1080,6 +1204,7 @@ final class PolishPanelModel {
         activeAdoptToken = nil
         cancelSession()
         cancelTranslation()
+        clearRichSession()
         clearAnchor()
     }
 
@@ -1788,6 +1913,7 @@ final class PolishPanelModel {
             }
             if !wasCompleted, coordinator.tabsByStyleID[event.styleID]?.status == .completed {
                 analyze(styleID: event.styleID)
+                verifyRichCompletion(for: event.styleID)
             }
         }
         notifyCompactSizeIfNeeded()
@@ -1990,6 +2116,155 @@ final class PolishPanelModel {
 
     private static func client(for wireProtocol: ProviderProtocol) -> any PolishStreaming {
         ParallelChunkedPolishClient(base: AnthropicClient.make(wireProtocol: wireProtocol))
+    }
+
+    // MARK: - Rich Text Session Helpers
+
+    var isRichSession: Bool {
+        richSession != nil
+    }
+
+    var richLockedBadgeText: String? {
+        guard let doc = richSession?.originalDocument else { return nil }
+        let attCount = doc.attachmentCount
+        let linkCount = doc.linkCount
+        if attCount > 0 && linkCount > 0 {
+            return "含 \(attCount) 个附件 · \(linkCount) 个链接已锁定"
+        } else if attCount > 0 {
+            return "含 \(attCount) 个附件已锁定"
+        } else if linkCount > 0 {
+            return "含 \(linkCount) 个链接已锁定"
+        }
+        return "富文本排版"
+    }
+
+    var activeRichIntegrityResult: RichIntegrityResult? {
+        richSession?.integrityResultByStyleID[selectedStyleID]
+    }
+
+    var activeRichDocument: RichDocumentIR? {
+        guard let rich = richSession else { return nil }
+        return rich.editableDocumentByStyleID[selectedStyleID]
+            ?? rich.integrityResultByStyleID[selectedStyleID]?.document
+    }
+
+    var activeRichDiffSegments: [RichDiffSegment] {
+        guard let rich = richSession,
+              let polished = activeRichDocument
+        else { return [] }
+        return RichDiffEngine.diff(original: rich.originalDocument, polished: polished)
+    }
+
+    func richAttachmentThumbnailData(for anchorID: String) -> Data? {
+        guard let contextID = richSession?.assetContextID,
+              let payload = RichAssetStore.shared.context(id: contextID)?.attachments[anchorID]
+        else { return nil }
+        return payload.thumbnailData ?? payload.rawData
+    }
+
+    func richAttachmentFullData(for anchorID: String) -> Data? {
+        guard let contextID = richSession?.assetContextID,
+              let payload = RichAssetStore.shared.context(id: contextID)?.attachments[anchorID]
+        else { return nil }
+        return payload.rawData ?? payload.thumbnailData
+    }
+
+    func setRichPreviewMode(_ mode: RichPreviewDisplayMode) {
+        richSession?.previewMode = mode
+    }
+
+    func setRichInlineEditing(_ editing: Bool) {
+        richSession?.isInlineEditing = editing
+    }
+
+    func updateRichInlineBlockText(blockIndex: Int, newText: String) {
+        guard var rich = richSession,
+              var doc = rich.editableDocumentByStyleID[selectedStyleID]
+                  ?? rich.integrityResultByStyleID[selectedStyleID]?.document,
+              blockIndex >= 0,
+              blockIndex < doc.blocks.count
+        else { return }
+
+        let oldSpans = doc.blocks[blockIndex].spans
+        let preservedNonText = oldSpans.filter {
+            switch $0 {
+            case .attachment, .link: return true
+            case .text: return false
+            }
+        }
+        var updatedSpans: [RichSpan] = []
+        if !newText.isEmpty {
+            updatedSpans.append(.text(newText, styles: []))
+        }
+        updatedSpans.append(contentsOf: preservedNonText)
+        doc.blocks[blockIndex].spans = updatedSpans
+        rich.editableDocumentByStyleID[selectedStyleID] = doc
+        richSession = rich
+    }
+
+    func requestDeleteRichAttachment(_ anchorID: String) {
+        richSession?.pendingAttachmentDeleteID = anchorID
+    }
+
+    func confirmDeleteRichAttachment() {
+        guard var rich = richSession,
+              let targetID = rich.pendingAttachmentDeleteID,
+              let currentDoc = rich.editableDocumentByStyleID[selectedStyleID]
+                  ?? rich.integrityResultByStyleID[selectedStyleID]?.document
+        else {
+            richSession?.pendingAttachmentDeleteID = nil
+            return
+        }
+        rich.editableDocumentByStyleID[selectedStyleID] = currentDoc.removingAttachment(id: targetID)
+        rich.pendingAttachmentDeleteID = nil
+        richSession = rich
+    }
+
+    func cancelDeleteRichAttachment() {
+        richSession?.pendingAttachmentDeleteID = nil
+    }
+
+    func openRichAttachmentZoom(_ anchorID: String) {
+        richSession?.zoomedAttachmentID = anchorID
+    }
+
+    func closeRichAttachmentZoom() {
+        richSession?.zoomedAttachmentID = nil
+    }
+
+    private func clearRichSession() {
+        if let contextID = richSession?.assetContextID, !contextID.isEmpty {
+            RichAssetStore.shared.remove(id: contextID)
+        }
+        richSession = nil
+    }
+
+    private func verifyRichCompletion(for styleID: String) {
+        guard var rich = richSession,
+              let tab = coordinator.tabsByStyleID[styleID],
+              tab.status == .completed
+        else { return }
+
+        let rawMarkup = tab.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalForVerify = rich.redactedOriginalDocument ?? rich.originalDocument
+        var result = RichIntegrityVerifier.verify(original: originalForVerify, candidateMarkup: rawMarkup)
+
+        if case let .valid(verifiedDoc) = result, !rich.redactionMap.isEmpty {
+            switch RichRedactionBridge.restore(verifiedDoc, engine: redactionEngine, using: rich.redactionMap) {
+            case let .restored(restoredDoc):
+                result = .valid(restoredDoc)
+            case let .incompletePlaceholders(missing, _):
+                result = .invalid(missing.map { .missingProtectedSpan(span: $0) })
+            }
+        }
+
+        rich.integrityResultByStyleID[styleID] = result
+        if case let .valid(doc) = result {
+            rich.editableDocumentByStyleID[styleID] = doc
+        } else if !result.isValid {
+            message = "部分图片、附件或链接锚点未完整保留，已阻止覆盖原富文本。"
+        }
+        richSession = rich
     }
 }
 
