@@ -96,7 +96,10 @@ public enum RichRedactionBridge {
             }
             return .restored(restoredDoc)
         case let .incompletePlaceholders(missing, _):
-            return .incompletePlaceholders(missing: missing, safeRedactedDocument: document)
+            let sanitizedDoc = replaceTextSegments(in: document) { segment in
+                engine.maskedDisplayText(from: segment, using: map)
+            }
+            return .incompletePlaceholders(missing: missing, safeRedactedDocument: sanitizedDoc)
         }
     }
 

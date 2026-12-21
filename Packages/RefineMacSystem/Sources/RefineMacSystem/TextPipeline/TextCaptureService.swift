@@ -269,10 +269,33 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             return AXOutcome(kind: .secure, text: "", frame: nil, pid: resolvedPID, anchorID: nil)
         }
         var selected: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(activeElement, kAXSelectedTextAttribute as CFString, &selected)
-        let text = status == .success ? (selected as? String ?? "") : ""
+        var status = AXUIElementCopyAttributeValue(activeElement, kAXSelectedTextAttribute as CFString, &selected)
+        var text = status == .success ? (selected as? String ?? "") : ""
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let probed = probeEditableDescendant(from: activeElement) {
+            activeElement = probed.element
+            AXUIElementSetMessagingTimeout(activeElement, 0.4)
+            if role(of: activeElement) == "AXSecureTextField" || subrole(of: activeElement) == "AXSecureTextField" {
+                return AXOutcome(kind: .secure, text: "", frame: nil, pid: resolvedPID, anchorID: nil)
+            }
+            if !probed.selectedText.isEmpty {
+                text = probed.selectedText
+                status = .success
+            } else {
+                var probedSelected: CFTypeRef?
+                status = AXUIElementCopyAttributeValue(activeElement, kAXSelectedTextAttribute as CFString, &probedSelected)
+                text = status == .success ? (probedSelected as? String ?? "") : ""
+            }
+        }
         let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let contextSnapshot = selectionContext(of: activeElement)
+        let frames = boundsAndFieldFrame(of: activeElement)
+        let fingerprint = SoftAnchorFingerprint(
+            pid: resolvedPID ?? 0,
+            role: role(of: activeElement),
+            subrole: subrole(of: activeElement),
+            fieldFrame: frames.fieldFrame ?? frames.frame
+        )
         // The anchor lets replacement check later that this is still the same element and selection.
         let anchorID = resolvedPID.map {
             CaptureAnchorStore.shared.register(
@@ -282,10 +305,10 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
                 selectedRange: contextSnapshot.range,
                 surroundingPrefix: contextSnapshot.prefix,
                 surroundingSuffix: contextSnapshot.suffix,
-                valueUTF16Length: contextSnapshot.valueUTF16Length
+                valueUTF16Length: contextSnapshot.valueUTF16Length,
+                fingerprint: fingerprint
             )
         }
-        let frames = boundsAndFieldFrame(of: activeElement)
         if blank {
             return AXOutcome(
                 kind: .empty,
@@ -327,6 +350,56 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.02)
         }
         return true
+    }
+
+    private static func probeEditableDescendant(from root: AXUIElement) -> (element: AXUIElement, selectedText: String)? {
+        let containerRoles: Set<String> = ["AXWebArea", "AXGroup", "AXScrollArea"]
+        guard let rootRole = role(of: root), containerRoles.contains(rootRole) else {
+            return nil
+        }
+        let maxDepth = 4
+        let maxChildrenPerLevel = 24
+        let maxVisitedNodes = 40
+        var visited = 0
+        var queue: [(element: AXUIElement, depth: Int)] = [(root, 0)]
+        var head = 0
+
+        while head < queue.count, visited < maxVisitedNodes {
+            let current = queue[head]
+            head += 1
+            if current.depth > 0 {
+                AXUIElementSetMessagingTimeout(current.element, 0.4)
+                let nodeRole = role(of: current.element)
+                let nodeSubrole = subrole(of: current.element)
+                if nodeRole == "AXSecureTextField" || nodeSubrole == "AXSecureTextField" {
+                    continue
+                }
+                var selectedRef: CFTypeRef?
+                let selectedStatus = AXUIElementCopyAttributeValue(
+                    current.element,
+                    kAXSelectedTextAttribute as CFString,
+                    &selectedRef
+                )
+                if selectedStatus == .cannotComplete {
+                    return nil
+                }
+                let selectedText = selectedStatus == .success ? (selectedRef as? String ?? "") : ""
+                if !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return (current.element, selectedText)
+                }
+                if nodeRole == "AXTextArea" || nodeRole == "AXTextField" {
+                    return (current.element, "")
+                }
+            }
+            guard current.depth < maxDepth else { continue }
+            let children = axChildren(current.element).prefix(maxChildrenPerLevel)
+            for child in children {
+                visited += 1
+                if visited > maxVisitedNodes { break }
+                queue.append((child, current.depth + 1))
+            }
+        }
+        return nil
     }
 
     private static func axChildren(_ element: AXUIElement) -> [AXUIElement] {

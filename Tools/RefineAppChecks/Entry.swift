@@ -394,7 +394,7 @@ enum RefineAppChecks {
         model2.copySelectedRedacted()
         let copiedDone = await waitUntil { copiedRedacted.count == 1 }
         expect(copiedDone, "redacted copy writes to clipboard")
-        expect(!copiedRedacted[0].contains("secret999") && !copiedRedacted[0].contains("spec.md"), "redacted copy never leaks raw URL or path")
+        expect(!copiedRedacted[0].contains("secret999") && !copiedRedacted[0].contains("spec.md") && !copiedRedacted[0].contains("{{"), "redacted copy never leaks raw URL, path, or internal placeholders")
     }
 
     private static func onDeviceThreeMechanismRecognitionAndFallback() async {

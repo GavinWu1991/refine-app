@@ -82,7 +82,7 @@ private final class HoverTipHitView: NSView {
 }
 
 @MainActor
-private final class HoverTipWindow {
+final class HoverTipWindow {
     static let shared = HoverTipWindow()
 
     private let panel: NSPanel
@@ -91,7 +91,10 @@ private final class HoverTipWindow {
     private let label: NSTextField
     private var task: Task<Void, Never>?
     private var transparencyObserver: NSObjectProtocol?
+    private var appObserver: NSObjectProtocol?
+    private var windowObservers: [NSObjectProtocol] = []
     private weak var owner: NSView?
+    private weak var ownerWindow: NSWindow?
 
     private init() {
         let effect = NSVisualEffectView()
@@ -155,12 +158,22 @@ private final class HoverTipWindow {
                 self?.applyTransparency()
             }
         }
+        appObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.cancel()
+            }
+        }
         applyTransparency()
     }
 
     func schedule(text: String, anchor: NSRect, owner: NSView) {
         task?.cancel()
         self.owner = owner
+        observeWindow(owner.window)
         task = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
@@ -183,14 +196,54 @@ private final class HoverTipWindow {
         cancel()
     }
 
+    func dismiss() {
+        cancel()
+    }
+
+    private func observeWindow(_ window: NSWindow?) {
+        if ownerWindow === window && !windowObservers.isEmpty { return }
+        clearWindowObservers()
+        ownerWindow = window
+        guard let window else { return }
+        let names: [Notification.Name] = [
+            NSWindow.willCloseNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.didResignMainNotification,
+        ]
+        windowObservers = names.map { name in
+            NotificationCenter.default.addObserver(
+                forName: name,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.cancel()
+                }
+            }
+        }
+    }
+
+    private func clearWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+        ownerWindow = nil
+    }
+
     private func cancel() {
         task?.cancel()
         task = nil
         owner = nil
+        clearWindowObservers()
         panel.orderOut(nil)
     }
 
     private func show(text: String, anchor: NSRect) {
+        guard let owner, let window = owner.window, window.isVisible else {
+            cancel()
+            return
+        }
         applyTransparency()
         label.stringValue = text
         label.preferredMaxLayoutWidth = 260

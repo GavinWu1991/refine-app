@@ -972,7 +972,7 @@ final class PolishPanelModel {
         let finalUserText: String
         if let redaction, redaction.hasRedactions {
             if copyRedacted {
-                finalUserText = rawBody
+                finalUserText = redactionEngine.maskedDisplayText(from: rawBody, using: redaction.map)
             } else {
                 switch redactionEngine.restore(rawBody, using: redaction.map) {
                 case .restored(let restored):

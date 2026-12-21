@@ -154,35 +154,20 @@ final class MicroToastPanel: NSPanel {
     }
 
     private func place(anchor: CandidateAnchorKind, width: CGFloat, height: CGFloat) {
-        guard let primary = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.screens.first else {
+        let descriptors = FloatingPanel.screenDescriptors()
+        guard !descriptors.isEmpty else {
             center()
             return
         }
-        let primaryHeight = Double(primary.frame.height)
-        let targetScreen: NSScreen
-        switch anchor {
-        case .selection(let axFrame), .field(let axFrame):
-            let appKitRect = CandidateAnchor.appKitRect(from: axFrame, primaryScreenHeight: primaryHeight)
-            let point = NSPoint(x: appKitRect.x, y: appKitRect.y)
-            targetScreen = NSScreen.screens.first { $0.frame.contains(point) } ?? primary
-        case .pointer(let x, let y):
-            let point = NSPoint(x: x, y: y)
-            targetScreen = NSScreen.screens.first { $0.frame.contains(point) } ?? primary
-        }
-        let visible = targetScreen.visibleFrame
-        let placement = CandidateAnchor.place(
+        let mouse = NSEvent.mouseLocation
+        let result = CandidateAnchor.placeAcrossScreens(
             anchor: anchor,
+            pointerFallback: (Double(mouse.x), Double(mouse.y)),
             panelWidth: Double(width),
             panelHeight: Double(height),
-            primaryScreenHeight: primaryHeight,
-            visibleFrame: CandidateRect(
-                x: Double(visible.minX),
-                y: Double(visible.minY),
-                width: Double(visible.width),
-                height: Double(visible.height)
-            )
+            screens: descriptors
         )
-        setFrameOrigin(NSPoint(x: placement.x, y: placement.y))
+        setFrameOrigin(NSPoint(x: result.placement.x, y: result.placement.y))
     }
 }
 

@@ -161,6 +161,7 @@ private final class UnownedBox {
 
     /// Esc and the close button end here. The session is cancelled first; no toast is shown.
     func dismiss() {
+        HoverTipWindow.shared.dismiss()
         owner?.cancelConnectionWarmup()
         model.cancelAndDismiss()
         panel.orderOut(nil)
@@ -169,6 +170,7 @@ private final class UnownedBox {
 
     /// Successful adoption ends here: hide candidate panel first, then show the 1s micro toast at the anchor.
     func dismissWithToast(_ toast: MicroToastMessage, at anchor: CandidateAnchorKind) {
+        HoverTipWindow.shared.dismiss()
         owner?.cancelConnectionWarmup()
         panel.orderOut(nil)
         monitor.setEnabled(false)
