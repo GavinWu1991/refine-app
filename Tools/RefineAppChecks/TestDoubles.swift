@@ -9,6 +9,37 @@ func expect(_ condition: Bool, _ message: String) {
     }
 }
 
+final class TestAPIKeyStore: APIKeyStore, @unchecked Sendable {
+    private var storage: [ProviderPresetID: String] = [:]
+    func load(provider: ProviderPresetID) throws -> String? { storage[provider] }
+    func save(key: String, provider: ProviderPresetID) throws { storage[provider] = key }
+    func delete(provider: ProviderPresetID) throws { storage.removeValue(forKey: provider) }
+}
+
+final class CustomEndpointModelsProtocol: URLProtocol, @unchecked Sendable {
+    static let baseURL = "https://custom.example.com/openai/v1"
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+              url.absoluteString == "\(Self.baseURL)/models",
+              request.httpMethod == "GET",
+              let authorization = request.value(forHTTPHeaderField: "Authorization"),
+              ["Bearer opaque-test-key", "Bearer sk-proj-test-key"].contains(authorization) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"data":[{"id":"custom-deployment"}]}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 final class FakePolishStream: PolishStreaming, @unchecked Sendable {
     enum Behavior: Sendable {
         case success(chunks: [String], chunkDelayMs: UInt64 = 0, truncated: Bool = false)

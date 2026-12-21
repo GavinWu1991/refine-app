@@ -27,6 +27,7 @@ enum RefineAppChecks {
         await polishSpeedAccelerationEndToEnd()
         await remoteUpdatesCatalogPricingEndToEnd()
         await multiCustomProvidersEndToEnd()
+        await customEndpointSaveChecks()
         await onboardingWizardEndToEnd()
         await inputMonitoringEliminationChecks()
         print("RefineApp checks passed")
@@ -1625,19 +1626,45 @@ enum RefineAppChecks {
         }
     }
 
-    private static func onboardingWizardEndToEnd() async {
-        final class WizardKeyStore: APIKeyStore, @unchecked Sendable {
-            private var storage: [String: String] = [:]
-            func load(provider: ProviderPresetID) throws -> String? { storage[provider.rawValue] }
-            func save(key: String, provider: ProviderPresetID) throws { storage[provider.rawValue] = key }
-            func delete(provider: ProviderPresetID) throws { storage.removeValue(forKey: provider.rawValue) }
-        }
+    private static func customEndpointSaveChecks() async {
+        let suiteName = "com.refine.mac.tests.custom-endpoint.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CustomEndpointModelsProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let keys = TestAPIKeyStore()
+        let prefs = UserDefaultsProviderPreferences(defaults: defaults)
+        let model = KeySetupModel(store: keys, preferences: prefs, probe: ConnectivityProbe(session: session))
+        model.selectProvider(.customOpenAI)
+        model.baseURL = CustomEndpointModelsProtocol.baseURL
+        model.modelName = "custom-deployment"
+
+        model.draftKey = "opaque-test-key"
+        await model.fetchModelsForCurrentProvider()
+        expect(model.discoveredModels == ["custom-deployment"], "model discovery accepts a custom key")
+        await model.save(useQuickSetup: true)
+        expect((try? keys.load(provider: .customOpenAI)) == nil, "quick setup still requires a cloud selection for an unknown key")
+
+        for key in ["opaque-test-key", "sk-proj-test-key"] {
+            model.draftKey = key
+            await model.save()
+            expect(model.provider == .customOpenAI, "explicit save keeps the selected provider")
+            expect((try? keys.load(provider: .customOpenAI)) == key, "explicit save stores the key for the custom endpoint")
+            expect(prefs.baseURL(for: .customOpenAI) == CustomEndpointModelsProtocol.baseURL, "explicit save keeps the endpoint URL")
+            expect(prefs.model(for: .customOpenAI) == "custom-deployment", "explicit save keeps the deployment name")
+            expect(model.status == .accepted, "explicit save probes the custom endpoint with its key")
+        }
+    }
+
+    private static func onboardingWizardEndToEnd() async {
         let suiteName = "com.refine.mac.tests.038.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let keys = WizardKeyStore()
+        let keys = TestAPIKeyStore()
         let prefs = UserDefaultsProviderPreferences(defaults: defaults)
 
         // 1. Fresh launch: neither permission nor model ready -> opens at .accessibility

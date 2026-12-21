@@ -63,7 +63,7 @@ final class KeySetupModel {
     private let capabilityCache: any StructuredOutputCapabilityCaching
     let registry: ProviderRegistryModel?
     private let customProviders: (any CustomProviderRepository)?
-    private let probe = ConnectivityProbe()
+    private let probe: ConnectivityProbe
     private var probeTask: Task<ConnectivityProbeResult, Never>?
     private var probeToken: UUID?
     let shortcuts = ShortcutRecorderModel(slot: .polish)
@@ -83,13 +83,15 @@ final class KeySetupModel {
         preferences: UserDefaultsProviderPreferences,
         capabilityCache: any StructuredOutputCapabilityCaching = InMemoryStructuredOutputCapabilityCache(),
         registry: ProviderRegistryModel? = nil,
-        customProviders: (any CustomProviderRepository)? = nil
+        customProviders: (any CustomProviderRepository)? = nil,
+        probe: ConnectivityProbe = ConnectivityProbe()
     ) {
         self.store = store
         self.preferences = preferences
         self.capabilityCache = capabilityCache
         self.registry = registry
         self.customProviders = customProviders
+        self.probe = probe
         loadRoutingFields()
         refreshProviderStates()
         if let activeID = activeFastTarget?.providerID {
@@ -787,12 +789,13 @@ final class KeySetupModel {
         persistRoutingChanges()
     }
 
-    func save() async {
+    func save(useQuickSetup: Bool = false) async {
         guard !isChecking else { return }
         let enteredKey = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let previousProvider = provider
         let previousPolicy = routingPolicy
-        if !enteredKey.isEmpty {
+        let applyQuickSetupToDraft = useQuickSetup && !enteredKey.isEmpty
+        if applyQuickSetupToDraft {
             switch applyQuickSetup(for: enteredKey) {
             case .rejected(let text):
                 setMessage(text, tone: .warning)
@@ -836,7 +839,7 @@ final class KeySetupModel {
             modelName = validated.model
             preferences.save(baseURL: validated.baseURLString, model: validated.model, provider: targetProvider)
             preferences.saveAllowUnauthenticatedRemote(allowUnauthenticatedRemote, for: targetProvider)
-            if !enteredKey.isEmpty {
+            if applyQuickSetupToDraft {
                 preferences.saveRoutingPolicy(routingPolicy)
             }
             preferences.saveConnectivity(.notChecked, at: Timestamp.string(), provider: targetProvider)
