@@ -1,9 +1,9 @@
 {
-  "version": "1.0.0-alpha.5",
-  "buildNumber": 5,
-  "pubDate": "2026-12-16T15:37:21Z",
-  "downloadUrl": "https://github.com/GavinWu1991/refine-app/releases/download/v1.0.0-alpha.5/Refine-v1.0.0-alpha.5-macOS.zip",
-  "sha256": "f8af5e0c0bc1a9d442fdc1d4571b70797b7ca6dc9ba7e2f8aae90dac775e0656",
+  "version": "1.1.0-alpha.1",
+  "buildNumber": 6,
+  "pubDate": "2026-12-26T03:01:17Z",
+  "downloadUrl": "https://github.com/GavinWu1991/refine-app/releases/download/v1.1.0-alpha.1/Refine-v1.1.0-alpha.1-macOS.zip",
+  "sha256": "23fb44f5755ae8fec3b0009bd0b408661a3d115194a1dc59dbbcd965a156f6c1",
   "minMacOSVersion": "14.0",
-  "releaseNotes": "(fix) 纠正错误的提示文本 (#3)\n\nSigned-off-by: Gavin <wghusw@163.com>\n"
+  "releaseNotes": "feat: web/Teams focus recovery, multi-display & tooltip fixes, redaction hardening, and rich-text diff highlights (#7)\n\n* feat(041): fix redaction leakage, multi-display placement, tooltip lifecycle, and web/Teams focus recovery\n\n* fix(rich-text): render diff highlights and sync diff mode in candidate panel\n"
 }
