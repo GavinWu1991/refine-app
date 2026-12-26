@@ -560,7 +560,7 @@ struct ModelSettingsView: View {
 
                 HStack(spacing: GlassMetrics.controlSpacing) {
                     Button(model.isChecking ? "测试中…" : "保存并测试") {
-                        Task { await model.save() }
+                        Task { await model.save(useQuickSetup: true) }
                     }
                     .buttonStyle(.glass)
                     .disabled(model.isChecking)
