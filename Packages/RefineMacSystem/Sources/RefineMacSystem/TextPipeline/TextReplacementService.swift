@@ -307,10 +307,7 @@ public struct TextReplacementService: TextReplacing, Sendable {
         if subroleResult.value == "AXSecureTextField" {
             return .failed(.secureField)
         }
-        guard CFEqual(element, anchor.element) else {
-            return .unconfirmed
-        }
-
+        let isElementEqual = CFEqual(element, anchor.element)
         let selectedResult = stringAttribute(kAXSelectedTextAttribute, of: element)
         if selectedResult.status == .cannotComplete {
             return .failed(.timedOut)
@@ -348,6 +345,35 @@ public struct TextReplacementService: TextReplacing, Sendable {
             surroundingSuffix: currentSuffix,
             valueUTF16Length: currentLength
         )
+
+        if !isElementEqual {
+            let candidateFingerprint = SoftAnchorFingerprint(
+                pid: anchor.pid,
+                bundleIdentifier: anchor.fingerprint.bundleIdentifier,
+                role: roleResult.value,
+                subrole: subroleResult.value,
+                fieldFrame: elementFrame(of: element)
+            )
+            let reconcile = SoftAnchorReconciler.evaluate(
+                anchor: anchor.fingerprint,
+                candidate: candidateFingerprint,
+                isElementEqual: false,
+                anchorSnapshot: anchor.snapshot,
+                currentSnapshot: currentSnapshot,
+                currentSelectedTextReadable: selectedResult.status == .success && selectedResult.value != nil
+            )
+            switch reconcile {
+            case .exact, .softMatched:
+                break
+            case .rejected(.secureInputActive):
+                return .failed(.secureField)
+            case .rejected(.timedOut):
+                return .failed(.timedOut)
+            case .rejected(.anchorNotFound), .rejected(.selectionDrifted):
+                return .unconfirmed
+            }
+        }
+
         let decision = SelectionDriftDetector.detect(
             captured: anchor.snapshot,
             current: currentSnapshot,
@@ -517,6 +543,24 @@ public struct TextReplacementService: TextReplacing, Sendable {
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         guard status == .success else { return (status, nil) }
         return (status, value as? String)
+    }
+
+    private static func elementFrame(of element: AXUIElement) -> SelectionFrame? {
+        var posRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let posRef, let sizeRef,
+              CFGetTypeID(posRef) == AXValueGetTypeID(),
+              CFGetTypeID(sizeRef) == AXValueGetTypeID()
+        else { return nil }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(posRef as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(sizeRef as! AXValue, .cgSize, &size),
+              size.width > 0, size.height > 0
+        else { return nil }
+        return SelectionFrame(x: origin.x, y: origin.y, width: size.width, height: size.height)
     }
 }
 

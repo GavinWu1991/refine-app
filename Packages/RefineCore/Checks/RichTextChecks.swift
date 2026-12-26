@@ -251,4 +251,49 @@ private func richDiffEngineKeepsLockedAttachments() {
         },
         "diff engine preserves locked attachment segment"
     )
+    expect(
+        segments.contains {
+            if case .wordChange(.insert) = $0 { return true }
+            return false
+        } && segments.contains {
+            if case .wordChange(.delete) = $0 { return true }
+            return false
+        },
+        "diff engine emits insert and delete highlights"
+    )
+
+    let insertsOnly = RichDiffEngine.apply(.insertsOnly, to: segments)
+    expect(
+        !insertsOnly.contains {
+            if case .wordChange(.delete) = $0 { return true }
+            return false
+        },
+        "insertsOnly drops deletions"
+    )
+    expect(
+        insertsOnly.contains {
+            if case .wordChange(.insert) = $0 { return true }
+            return false
+        } && insertsOnly.contains {
+            if case let .lockedAttachment(anchor) = $0 { return anchor.id == "A1" }
+            return false
+        },
+        "insertsOnly keeps insertions and locked attachments"
+    )
+
+    let clean = RichDiffEngine.apply(.clean, to: segments)
+    expect(
+        !clean.contains {
+            switch $0 {
+            case .wordChange(.insert), .wordChange(.delete), .wordChange(.move):
+                return true
+            default:
+                return false
+            }
+        } && clean.contains {
+            if case let .lockedAttachment(anchor) = $0 { return anchor.id == "A1" }
+            return false
+        },
+        "clean mode keeps only equal text and locked attachments"
+    )
 }

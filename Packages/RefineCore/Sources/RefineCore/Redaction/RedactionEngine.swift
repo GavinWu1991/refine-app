@@ -20,6 +20,25 @@ public struct RedactionDisplayText: Sendable, Equatable {
     }
 }
 
+public struct RedactionPlaceholderMatch: Sendable, Equatable {
+    public var range: Range<String.Index>
+    public var matchedText: String
+    public var canonicalKey: String
+    public var entry: SessionRedactionMap.Entry
+
+    public init(
+        range: Range<String.Index>,
+        matchedText: String,
+        canonicalKey: String,
+        entry: SessionRedactionMap.Entry
+    ) {
+        self.range = range
+        self.matchedText = matchedText
+        self.canonicalKey = canonicalKey
+        self.entry = entry
+    }
+}
+
 public enum RedactionRestoreOutcome: Sendable, Equatable {
     case restored(String)
     case incompletePlaceholders(missing: [String], safeRedactedText: String)
@@ -106,22 +125,26 @@ public struct RedactionEngine: Sendable {
     ) -> RedactionRestoreOutcome {
         guard !map.isEmpty else { return .restored(polishedRedactedText) }
 
+        let matches = Self.findPlaceholderMatches(in: polishedRedactedText, using: map)
+        var countsByKey: [String: Int] = [:]
+        for match in matches {
+            countsByKey[match.canonicalKey, default: 0] += 1
+        }
+
         var missing: [String] = []
         for (placeholder, entry) in map.entries.sorted(by: { $0.key < $1.key }) {
-            let found = countOccurrences(of: placeholder, in: polishedRedactedText)
+            let found = countsByKey[placeholder, default: 0]
             if found < entry.occurrenceCount {
                 missing.append(placeholder)
             }
         }
 
         if !missing.isEmpty {
-            return .incompletePlaceholders(missing: missing, safeRedactedText: polishedRedactedText)
+            let safeText = Self.replaceMatches(in: polishedRedactedText, matches: matches) { $0.entry.maskedDisplay }
+            return .incompletePlaceholders(missing: missing, safeRedactedText: safeText)
         }
 
-        var restored = polishedRedactedText
-        for (placeholder, entry) in map.entries {
-            restored = restored.replacingOccurrences(of: placeholder, with: entry.originalText)
-        }
+        let restored = Self.replaceMatches(in: polishedRedactedText, matches: matches) { $0.entry.originalText }
         return .restored(restored)
     }
 
@@ -134,21 +157,20 @@ public struct RedactionEngine: Sendable {
         preferences: RedactionPreferences = .default
     ) -> String {
         guard !map.isEmpty else { return redactedText }
-        var output = redactedText
-        for (placeholder, entry) in map.entries {
-            let replacement: String
+        let matches = Self.findPlaceholderMatches(in: redactedText, using: map)
+        guard !matches.isEmpty else { return redactedText }
+        return Self.replaceMatches(in: redactedText, matches: matches) { match in
+            let entry = match.entry
             if entry.isHighRisk {
-                replacement = entry.maskedDisplay
+                return entry.maskedDisplay
             } else if entry.category == .personName || entry.category == .organizationName || entry.category == .placeName {
-                replacement = entry.maskedDisplay
+                return entry.maskedDisplay
             } else if entry.category == .url || entry.category == .filePath {
-                replacement = preferences.allowPlainURLInHistory ? entry.originalText : entry.maskedDisplay
+                return preferences.allowPlainURLInHistory ? entry.originalText : entry.maskedDisplay
             } else {
-                replacement = entry.originalText
+                return entry.originalText
             }
-            output = output.replacingOccurrences(of: placeholder, with: replacement)
         }
-        return output
     }
 
     /// Screen text for the candidate panel. `.masked` matches `maskedDisplayText` and has no marks.
@@ -168,30 +190,24 @@ public struct RedactionEngine: Sendable {
             )
         }
 
-        var pieces: [(range: Range<String.Index>, replacement: String)] = []
-        for (placeholder, entry) in map.entries {
-            var search = redactedText.startIndex
-            while search < redactedText.endIndex,
-                  let found = redactedText.range(of: placeholder, range: search..<redactedText.endIndex) {
-                pieces.append((found, entry.originalText))
-                search = found.upperBound
-            }
+        let matches = Self.findPlaceholderMatches(in: redactedText, using: map)
+        guard !matches.isEmpty else {
+            return RedactionDisplayText(text: redactedText, markUTF16Ranges: [])
         }
-        pieces.sort { $0.range.lowerBound < $1.range.lowerBound }
 
         var output = ""
         var marks: [Range<Int>] = []
         var cursor = redactedText.startIndex
-        for piece in pieces {
-            if piece.range.lowerBound < cursor { continue }
-            output.append(contentsOf: redactedText[cursor..<piece.range.lowerBound])
+        for match in matches {
+            if match.range.lowerBound < cursor { continue }
+            output.append(contentsOf: redactedText[cursor..<match.range.lowerBound])
             let start = output.utf16.count
-            output.append(piece.replacement)
+            output.append(match.entry.originalText)
             let end = output.utf16.count
             if start < end {
                 marks.append(start..<end)
             }
-            cursor = piece.range.upperBound
+            cursor = match.range.upperBound
         }
         output.append(contentsOf: redactedText[cursor..<redactedText.endIndex])
         return RedactionDisplayText(text: output, markUTF16Ranges: marks)
@@ -217,10 +233,107 @@ public struct RedactionEngine: Sendable {
         using map: SessionRedactionMap
     ) -> String {
         guard !map.isEmpty else { return redactedText }
-        var output = redactedText
-        for (placeholder, entry) in map.entries {
-            output = output.replacingOccurrences(of: placeholder, with: entry.maskedDisplay)
+        let matches = Self.findPlaceholderMatches(in: redactedText, using: map)
+        guard !matches.isEmpty else { return redactedText }
+        return Self.replaceMatches(in: redactedText, matches: matches) { $0.entry.maskedDisplay }
+    }
+
+    static func canonicalPlaceholderKey(fromCandidateBody body: Substring) -> String? {
+        let trimmed = body.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        var normalized = ""
+        normalized.reserveCapacity(trimmed.count)
+        var previousWasSeparator = false
+        for ch in trimmed {
+            if ch.isASCII && (ch.isLetter || ch.isNumber) {
+                normalized.append(ch.uppercased())
+                previousWasSeparator = false
+            } else if ch == "_" || ch == " " || ch == "-" || ch == "\t" {
+                if !previousWasSeparator && !normalized.isEmpty {
+                    normalized.append("_")
+                    previousWasSeparator = true
+                }
+            } else {
+                return nil
+            }
         }
+        while normalized.last == "_" {
+            normalized.removeLast()
+        }
+        guard !normalized.isEmpty else { return nil }
+        return "{{\(normalized)}}"
+    }
+
+    static func findPlaceholderMatches(
+        in text: String,
+        using map: SessionRedactionMap
+    ) -> [RedactionPlaceholderMatch] {
+        guard !map.isEmpty, !text.isEmpty else { return [] }
+        let maxBodyLength = 64
+        var matches: [RedactionPlaceholderMatch] = []
+        var cursor = text.startIndex
+
+        while cursor < text.endIndex,
+              let openRange = text.range(of: "{{", range: cursor..<text.endIndex) {
+            let bodyStart = openRange.upperBound
+            var scan = bodyStart
+            var closedRange: Range<String.Index>?
+            var validChars = true
+            var steps = 0
+
+            while scan < text.endIndex && steps <= maxBodyLength {
+                if text[scan...].hasPrefix("}}") {
+                    closedRange = scan..<text.index(scan, offsetBy: 2)
+                    break
+                }
+                let ch = text[scan]
+                let allowed = ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == " " || ch == "-" || ch == "\t")
+                if !allowed {
+                    validChars = false
+                    break
+                }
+                scan = text.index(after: scan)
+                steps += 1
+            }
+
+            if validChars, let closedRange {
+                let body = text[bodyStart..<closedRange.lowerBound]
+                if let canonicalKey = canonicalPlaceholderKey(fromCandidateBody: body),
+                   let entry = map.entries[canonicalKey] {
+                    let fullRange = openRange.lowerBound..<closedRange.upperBound
+                    matches.append(RedactionPlaceholderMatch(
+                        range: fullRange,
+                        matchedText: String(text[fullRange]),
+                        canonicalKey: canonicalKey,
+                        entry: entry
+                    ))
+                    cursor = closedRange.upperBound
+                    continue
+                }
+            }
+
+            cursor = bodyStart
+        }
+
+        return matches
+    }
+
+    private static func replaceMatches(
+        in text: String,
+        matches: [RedactionPlaceholderMatch],
+        replacement: (RedactionPlaceholderMatch) -> String
+    ) -> String {
+        guard !matches.isEmpty else { return text }
+        var output = ""
+        output.reserveCapacity(text.count)
+        var cursor = text.startIndex
+        for match in matches {
+            if match.range.lowerBound < cursor { continue }
+            output.append(contentsOf: text[cursor..<match.range.lowerBound])
+            output.append(replacement(match))
+            cursor = match.range.upperBound
+        }
+        output.append(contentsOf: text[cursor..<text.endIndex])
         return output
     }
 

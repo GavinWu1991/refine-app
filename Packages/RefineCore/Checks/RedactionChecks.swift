@@ -17,6 +17,7 @@ func runRedactionChecks() {
     entropyAndFourLayerMergePrecedence()
     performanceBenchmarkUnder50ms()
     displayModesMarksAndReadingMask()
+    tolerantPlaceholderRestorationAndZeroLeakage()
 }
 
 private func tier1SecretsAreRedactedAndRestored() {
@@ -452,4 +453,40 @@ private func entropyAndFourLayerMergePrecedence() {
     let noNERResult = engine.redact(sample, preferences: noNER, customRules: compiled, externalSpans: externalSpans)
     expect(noNERResult.redactedText.contains("Matt") && noNERResult.redactedText.contains("Kingland Systems"), "enableSystemNER=false passes names")
     expect(!noNERResult.redactedText.contains("matt@kingland.example"), "M1 email stays redacted when M2 is off")
+}
+
+private func tolerantPlaceholderRestorationAndZeroLeakage() {
+    let engine = RedactionEngine()
+    var prefs = RedactionPreferences.default
+    prefs.emailMode = .redact
+    let apiKey = "sk-proj-1234567890abcdef1234"
+    let email = "alice@example.com"
+    let source = "Use \(apiKey), mail \(email), and keep {{customVar}}."
+    let result = engine.redact(source, preferences: prefs)
+
+    // Deformed placeholders (whitespace, lowercase, hyphen) still restore cleanly while unknown {{customVar}} is untouched.
+    let deformed = "Use {{ secret_api_key_1 }}, mail {{ pii email 1 }}, and keep {{customVar}}."
+    let restored = engine.restore(deformed, using: result.map)
+    expect(restored == .restored(source), "deformed placeholders restore to original without touching {{customVar}}")
+
+    // History sanitization replaces deformed placeholders with zero {{...}} leakage for session entries.
+    let history = engine.historySafeText(from: deformed, using: result.map, preferences: prefs)
+    expect(!history.contains("{{ secret_api_key_1 }}") && !history.contains("{{ pii email 1 }}"), "historySafeText removes deformed placeholders")
+    expect(!history.contains(apiKey) && history.contains("{{customVar}}"), "historySafeText masks high-risk key and keeps {{customVar}}")
+
+    // Partial placeholder loss still sanitizes remaining placeholders in safeRedactedText.
+    let partial = "Use {{ secret_api_key_1 }} only."
+    if case .incompletePlaceholders(let missing, let safeText) = engine.restore(partial, using: result.map) {
+        expect(missing == ["{{PII_EMAIL_1}}"], "missing email placeholder reported")
+        expect(!safeText.contains("{{"), "safeRedactedText never leaks internal placeholders")
+    } else {
+        expect(false, "partial placeholder loss must return .incompletePlaceholders")
+    }
+
+    // Streaming display buffer handles deformed placeholders across chunk boundaries.
+    var streamBuffer = RedactionStreamDisplayBuffer(map: result.map, mode: .original)
+    let part1 = streamBuffer.append("Use {{ secret_")
+    let part2 = streamBuffer.append("api_key 1 }}!")
+    let combined = part1.text + part2.text + streamBuffer.finish().text
+    expect(combined == "Use \(apiKey)!", "stream buffer resolves deformed placeholder")
 }

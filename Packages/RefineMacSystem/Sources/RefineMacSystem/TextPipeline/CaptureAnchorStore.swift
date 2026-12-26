@@ -23,6 +23,7 @@ public final class CaptureAnchorStore: @unchecked Sendable {
         let surroundingPrefix: String?
         let surroundingSuffix: String?
         let valueUTF16Length: Int?
+        let fingerprint: SoftAnchorFingerprint
 
         var snapshot: SelectionAnchorSnapshot {
             SelectionAnchorSnapshot(
@@ -49,7 +50,8 @@ public final class CaptureAnchorStore: @unchecked Sendable {
         selectedRange: CFRange? = nil,
         surroundingPrefix: String? = nil,
         surroundingSuffix: String? = nil,
-        valueUTF16Length: Int? = nil
+        valueUTF16Length: Int? = nil,
+        fingerprint: SoftAnchorFingerprint? = nil
     ) -> String {
         let id = UUID().uuidString.lowercased()
         lock.lock()
@@ -63,7 +65,8 @@ public final class CaptureAnchorStore: @unchecked Sendable {
             selectedRange: selectedRange,
             surroundingPrefix: surroundingPrefix,
             surroundingSuffix: surroundingSuffix,
-            valueUTF16Length: valueUTF16Length
+            valueUTF16Length: valueUTF16Length,
+            fingerprint: fingerprint ?? SoftAnchorFingerprint(pid: pid)
         )
         return id
     }

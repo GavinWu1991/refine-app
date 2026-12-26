@@ -488,7 +488,8 @@ final class PolishPanelModel {
         if let richDoc = selection.richDocument {
             richSession = RichPolishSessionState(
                 originalDocument: richDoc,
-                assetContextID: selection.richAssetContextID ?? ""
+                assetContextID: selection.richAssetContextID ?? "",
+                previewMode: diffMode == .clean ? .formatted : .diff
             )
         }
         provider = nil
@@ -825,6 +826,12 @@ final class PolishPanelModel {
             return
         }
         diffMode = diffMode.next
+        if richSession != nil {
+            richSession?.previewMode = diffMode == .clean ? .formatted : .diff
+            if diffMode != .clean {
+                richSession?.isInlineEditing = false
+            }
+        }
         notifyCompactSizeIfNeeded()
     }
 
@@ -972,7 +979,7 @@ final class PolishPanelModel {
         let finalUserText: String
         if let redaction, redaction.hasRedactions {
             if copyRedacted {
-                finalUserText = rawBody
+                finalUserText = redactionEngine.maskedDisplayText(from: rawBody, using: redaction.map)
             } else {
                 switch redactionEngine.restore(rawBody, using: redaction.map) {
                 case .restored(let restored):
@@ -1924,7 +1931,19 @@ final class PolishPanelModel {
         let tab = selectedTab
         let visible = candidateDisplay(for: tab).text
         let displayText: String
-        if tab.status == .completed, let diff = tab.diff {
+        if richSession != nil {
+            let filtered = RichDiffEngine.apply(diffMode, to: activeRichDiffSegments)
+            if !filtered.isEmpty {
+                displayText = filtered.map { segment -> String in
+                    switch segment {
+                    case let .wordChange(change): return change.text
+                    case let .lockedAttachment(anchor): return anchor.previewLabel
+                    }
+                }.joined()
+            } else {
+                displayText = activeRichDocument?.plainTextSummary ?? (visible.isEmpty ? (message ?? "") : visible)
+            }
+        } else if tab.status == .completed, let diff = tab.diff {
             let rendered = diffMode.apply(to: diff).changes.map(\.text).joined()
             displayText = rendered.isEmpty ? visible : rendered
         } else if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1937,6 +1956,7 @@ final class PolishPanelModel {
         let hasHeavyEdit = selectedSyntaxFixSummary?.heavyEdit == true
         let hasExtra = syntaxFixCleanNotice
             || hasHeavyEdit
+            || richSession != nil
             || tab.status == .skipped
             || (message != nil && !(message?.isEmpty ?? true))
             || !tab.missingSpans.isEmpty
@@ -1945,6 +1965,7 @@ final class PolishPanelModel {
 
     /// Computes the word diff and missing protected spans for a completed tab, off the main actor.
     private func analyze(styleID: String) {
+        if richSession != nil { return }
         guard let tab = coordinator.tabsByStyleID[styleID] else { return }
         let sid = sessionID
         let redaction = sessionRedaction
@@ -2171,6 +2192,9 @@ final class PolishPanelModel {
 
     func setRichPreviewMode(_ mode: RichPreviewDisplayMode) {
         richSession?.previewMode = mode
+        if mode == .diff && diffMode == .clean {
+            diffMode = .full
+        }
     }
 
     func setRichInlineEditing(_ editing: Bool) {

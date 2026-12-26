@@ -3,7 +3,7 @@ import Foundation
 /// Streaming display state machine that prevents half-formed `{{...` placeholders from flickering
 /// across SSE chunk boundaries, while replacing completed placeholders for the active display mode.
 public struct RedactionStreamDisplayBuffer: Sendable {
-    private static let maxPlaceholderLength = 52
+    private static let maxPlaceholderLength = 64
 
     private let map: SessionRedactionMap
     private let mode: RedactionDisplayMode
@@ -66,7 +66,7 @@ public struct RedactionStreamDisplayBuffer: Sendable {
                         break
                     }
                     let ch = pending[scan]
-                    let isAllowed = ch.isASCII && (ch.isUppercase || ch.isNumber || ch == "_")
+                    let isAllowed = ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == " " || ch == "-" || ch == "\t")
                     if !isAllowed {
                         validBody = false
                         break
@@ -81,7 +81,10 @@ public struct RedactionStreamDisplayBuffer: Sendable {
 
                 if let closedEnd {
                     let candidate = String(pending[openIndex..<closedEnd])
-                    if let entry = map.entries[candidate] {
+                    let body = pending[bodyStart..<pending.index(closedEnd, offsetBy: -2)]
+                    let resolvedEntry = map.entries[candidate]
+                        ?? RedactionEngine.canonicalPlaceholderKey(fromCandidateBody: body).flatMap { map.entries[$0] }
+                    if let entry = resolvedEntry {
                         let replacement = mode == .original ? entry.originalText : entry.maskedDisplay
                         let start = output.utf16.count
                         output.append(replacement)

@@ -959,11 +959,15 @@ struct PolishPanelView: View {
 
     private func compactRichBody(_ doc: RichDocumentIR) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(doc.plainTextSummary)
-                .font(RefineTheme.Font.candidateBody)
-                .foregroundStyle(.primary)
-                .lineLimit(3)
-                .lineSpacing(3)
+            if model.diffMode != .clean, !model.activeRichDiffSegments.isEmpty {
+                RichDiffReadout(segments: model.activeRichDiffSegments, mode: model.diffMode)
+            } else {
+                Text(doc.plainTextSummary)
+                    .font(RefineTheme.Font.candidateBody)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .lineSpacing(3)
+            }
 
             if !doc.allAttachments.isEmpty || !doc.allLinks.isEmpty {
                 HStack(spacing: 6) {
@@ -1056,7 +1060,7 @@ struct PolishPanelView: View {
                 if rich.isInlineEditing {
                     richInlineEditor(doc)
                 } else if rich.previewMode == .diff {
-                    RichDiffReadout(segments: model.activeRichDiffSegments)
+                    RichDiffReadout(segments: model.activeRichDiffSegments, mode: model.diffMode)
                 } else {
                     richFormattedPreview(doc)
                 }

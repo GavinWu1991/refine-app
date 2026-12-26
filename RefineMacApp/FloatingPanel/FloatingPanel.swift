@@ -74,6 +74,16 @@ final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func orderOut(_ sender: Any?) {
+        HoverTipWindow.shared.dismiss()
+        super.orderOut(sender)
+    }
+
+    override func resignKey() {
+        HoverTipWindow.shared.dismiss()
+        super.resignKey()
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown {
             let edges = PanelEdges.at(event.locationInWindow, in: contentView?.bounds ?? .zero)
@@ -182,36 +192,34 @@ final class FloatingPanel: NSPanel {
 
     @discardableResult
     func place(anchor: CandidateAnchorKind) -> CandidatePlacement? {
-        guard let primary = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.screens.first else {
+        let descriptors = Self.screenDescriptors()
+        guard !descriptors.isEmpty else {
             center()
             return nil
         }
-        let primaryHeight = Double(primary.frame.height)
-        let targetScreen: NSScreen
-        switch anchor {
-        case .selection(let axFrame), .field(let axFrame):
-            let appKitRect = CandidateAnchor.appKitRect(from: axFrame, primaryScreenHeight: primaryHeight)
-            let point = NSPoint(x: appKitRect.x, y: appKitRect.y)
-            targetScreen = NSScreen.screens.first { $0.frame.contains(point) } ?? primary
-        case .pointer(let x, let y):
-            let point = NSPoint(x: x, y: y)
-            targetScreen = NSScreen.screens.first { $0.frame.contains(point) } ?? primary
-        }
-        let visible = targetScreen.visibleFrame
-        let placement = CandidateAnchor.place(
+        let mouse = NSEvent.mouseLocation
+        let result = CandidateAnchor.placeAcrossScreens(
             anchor: anchor,
+            pointerFallback: (Double(mouse.x), Double(mouse.y)),
             panelWidth: Double(frame.width),
             panelHeight: Double(frame.height),
-            primaryScreenHeight: primaryHeight,
-            visibleFrame: CandidateRect(
-                x: Double(visible.minX),
-                y: Double(visible.minY),
-                width: Double(visible.width),
-                height: Double(visible.height)
-            )
+            screens: descriptors
         )
-        setProgrammaticOrigin(NSPoint(x: placement.x, y: placement.y))
-        return placement
+        setProgrammaticOrigin(NSPoint(x: result.placement.x, y: result.placement.y))
+        return result.placement
+    }
+
+    static func screenDescriptors() -> [ScreenDescriptor] {
+        NSScreen.screens.enumerated().map { index, screen in
+            let f = screen.frame
+            let v = screen.visibleFrame
+            return ScreenDescriptor(
+                id: "screen-\(index)",
+                frame: CandidateRect(x: Double(f.minX), y: Double(f.minY), width: Double(f.width), height: Double(f.height)),
+                visibleFrame: CandidateRect(x: Double(v.minX), y: Double(v.minY), width: Double(v.width), height: Double(v.height)),
+                isPrimary: f.origin == .zero
+            )
+        }
     }
 
     func presentWithMotion(orderKey: Bool) {
@@ -253,8 +261,25 @@ final class FloatingPanel: NSPanel {
     }
 
     private func clampToCurrentScreen() {
-        guard let screen = self.screen ?? NSScreen.screens.first else { return }
-        let visible = screen.visibleFrame
+        let descriptors = Self.screenDescriptors()
+        guard !descriptors.isEmpty else { return }
+        let primaryHeight = descriptors.first(where: \.isPrimary)?.frame.height ?? descriptors[0].frame.height
+        let targetDescriptor: ScreenDescriptor?
+        if let lastAnchor, !userMovedManually {
+            targetDescriptor = CandidateAnchor.selectScreen(
+                for: lastAnchor,
+                screens: descriptors,
+                primaryScreenHeight: primaryHeight
+            )
+        } else {
+            let centerPoint = CandidateAnchorKind.pointer(x: Double(frame.midX), y: Double(frame.midY))
+            targetDescriptor = CandidateAnchor.selectScreen(
+                for: centerPoint,
+                screens: descriptors,
+                primaryScreenHeight: primaryHeight
+            )
+        }
+        guard let visible = targetDescriptor?.visibleFrame else { return }
         var origin = frame.origin
         origin.x = min(max(origin.x, visible.minX), max(visible.minX, visible.maxX - frame.width))
         origin.y = min(max(origin.y, visible.minY), max(visible.minY, visible.maxY - frame.height))

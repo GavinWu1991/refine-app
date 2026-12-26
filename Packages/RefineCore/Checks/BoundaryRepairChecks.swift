@@ -11,6 +11,8 @@ func runBoundaryRepairChecks() {
     postPolishBoundaryRepairChecks()
     captureFrameAndChromiumFramingChecks()
     selectionDriftDetectorAndReadbackNormalizationChecks()
+    multiDisplayPlacementChecks()
+    softAnchorReconcilerChecks()
 }
 
 private func urlBalancedBracketsAndTrailingPunctuation() {
@@ -234,4 +236,159 @@ private func selectionDriftDetectorAndReadbackNormalizationChecks() {
     let readbackA = TextBoundaryNormalizer.normalizeForReadback("“It’s\u{00A0}fine\u{200B}”\r\n")
     let readbackB = TextBoundaryNormalizer.normalizeForReadback("\"It's fine\"\n")
     expect(readbackA == readbackB, "readback normalizer unifies smart quotes, NBSP, CRLF, and zero-width chars")
+}
+
+private func multiDisplayPlacementChecks() {
+    let primary = ScreenDescriptor(
+        id: "primary",
+        frame: CandidateRect(x: 0, y: 0, width: 1440, height: 900),
+        visibleFrame: CandidateRect(x: 0, y: 60, width: 1440, height: 815),
+        isPrimary: true
+    )
+    let leftSecondary = ScreenDescriptor(
+        id: "left",
+        frame: CandidateRect(x: -1920, y: 0, width: 1920, height: 1080),
+        visibleFrame: CandidateRect(x: -1920, y: 0, width: 1920, height: 1055),
+        isPrimary: false
+    )
+    let topSecondary = ScreenDescriptor(
+        id: "top",
+        frame: CandidateRect(x: 0, y: 900, width: 2560, height: 1440),
+        visibleFrame: CandidateRect(x: 0, y: 900, width: 2560, height: 1415),
+        isPrimary: false
+    )
+    let screens = [primary, leftSecondary, topSecondary]
+
+    // 1. AX frame on left secondary screen (negative X) stays on left screen.
+    let leftSelection = CandidateAnchorKind.selection(SelectionFrame(x: -1200, y: 300, width: 140, height: 22))
+    let leftResult = CandidateAnchor.placeAcrossScreens(
+        anchor: leftSelection,
+        pointerFallback: (-1000, 500),
+        panelWidth: 390,
+        panelHeight: 74,
+        screens: screens
+    )
+    expect(leftResult.targetScreenID == "left", "left secondary screen selected for negative X AX frame")
+    expect(leftResult.placement.x >= -1920 && leftResult.placement.x + 390 <= 0, "panel clamped inside left screen X")
+
+    // 2. AX frame on top secondary screen (AX y < 0) stays on top screen.
+    let topSelection = CandidateAnchorKind.selection(SelectionFrame(x: 600, y: -400, width: 180, height: 24))
+    let topResult = CandidateAnchor.placeAcrossScreens(
+        anchor: topSelection,
+        pointerFallback: (650, 1200),
+        panelWidth: 390,
+        panelHeight: 74,
+        screens: screens
+    )
+    expect(topResult.targetScreenID == "top", "top secondary screen selected for negative AX Y")
+    expect(topResult.placement.y >= 900 && topResult.placement.y + 74 <= 2315, "panel clamped inside top screen Y")
+
+    // 3. Invalid (0, 0, 0, 0) AX frame falls back to pointer on secondary screen, never primary bottom-left.
+    let bogusFrame = CandidateAnchorKind.field(SelectionFrame(x: 0, y: 0, width: 0, height: 0))
+    let fallbackResult = CandidateAnchor.placeAcrossScreens(
+        anchor: bogusFrame,
+        pointerFallback: (-800, 420),
+        panelWidth: 390,
+        panelHeight: 74,
+        screens: screens
+    )
+    expect(fallbackResult.targetScreenID == "left", "bogus (0,0,0,0) AX frame falls back to pointer screen")
+    expect(fallbackResult.resolvedAnchor == .pointer(x: -800, y: 420), "bogus frame resolves to pointer")
+
+    // 4. Right/top boundary point still selects secondary screen cleanly.
+    let boundaryPointer = CandidateAnchor.placeAcrossScreens(
+        anchor: .pointer(x: 2560, y: 2340),
+        pointerFallback: (2560, 2340),
+        panelWidth: 390,
+        panelHeight: 74,
+        screens: screens
+    )
+    expect(boundaryPointer.targetScreenID == "top", "inclusive boundary tolerance selects top screen")
+}
+
+private func softAnchorReconcilerChecks() {
+    let anchorFP = SoftAnchorFingerprint(
+        pid: 4200,
+        bundleIdentifier: "com.microsoft.teams2",
+        role: "AXTextArea",
+        subrole: nil,
+        fieldFrame: SelectionFrame(x: 300, y: 700, width: 620, height: 84)
+    )
+    let snapshot = SelectionAnchorSnapshot(
+        selectedText: "Please review this draft",
+        selectedRangeLocation: 0,
+        selectedRangeLength: 24,
+        valueUTF16Length: 24
+    )
+
+    // 1. Rebuilt AX proxy element (isElementEqual == false) with compatible role, frame, and unchanged selection -> softMatched.
+    let rebuiltFP = SoftAnchorFingerprint(
+        pid: 4200,
+        bundleIdentifier: "com.microsoft.teams2",
+        role: "AXGroup",
+        subrole: nil,
+        fieldFrame: SelectionFrame(x: 304, y: 702, width: 620, height: 86)
+    )
+    let matched = SoftAnchorReconciler.evaluate(
+        anchor: anchorFP,
+        candidate: rebuiltFP,
+        isElementEqual: false,
+        anchorSnapshot: snapshot,
+        currentSnapshot: snapshot
+    )
+    if case .softMatched(let confidence) = matched {
+        expect(confidence >= 0.75, "soft match yields high confidence")
+    } else {
+        expect(false, "rebuilt proxy with matching frame and selection must soft-match")
+    }
+
+    // 2. Different field frame far away -> rejected(.anchorNotFound).
+    let movedBoxFP = SoftAnchorFingerprint(
+        pid: 4200,
+        bundleIdentifier: "com.microsoft.teams2",
+        role: "AXTextArea",
+        subrole: nil,
+        fieldFrame: SelectionFrame(x: 300, y: 200, width: 620, height: 84)
+    )
+    expect(
+        SoftAnchorReconciler.evaluate(
+            anchor: anchorFP,
+            candidate: movedBoxFP,
+            isElementEqual: false,
+            anchorSnapshot: snapshot,
+            currentSnapshot: snapshot
+        ) == .rejected(.anchorNotFound),
+        "distant field frame must be rejected as anchorNotFound"
+    )
+
+    // 3. Same field frame but drifted selection -> rejected(.selectionDrifted).
+    let driftedSnapshot = SelectionAnchorSnapshot(
+        selectedText: "Different text",
+        selectedRangeLocation: 5,
+        selectedRangeLength: 14,
+        valueUTF16Length: 30
+    )
+    expect(
+        SoftAnchorReconciler.evaluate(
+            anchor: anchorFP,
+            candidate: rebuiltFP,
+            isElementEqual: false,
+            anchorSnapshot: snapshot,
+            currentSnapshot: driftedSnapshot
+        ) == .rejected(.selectionDrifted),
+        "drifted selection must be rejected as selectionDrifted"
+    )
+
+    // 4. Secure field -> rejected(.secureInputActive).
+    let secureFP = SoftAnchorFingerprint(pid: 4200, role: "AXSecureTextField")
+    expect(
+        SoftAnchorReconciler.evaluate(
+            anchor: anchorFP,
+            candidate: secureFP,
+            isElementEqual: false,
+            anchorSnapshot: snapshot,
+            currentSnapshot: snapshot
+        ) == .rejected(.secureInputActive),
+        "secure field must always be rejected"
+    )
 }

@@ -1,69 +1,56 @@
+import AppKit
 import SwiftUI
 import RefineCore
 
 struct RichDiffReadout: View {
     let segments: [RichDiffSegment]
+    var mode: DiffDisplayMode = .full
+    var font: Font = RefineTheme.Font.candidateBody
+
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                richFlowContent
+        let filtered = RichDiffEngine.apply(mode, to: segments)
+        let paragraphs = splitByNewlines(filtered)
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, lineSegments in
+                paragraphView(lineSegments)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(2)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var richFlowContent: some View {
-        // Group segments by newline for clean paragraph flow while rendering locked attachment pills inline.
-        let lines = splitByNewlines(segments)
-        return VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, lineSegments in
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    ForEach(Array(lineSegments.enumerated()), id: \.offset) { _, segment in
-                        segmentView(segment)
-                    }
+    @ViewBuilder
+    private func paragraphView(_ lineSegments: [RichDiffSegment]) -> some View {
+        let hasAttachments = lineSegments.contains {
+            if case .lockedAttachment = $0 { return true }
+            return false
+        }
+        if hasAttachments {
+            RunWrapLayout(lineSpacing: 4) {
+                ForEach(Array(lineSegments.enumerated()), id: \.offset) { _, segment in
+                    segmentRunView(segment)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(attributedParagraph(lineSegments))
+                .font(font)
+                .foregroundStyle(.primary)
+                .lineSpacing(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
         }
     }
 
     @ViewBuilder
-    private func segmentView(_ segment: RichDiffSegment) -> some View {
+    private func segmentRunView(_ segment: RichDiffSegment) -> some View {
         switch segment {
         case let .wordChange(change):
-            switch change {
-            case let .equal(text):
-                Text(text)
-                    .font(RefineTheme.Font.candidateBody)
-                    .foregroundStyle(.primary)
-            case let .insert(text):
-                Text(text)
-                    .font(RefineTheme.Font.candidateBody)
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(Color.green.opacity(reduceTransparency ? 0.30 : 0.20))
-                    )
-            case let .delete(text):
-                Text(text)
-                    .font(RefineTheme.Font.candidateBody)
-                    .foregroundStyle(.secondary)
-                    .strikethrough(true, color: .secondary)
-                    .padding(.horizontal, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(Color.red.opacity(reduceTransparency ? 0.28 : 0.16))
-                    )
-            case let .move(text):
-                Text(text)
-                    .font(RefineTheme.Font.candidateBody)
-                    .foregroundStyle(.primary)
-                    .underline(true, color: .accentColor)
-            }
+            Text(tokenAttributed(change))
+                .font(font)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
         case let .lockedAttachment(anchor):
             HStack(spacing: 4) {
                 Image(systemName: anchor.kind == .image ? "photo.fill" : "paperclip")
@@ -75,7 +62,7 @@ struct RichDiffReadout: View {
             }
             .foregroundStyle(.primary)
             .padding(.horizontal, 7)
-            .padding(.vertical, 3)
+            .padding(.vertical, 2)
             .background(
                 Capsule(style: .continuous)
                     .fill(
@@ -90,6 +77,36 @@ struct RichDiffReadout: View {
             )
             .accessibilityLabel("已锁定附件：\(anchor.previewLabel)")
         }
+    }
+
+    private func attributedParagraph(_ lineSegments: [RichDiffSegment]) -> AttributedString {
+        var result = AttributedString()
+        for segment in lineSegments {
+            if case let .wordChange(change) = segment {
+                result += tokenAttributed(change)
+            }
+        }
+        return result
+    }
+
+    private func tokenAttributed(_ change: WordChange) -> AttributedString {
+        let wash = GlassMetrics.washOpacity(reduceTransparency: reduceTransparency)
+        var piece = AttributedString(change.text)
+        piece.foregroundColor = .primary
+        switch change {
+        case .insert:
+            piece.backgroundColor = .green.opacity(wash)
+            piece.underlineStyle = .single
+        case .delete:
+            piece.backgroundColor = .red.opacity(wash)
+            piece.strikethroughStyle = .single
+        case .move:
+            piece.backgroundColor = .orange.opacity(wash)
+            piece.appKit.underlineStyle = [.single, .patternDash]
+        case .equal:
+            break
+        }
+        return piece
     }
 
     private func splitByNewlines(_ segments: [RichDiffSegment]) -> [[RichDiffSegment]] {
