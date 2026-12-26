@@ -1918,6 +1918,23 @@ enum RefineAppChecks {
         expect(goodDone, "valid rich stream completes")
         expect(goodModelWithRichReplacer.activeRichIntegrityResult?.isValid == true, "valid rich markup passes integrity")
 
+        // Rich diff segments + DiffDisplayMode <-> previewMode synchronization
+        let diffSegs = goodModelWithRichReplacer.activeRichDiffSegments
+        expect(
+            diffSegs.contains { if case .wordChange(.insert) = $0 { true } else { false } }
+                && diffSegs.contains { if case .wordChange(.delete) = $0 { true } else { false } }
+                && diffSegs.contains { if case .lockedAttachment = $0 { true } else { false } },
+            "rich session computes insert/delete diff highlights and locked attachment"
+        )
+        expect(goodModelWithRichReplacer.diffMode == .full, "default diffMode is full")
+        expect(goodModelWithRichReplacer.richSession?.previewMode == .diff, "richSession starts in diff preview when diffMode is full")
+        goodModelWithRichReplacer.cycleDiffMode() // full -> insertsOnly
+        expect(goodModelWithRichReplacer.diffMode == .insertsOnly && goodModelWithRichReplacer.richSession?.previewMode == .diff, "insertsOnly keeps diff preview")
+        goodModelWithRichReplacer.cycleDiffMode() // insertsOnly -> clean
+        expect(goodModelWithRichReplacer.diffMode == .clean && goodModelWithRichReplacer.richSession?.previewMode == .formatted, "clean switches rich preview to formatted")
+        goodModelWithRichReplacer.setRichPreviewMode(.diff)
+        expect(goodModelWithRichReplacer.diffMode == .full && goodModelWithRichReplacer.richSession?.previewMode == .diff, "switching to diff mode restores full diff highlight")
+
         // Inline edit + attachment delete confirmation guard
         goodModelWithRichReplacer.updateRichInlineBlockText(blockIndex: 0, newText: "请仔细阅览 ")
         expect(goodModelWithRichReplacer.activeRichDocument?.plainTextSummary.contains("请仔细阅览") == true, "inline edit updates text")

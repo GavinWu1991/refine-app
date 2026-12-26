@@ -21,6 +21,41 @@ public enum RichDiffEngine {
         return segments
     }
 
+    public static func apply(_ mode: DiffDisplayMode, to segments: [RichDiffSegment]) -> [RichDiffSegment] {
+        switch mode {
+        case .full:
+            return segments
+        case .insertsOnly:
+            return segments.compactMap { segment in
+                switch segment {
+                case let .wordChange(change):
+                    switch change {
+                    case let .equal(text): return .wordChange(.equal(text))
+                    case let .insert(text): return .wordChange(.insert(text))
+                    case .delete: return nil
+                    case let .move(text): return .wordChange(.equal(text))
+                    }
+                case .lockedAttachment:
+                    return segment
+                }
+            }
+        case .clean:
+            return segments.compactMap { segment in
+                switch segment {
+                case let .wordChange(change):
+                    switch change {
+                    case let .equal(text), let .insert(text), let .move(text):
+                        return .wordChange(.equal(text))
+                    case .delete:
+                        return nil
+                    }
+                case .lockedAttachment:
+                    return segment
+                }
+            }
+        }
+    }
+
     private static func diffSpans(original: [RichSpan], polished: [RichSpan]) -> [RichDiffSegment] {
         let origParts = splitByAttachments(original)
         let polParts = splitByAttachments(polished)
