@@ -406,6 +406,26 @@ private struct HistoryContent: View {
                                 )
                             }
                         }
+                        if model.hasMoreTimeline {
+                            HStack {
+                                Spacer()
+                                if model.isLoadingMoreTimeline {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Button("加载更多") {
+                                        model.loadMoreTimeline()
+                                    }
+                                    .buttonStyle(.glass)
+                                    .controlSize(.small)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 8)
+                            .onAppear {
+                                model.loadMoreTimeline()
+                            }
+                        }
                     }
                     .padding(.vertical, 2)
                 }

@@ -145,5 +145,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         bootstrap.keys?.cancelPendingCheck()
         bootstrap.keys?.shortcuts.stop()
+        guard let closing = notification.object as? NSWindow else { return }
+        DispatchQueue.main.async { [weak self, weak closing] in
+            guard let self, let closing, self.host?.window === closing else { return }
+            self.host = nil
+            self.didCenter = false
+        }
     }
 }

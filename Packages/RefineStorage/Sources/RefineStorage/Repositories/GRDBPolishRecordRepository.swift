@@ -105,11 +105,23 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
         calendar: Calendar = .current,
         limit: Int
     ) async throws -> [PolishRecord] {
+        try await searchPage(filter: filter, now: now, calendar: calendar, after: nil, limit: limit).items
+    }
+
+    public func searchPage(
+        filter: HistorySearchFilter,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        after cursor: PolishRecordPageCursor? = nil,
+        limit: Int
+    ) async throws -> PolishRecordPage {
+        let safeLimit = max(1, limit)
         var clauses: [String] = [
             "p.deleted_at IS NULL",
             "p.adoption_state = ?",
         ]
         var args: [DatabaseValueConvertible] = [AdoptionState.adopted]
+        var joinFTS = false
 
         if let bounds = filter.dateRange.utcBounds(now: now, calendar: calendar) {
             clauses.append("COALESCE(p.adopted_at, p.created_at) >= ?")
@@ -157,43 +169,34 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
             args.append(knowledgeKind)
         }
 
+        if let cursor {
+            clauses.append("(COALESCE(p.adopted_at, p.created_at) < ? OR (COALESCE(p.adopted_at, p.created_at) = ? AND p.id < ?))")
+            args.append(cursor.sortTimestamp)
+            args.append(cursor.sortTimestamp)
+            args.append(cursor.id)
+        }
+
         let trimmedQuery = filter.trimmedQuery
         if !trimmedQuery.isEmpty {
-            let escaped = Self.escapeLikePattern(trimmedQuery)
-            let pattern = "%\(escaped)%"
-            switch filter.scope {
-            case .sourceText:
-                clauses.append("p.source_text LIKE ? ESCAPE '\\'")
-                args.append(pattern)
-            case .polishedText:
-                clauses.append("COALESCE(p.polished_text, '') LIKE ? ESCAPE '\\'")
-                args.append(pattern)
-            case .knowledgePoints:
-                clauses.append("""
-                    EXISTS (
-                        SELECT 1 FROM knowledge_points AS kp
-                        WHERE kp.polish_record_id = p.id
-                          AND kp.deleted_at IS NULL
-                          AND (
-                              kp.title LIKE ? ESCAPE '\\'
-                              OR COALESCE(kp.title_zh, '') LIKE ? ESCAPE '\\'
-                              OR kp.preferred_text LIKE ? ESCAPE '\\'
-                              OR COALESCE(kp.preferred_zh, '') LIKE ? ESCAPE '\\'
-                              OR COALESCE(kp.rationale, '') LIKE ? ESCAPE '\\'
-                              OR COALESCE(kp.rationale_zh, '') LIKE ? ESCAPE '\\'
-                              OR COALESCE(kp.source_span, '') LIKE ? ESCAPE '\\'
-                          )
-                    )
-                    """)
-                for _ in 0..<7 {
+            if let ftsQuery = Self.ftsMatchExpressionIfSafe(trimmedQuery),
+               (filter.scope == .sourceText || filter.scope == .polishedText) {
+                joinFTS = true
+                let colPrefix = filter.scope == .sourceText ? "source_text:" : "polished_text:"
+                clauses.append("polish_records_fts MATCH ?")
+                args.append(colPrefix + ftsQuery)
+            } else {
+                let escaped = Self.escapeLikePattern(trimmedQuery)
+                let pattern = "%\(escaped)%"
+                switch filter.scope {
+                case .sourceText:
+                    clauses.append("p.source_text LIKE ? ESCAPE '\\'")
                     args.append(pattern)
-                }
-            case .all:
-                clauses.append("""
-                    (
-                        p.source_text LIKE ? ESCAPE '\\'
-                        OR COALESCE(p.polished_text, '') LIKE ? ESCAPE '\\'
-                        OR EXISTS (
+                case .polishedText:
+                    clauses.append("COALESCE(p.polished_text, '') LIKE ? ESCAPE '\\'")
+                    args.append(pattern)
+                case .knowledgePoints:
+                    clauses.append("""
+                        EXISTS (
                             SELECT 1 FROM knowledge_points AS kp
                             WHERE kp.polish_record_id = p.id
                               AND kp.deleted_at IS NULL
@@ -207,27 +210,78 @@ public final class GRDBPolishRecordRepository: PolishRecordRepository, Sendable 
                                   OR COALESCE(kp.source_span, '') LIKE ? ESCAPE '\\'
                               )
                         )
-                    )
-                    """)
-                for _ in 0..<9 {
-                    args.append(pattern)
+                        """)
+                    for _ in 0..<7 {
+                        args.append(pattern)
+                    }
+                case .all:
+                    clauses.append("""
+                        (
+                            p.source_text LIKE ? ESCAPE '\\'
+                            OR COALESCE(p.polished_text, '') LIKE ? ESCAPE '\\'
+                            OR EXISTS (
+                                SELECT 1 FROM knowledge_points AS kp
+                                WHERE kp.polish_record_id = p.id
+                                  AND kp.deleted_at IS NULL
+                                  AND (
+                                      kp.title LIKE ? ESCAPE '\\'
+                                      OR COALESCE(kp.title_zh, '') LIKE ? ESCAPE '\\'
+                                      OR kp.preferred_text LIKE ? ESCAPE '\\'
+                                      OR COALESCE(kp.preferred_zh, '') LIKE ? ESCAPE '\\'
+                                      OR COALESCE(kp.rationale, '') LIKE ? ESCAPE '\\'
+                                      OR COALESCE(kp.rationale_zh, '') LIKE ? ESCAPE '\\'
+                                      OR COALESCE(kp.source_span, '') LIKE ? ESCAPE '\\'
+                                  )
+                            )
+                        )
+                        """)
+                    for _ in 0..<9 {
+                        args.append(pattern)
+                    }
                 }
             }
         }
 
+        let fromClause = joinFTS
+            ? "FROM polish_records_fts JOIN polish_records AS p ON p.rowid = polish_records_fts.rowid"
+            : "FROM polish_records AS p"
         let sql = """
             SELECT p.*
-            FROM polish_records AS p
+            \(fromClause)
             WHERE \(clauses.joined(separator: " AND "))
             ORDER BY COALESCE(p.adopted_at, p.created_at) DESC, p.id DESC
             LIMIT ?
             """
-        args.append(limit)
+        args.append(safeLimit + 1)
         let statementArgs = StatementArguments(args) ?? StatementArguments()
-        return try await pool.read { db in
+        let fetched = try await pool.read { db in
             try PolishRecordRow.fetchAll(db, sql: sql, arguments: statementArgs)
                 .map { $0.toDomain() }
         }
+        let hasMore = fetched.count > safeLimit
+        let items = hasMore ? Array(fetched.dropLast()) : fetched
+        let nextCursor = hasMore ? items.last.map {
+            PolishRecordPageCursor(sortTimestamp: $0.adoptedAt ?? $0.createdAt, id: $0.id)
+        } : nil
+        return PolishRecordPage(items: items, nextCursor: nextCursor, hasMore: hasMore)
+    }
+
+    /// Returns a safe FTS5 `unicode61` MATCH expression only for pure ASCII alphanumeric/space queries
+    /// so CJK substring queries keep exact `LIKE` matching without regressions.
+    private static func ftsMatchExpressionIfSafe(_ query: String) -> String? {
+        guard !query.isEmpty else { return nil }
+        for scalar in query.unicodeScalars {
+            let isASCIIWord = (scalar.value >= 48 && scalar.value <= 57)
+                || (scalar.value >= 65 && scalar.value <= 90)
+                || (scalar.value >= 97 && scalar.value <= 122)
+                || scalar.value == 32
+            if !isASCIIWord {
+                return nil
+            }
+        }
+        let tokens = query.split(separator: " ").map(String.init).filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return nil }
+        return tokens.map { "\"\($0)\"*" }.joined(separator: " AND ")
     }
 
     public func availableFilterFacets() async throws -> HistoryFilterFacets {

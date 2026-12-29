@@ -26,6 +26,8 @@ final class AppBootstrap {
     private var onboardingWindow: OnboardingWindowController?
     private var didDismissOnboardingThisSession = false
     private var didStart = false
+    private var databaseManager: DatabaseManager?
+    private var idleMaintenanceTask: Task<Void, Never>?
     weak var statusBar: StatusBarController?
 
     func refreshReviewBadge() {
@@ -37,6 +39,7 @@ final class AppBootstrap {
         didStart = true
         do {
             let database = try DatabaseManager.live()
+            self.databaseManager = database
             let records = GRDBPolishRecordRepository(pool: database.pool)
             let knowledge = GRDBKnowledgePointRepository(pool: database.pool)
             let conceptRepo = GRDBKnowledgeConceptRepository(pool: database.pool)
@@ -55,7 +58,6 @@ final class AppBootstrap {
                 privacyPreferences: privacyPreferences
             )
             self.customRedactionLibrary = redactionLibrary
-            redactionLibrary.reload()
             let keys = KeychainService()
             let preferences = UserDefaultsProviderPreferences()
             let registry = ProviderRegistryModel(
@@ -81,7 +83,6 @@ final class AppBootstrap {
                 fastCredentialsProvider: loadFastLoopCredentials
             )
             self.styleLibrary = styles
-            styles.reload()
             let loadSlowLoopCredentials: @Sendable () -> LLMCredentials? = {
                 let snapshot = LiveProviderSnapshot(keys: keys, preferences: preferences, customProviders: customProvidersRepo)
                 let states = snapshot.providerStates()
@@ -144,7 +145,6 @@ final class AppBootstrap {
                 }
             )
             self.voiceProfile = voiceProfile
-            voiceProfile.reload()
             let extractor = ExtractKnowledge(
                 records: records,
                 client: SlowLoopClient(capabilityCache: capabilityCache),
@@ -289,9 +289,16 @@ final class AppBootstrap {
                     await panel?.recaptureForTranslation()
                 }
             }
-            updateCoordinator.scheduleBackgroundChecks()
-            Task { [weak self] in
-                await self?.remoteCatalog.refresh(manual: false)
+            // Defer non-critical reloads and network checks until after first launch frame settles.
+            Task(priority: .utility) { @MainActor [weak self] in
+                await Task.yield()
+                guard let self else { return }
+                self.customRedactionLibrary?.reload()
+                self.styleLibrary?.reload()
+                self.voiceProfile?.reload()
+                self.history?.refreshReviewDueCount()
+                self.updateCoordinator.scheduleBackgroundChecks()
+                await self.remoteCatalog.refresh(manual: false)
             }
         } catch {
             launchError = userMessage(for: error)
@@ -300,6 +307,7 @@ final class AppBootstrap {
 
     /// Brings up the single-instance History & Review Archive window.
     func openHistory() {
+        cancelIdleMaintenance()
         if historyWindow == nil {
             historyWindow = HistoryWindowController(bootstrap: self)
         }
@@ -308,10 +316,31 @@ final class AppBootstrap {
 
     /// Brings up the Settings window (where LLM providers, endpoints, models, and API keys live).
     func openSettings(tab: SettingsTab? = nil) {
+        cancelIdleMaintenance()
         if settingsWindow == nil {
             settingsWindow = SettingsWindowController(bootstrap: self)
         }
         settingsWindow?.show(tab: tab)
+    }
+
+    /// Called when the app has no normal visible windows; runs a gentle passive WAL checkpoint after 30 s idle.
+    func notifyEnteredIdleWindowState() {
+        idleMaintenanceTask?.cancel()
+        guard let database = databaseManager else { return }
+        idleMaintenanceTask = Task.detached(priority: .utility) {
+            do {
+                try await Task.sleep(for: .seconds(30))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            _ = await database.checkpointPassive()
+        }
+    }
+
+    func cancelIdleMaintenance() {
+        idleMaintenanceTask?.cancel()
+        idleMaintenanceTask = nil
     }
 
     func presentOnboardingIfNeededOnLaunch() {

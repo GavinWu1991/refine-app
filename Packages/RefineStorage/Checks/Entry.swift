@@ -28,6 +28,7 @@ enum RefineStorageChecks {
             try await v12ReadWriteFSRSReview()
             try await v13CustomModelPrices()
             try await v14CustomProviders()
+            try await v15PerfIndexesAnd20kBenchmark()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -1178,7 +1179,7 @@ private func v7UsageTelemetryAndPerformance() async throws {
     let indexCount = try await manager.pool.read { db in
         try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'llm_usage_events' AND sql IS NOT NULL")
     } ?? 0
-    expect(indexCount == 6, "llm_usage_events has 6 plain indexes")
+    expect(indexCount >= 6, "llm_usage_events has at least 6 plain indexes (plus v15 composite index)")
 
     // 2. Repository CRUD: insert, attachPolishRecord, fetchByPolishRecordID, softDelete
     let repo = GRDBUsageEventRepository(pool: manager.pool)
@@ -2091,4 +2092,193 @@ private func v14CustomProviders() async throws {
     let afterDelete = try repo.fetchAllActive()
     expect(afterDelete.map(\.id) == [second.id], "softDelete hides deleted provider")
     expect(try repo.fetch(providerID: first.providerID) == nil, "fetch(providerID:) ignores soft-deleted")
+}
+
+private func v15PerfIndexesAnd20kBenchmark() async throws {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v15-bench-\(UUID().uuidString)", isDirectory: true)
+    let url = dir.appendingPathComponent("refine.sqlite")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    // 1. Upgrade from v14 -> v15 and confirm non-unique indexes only.
+    _ = try DatabaseManager(databaseURL: url, targetMigration: "v14_custom_providers")
+    let manager = try DatabaseManager(databaseURL: url)
+
+    let indexDDLs = try await manager.pool.read { db in
+        try String.fetchAll(
+            db,
+            sql: """
+                SELECT sql FROM sqlite_master
+                WHERE type = 'index'
+                  AND name IN (
+                    'idx_polish_records_active_adopted',
+                    'idx_polish_records_active_created',
+                    'idx_llm_usage_events_active_created',
+                    'idx_knowledge_points_active_record'
+                  )
+                """
+        )
+    }
+    expect(indexDDLs.count == 4, "all 4 v15 composite indexes must exist")
+    for ddl in indexDDLs {
+        let upper = ddl.uppercased()
+        expect(!upper.contains("UNIQUE"), "v15 index must not be UNIQUE: \(ddl)")
+        expect(!upper.contains("FOREIGN KEY"), "v15 index must not declare FOREIGN KEY")
+        expect(!upper.contains("CHECK"), "v15 index must not declare CHECK")
+    }
+
+    // 2. Seed 20,000 mixed polish_records, knowledge_points, and llm_usage_events.
+    let totalRows = 20_000
+    let baseDate = Date(timeIntervalSince1970: 1_798_000_000)
+    let providers = ["openai", "anthropic", "deepseek", "ollama"]
+    let models = ["gpt-4o-mini", "claude-sonnet-4-5", "deepseek-chat", "qwen2.5:7b"]
+    let styles = ["natural", "concise", "professional", "casual"]
+
+    try await manager.pool.write { db in
+        for i in 0..<totalRows {
+            let id = String(format: "00000000-0000-4000-8000-%012x", i)
+            let ts = Timestamp.string(for: baseDate.addingTimeInterval(Double(-i * 30)))
+            let isDeleted = (i % 50 == 0)
+            let deletedAt: String? = isDeleted ? ts : nil
+            let pIdx = i % providers.count
+            let style = styles[i % styles.count]
+            let source = i % 10 == 0
+                ? "Please refine this benchmark paragraph containing latencytoken\(i % 25) carefully."
+                : "Regular benchmark message number \(i) for pagination and storage checks."
+            let polished = "Polished benchmark message number \(i) with clear tone."
+            try db.execute(
+                sql: """
+                    INSERT INTO polish_records (
+                        id, source_text, polished_text, source_app_bundle_id, source_app_name,
+                        tone, style_id, provider, model, prompt_version, adoption_state, adopted_at,
+                        extraction_state, created_at, updated_at, deleted_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'fast-loop-v7', 'adopted', ?, 'succeeded', ?, ?, ?)
+                    """,
+                arguments: [
+                    id, source, polished, "com.apple.TextEdit", "TextEdit",
+                    style, style, providers[pIdx], models[pIdx], ts, ts, ts, deletedAt
+                ]
+            )
+            if i % 4 == 0 {
+                let kpID = String(format: "10000000-0000-4000-8000-%012x", i)
+                try db.execute(
+                    sql: """
+                        INSERT INTO knowledge_points (
+                            id, polish_record_id, kind, title, source_span, preferred_text,
+                            rationale, schema_version, created_at, updated_at, deleted_at
+                        ) VALUES (?, ?, 'wording', 'Prefer concise phrasing', 'very good', 'excellent', 'More natural', 'v1', ?, ?, ?)
+                        """,
+                    arguments: [kpID, id, ts, ts, deletedAt]
+                )
+            }
+            let eventID = String(format: "20000000-0000-4000-8000-%012x", i)
+            let billing = (providers[pIdx] == "ollama") ? "local_free" : "byok"
+            let loop = (i % 3 == 0) ? "slow" : "fast"
+            let linkedRecord: String? = (loop == "fast" && i % 2 == 0) ? id : nil
+            let cached: Int? = (i % 2 == 0) ? 40 : nil
+            let reasoning: Int? = (i % 5 == 0) ? 20 : nil
+            try db.execute(
+                sql: """
+                    INSERT INTO llm_usage_events (
+                        id, request_id, polish_record_id, loop_type, provider, model, style_id,
+                        outcome, ttft_ms, duration_ms, prompt_tokens, completion_tokens, total_tokens,
+                        cached_tokens, reasoning_tokens, usage_source, billing_mode, idempotency_key,
+                        created_at, updated_at, deleted_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'succeeded', ?, ?, 120, 80, 200, ?, ?, 'provider_reported', ?, ?, ?, ?, ?)
+                    """,
+                arguments: [
+                    eventID, "req-\(i)", linkedRecord, loop, providers[pIdx], models[pIdx],
+                    loop == "fast" ? style : nil, 90 + (i % 150), 300 + (i % 600),
+                    cached, reasoning, billing, "idem-\(i)", ts, ts, deletedAt
+                ]
+            )
+        }
+    }
+
+    let recordsRepo = GRDBPolishRecordRepository(pool: manager.pool)
+    let usageRepo = GRDBUsageEventRepository(pool: manager.pool)
+
+    // 3. Measure SQL-pushed usage summary aggregation (< 20 ms target).
+    let clock = ContinuousClock()
+    var buckets: [UsageAggregateBucket] = []
+    let summaryDuration = try await clock.measure {
+        buckets = try await usageRepo.fetchAggregatedBuckets(since: nil, until: nil)
+        _ = UsageAggregator.summarize(buckets: buckets)
+        _ = DynamicPricingEngine.summarizeInsights(buckets: buckets)
+        _ = UsageAggregator.breakdownByModel(buckets: buckets)
+        _ = UsageAggregator.breakdownByLoopType(buckets: buckets)
+        _ = UsageAggregator.breakdownByStyle(buckets: buckets)
+    }
+    let summaryMs = durationMilliseconds(summaryDuration)
+    expect(buckets.count < 100, "20k events should collapse to <100 SQL buckets, got \(buckets.count)")
+
+    // Verify parity against raw full-scan Swift aggregation.
+    let allActiveEvents = try await usageRepo.fetchEvents(since: nil, until: nil, includeDeleted: false)
+    let bucketSummary = UsageAggregator.summarize(buckets: buckets)
+    let rawSummary = UsageAggregator.summarize(allActiveEvents)
+    expect(bucketSummary.totalEvents == rawSummary.totalEvents, "20k bucket totalEvents parity")
+    expect(bucketSummary.totalTokens == rawSummary.totalTokens, "20k bucket totalTokens parity")
+    expect(abs(bucketSummary.estimatedCostUSD - rawSummary.estimatedCostUSD) < 1e-9, "20k bucket cost parity")
+
+    // 4. Measure FTS5 keyword search (< 15 ms target).
+    var ftsHits: [PolishRecord] = []
+    let ftsDuration = try await clock.measure {
+        ftsHits = try await recordsRepo.search("latencytoken10", limit: 50)
+    }
+    let ftsMs = durationMilliseconds(ftsDuration)
+    expect(!ftsHits.isEmpty, "FTS5 search must return matches")
+
+    // Verify safe FTS5 fast-path in searchPage.
+    let ftsPage = try await recordsRepo.searchPage(
+        filter: HistorySearchFilter(query: "latencytoken10", scope: .sourceText),
+        now: baseDate,
+        calendar: .current,
+        after: nil,
+        limit: 50
+    )
+    expect(!ftsPage.items.isEmpty, "searchPage FTS5 fast-path must return matches")
+
+    // 5. Measure first-page timeline pagination (< 15 ms target) and cursor progression.
+    var firstPage: PolishRecordPage = .empty
+    let pageDuration = try await clock.measure {
+        firstPage = try await recordsRepo.searchPage(
+            filter: HistorySearchFilter(),
+            now: baseDate,
+            calendar: .current,
+            after: nil,
+            limit: 50
+        )
+    }
+    let pageMs = durationMilliseconds(pageDuration)
+    expect(firstPage.items.count == 50 && firstPage.hasMore && firstPage.nextCursor != nil, "first page returns 50 items with cursor")
+    let secondPage = try await recordsRepo.searchPage(
+        filter: HistorySearchFilter(),
+        now: baseDate,
+        calendar: .current,
+        after: firstPage.nextCursor,
+        limit: 50
+    )
+    let overlap = Set(firstPage.items.map(\.id)).intersection(Set(secondPage.items.map(\.id)))
+    expect(overlap.isEmpty && secondPage.items.count == 50, "second page has 50 disjoint items")
+
+    // 6. Verify batched usage export cursor pagination.
+    let usagePage1 = try await usageRepo.fetchEventsPage(since: nil, until: nil, after: nil, limit: 500)
+    expect(usagePage1.items.count == 500 && usagePage1.hasMore && usagePage1.nextCursor != nil, "usage export batch 1 has 500 items")
+    let usagePage2 = try await usageRepo.fetchEventsPage(since: nil, until: nil, after: usagePage1.nextCursor, limit: 500)
+    let usageOverlap = Set(usagePage1.items.map(\.id)).intersection(Set(usagePage2.items.map(\.id)))
+    expect(usageOverlap.isEmpty && usagePage2.items.count == 500, "usage export batch 2 is disjoint")
+
+    // 7. Verify non-blocking PASSIVE WAL checkpoint succeeds.
+    let checkpointOK = await manager.checkpointPassive()
+    expect(checkpointOK, "PRAGMA wal_checkpoint(PASSIVE) should succeed without blocking")
+
+    print(String(format: "BENCH_20K summary=%.2fms fts=%.2fms page1=%.2fms buckets=%d", summaryMs, ftsMs, pageMs, buckets.count))
+    expect(summaryMs < 200.0, "debug build summary latency sanity bound (actual \(summaryMs)ms)")
+    expect(ftsMs < 200.0, "debug build FTS latency sanity bound (actual \(ftsMs)ms)")
+    expect(pageMs < 200.0, "debug build page1 latency sanity bound (actual \(pageMs)ms)")
+}
+
+private func durationMilliseconds(_ duration: Duration) -> Double {
+    let c = duration.components
+    return Double(c.seconds) * 1000.0 + Double(c.attoseconds) / 1_000_000_000_000_000.0
 }

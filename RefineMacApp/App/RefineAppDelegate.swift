@@ -37,7 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bootstrap.history?.onReviewStateChanged = { [weak bootstrap] in
             bootstrap?.refreshReviewBadge()
         }
-        bootstrap.history?.refreshReviewDueCount()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(windowWillClose(_:)),
@@ -81,6 +80,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if !hasVisibleWindow, NSApp.activationPolicy() != .accessory {
             NSApp.setActivationPolicy(.accessory)
+        }
+        if !hasVisibleWindow {
+            bootstrap.notifyEnteredIdleWindowState()
+        } else {
+            bootstrap.cancelIdleMaintenance()
         }
         statusBar?.ensureVisible()
     }

@@ -5,7 +5,7 @@ import SwiftUI
 /// Uses `FrostedWindowHost` so the standard Close / Minimize / Zoom traffic lights are always
 /// visible and the frosted-glass backdrop fills the entire window including the titlebar.
 @MainActor
-final class HistoryWindowController {
+final class HistoryWindowController: NSObject, NSWindowDelegate {
     private static let autosaveName = "RefineHistoryWindow"
     private static let defaultContentSize = NSSize(width: 1200, height: 780)
     private static let minimumContentSize = NSSize(width: 960, height: 620)
@@ -16,6 +16,7 @@ final class HistoryWindowController {
 
     init(bootstrap: AppBootstrap) {
         self.bootstrap = bootstrap
+        super.init()
     }
 
     func show() {
@@ -50,10 +51,22 @@ final class HistoryWindowController {
             title: "历史",
             contentSize: initialSize,
             minSize: minSize,
+            delegate: self,
             rootView: HistoryView(bootstrap: bootstrap)
         )
         self.host = created
         return created
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSWindow else { return }
+        closing.saveFrame(usingName: Self.autosaveName)
+        bootstrap.history?.releaseHeavyCaches()
+        DispatchQueue.main.async { [weak self, weak closing] in
+            guard let self, let closing, self.host?.window === closing else { return }
+            self.host = nil
+            self.didPositionInitially = false
+        }
     }
 
     static func clampedInitialSize(for screen: NSScreen?) -> NSSize {

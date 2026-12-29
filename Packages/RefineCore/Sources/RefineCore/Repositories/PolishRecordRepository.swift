@@ -153,4 +153,32 @@ public extension PolishRecordRepository {
     ) async throws -> Bool {
         try await completeExtraction(id: id, points: points, at: timestamp)
     }
+
+    func searchPage(
+        filter: HistorySearchFilter,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        after cursor: PolishRecordPageCursor? = nil,
+        limit: Int
+    ) async throws -> PolishRecordPage {
+        let safeLimit = max(1, limit)
+        let fetched = try await search(filter: filter, now: now, calendar: calendar, limit: 1000)
+        let filtered: [PolishRecord]
+        if let cursor {
+            filtered = fetched.filter { record in
+                let ts = record.adoptedAt ?? record.createdAt
+                if ts != cursor.sortTimestamp { return ts < cursor.sortTimestamp }
+                return record.id < cursor.id
+            }
+        } else {
+            filtered = fetched
+        }
+        let slice = Array(filtered.prefix(safeLimit + 1))
+        let hasMore = slice.count > safeLimit
+        let items = hasMore ? Array(slice.dropLast()) : slice
+        let nextCursor = hasMore ? items.last.map {
+            PolishRecordPageCursor(sortTimestamp: $0.adoptedAt ?? $0.createdAt, id: $0.id)
+        } : nil
+        return PolishRecordPage(items: items, nextCursor: nextCursor, hasMore: hasMore)
+    }
 }

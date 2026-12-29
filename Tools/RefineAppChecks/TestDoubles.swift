@@ -219,8 +219,17 @@ final class InMemoryPolishRecordRepository: PolishRecordRepository, @unchecked S
     }
 
     func search(_ query: String, limit: Int) async throws -> [PolishRecord] {
-        lock.withLock {
-            Array(records.filter { $0.deletedAt == nil && $0.sourceText.contains(query) }.prefix(limit))
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lock.withLock {
+            let active = records.filter { $0.deletedAt == nil }
+            let matched = trimmed.isEmpty ? active : active.filter { $0.sourceText.contains(trimmed) }
+            let sorted = matched.sorted { lhs, rhs in
+                let lt = lhs.adoptedAt ?? lhs.createdAt
+                let rt = rhs.adoptedAt ?? rhs.createdAt
+                if lt != rt { return lt > rt }
+                return lhs.id > rhs.id
+            }
+            return Array(sorted.prefix(limit))
         }
     }
 

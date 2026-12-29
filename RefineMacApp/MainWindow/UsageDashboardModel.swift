@@ -15,14 +15,14 @@ final class UsageDashboardModel {
     }
 
     private(set) var phase: HistoryPhase = .idle
-    private(set) var allEvents: [LLMUsageEvent] = []
-    private(set) var filteredEvents: [LLMUsageEvent] = []
+    private(set) var buckets: [UsageAggregateBucket] = []
     private(set) var summary: UsageSummary = .empty
     private(set) var pricingInsights: UsagePricingInsights = .empty
     private(set) var customPrices: [CustomModelPrice] = []
     private(set) var modelRows: [UsageDimensionRow] = []
     private(set) var loopRows: [UsageDimensionRow] = []
     private(set) var styleRows: [UsageDimensionRow] = []
+    private(set) var isExporting = false
     private(set) var exportNotice: String?
     private(set) var exportError: String?
     var isCustomPricingPresented = false
@@ -32,6 +32,7 @@ final class UsageDashboardModel {
     private let remotePricingProvider: @MainActor () -> RemotePricingCatalog?
     private let styleNamesProvider: @MainActor () -> [String: String]
     private var loadTask: Task<Void, Never>?
+    private var exportTask: Task<Void, Never>?
 
     init(
         repository: (any UsageEventRepository)?,
@@ -51,25 +52,44 @@ final class UsageDashboardModel {
         }
     }
 
+    /// Releases cached usage buckets and rows and resets phase to `.idle` when the History window closes.
+    func releaseHeavyCaches() {
+        loadTask?.cancel()
+        loadTask = nil
+        exportTask?.cancel()
+        exportTask = nil
+        buckets.removeAll()
+        summary = .empty
+        pricingInsights = .empty
+        modelRows.removeAll()
+        loopRows.removeAll()
+        styleRows.removeAll()
+        isExporting = false
+        exportNotice = nil
+        exportError = nil
+        phase = .idle
+    }
+
     func reload() {
         loadTask?.cancel()
         exportNotice = nil
         exportError = nil
         guard let repository else {
             phase = .loaded
-            allEvents = []
+            buckets = []
             recompute()
             return
         }
         if phase != .loaded {
             phase = .loading
         }
+        let sinceStamp = timeRange.cutoffDate(relativeTo: Date(), calendar: .current).map { Timestamp.string(for: $0) }
         loadTask = Task { [weak self, repository, customPricesRepository] in
             do {
-                let fetched = try await repository.fetchEvents(since: nil, until: nil, includeDeleted: false)
+                let fetchedBuckets = try await repository.fetchAggregatedBuckets(since: sinceStamp, until: nil)
                 let loadedCustom = (try? await customPricesRepository?.fetchActive()) ?? []
                 guard !Task.isCancelled, let self else { return }
-                self.allEvents = fetched
+                self.buckets = fetchedBuckets
                 self.customPrices = loadedCustom
                 self.recompute()
                 self.phase = .loaded
@@ -83,18 +103,16 @@ final class UsageDashboardModel {
     }
 
     func recompute() {
-        let filtered = UsageAggregator.filter(allEvents, range: timeRange)
         let styleNames = styleNamesProvider()
-        filteredEvents = filtered
-        summary = UsageAggregator.summarize(filtered)
+        summary = UsageAggregator.summarize(buckets: buckets)
         pricingInsights = DynamicPricingEngine.summarizeInsights(
-            events: filtered,
+            buckets: buckets,
             customPrices: customPrices,
             remoteCatalog: remotePricingProvider()
         )
-        modelRows = UsageAggregator.breakdownByModel(filtered)
-        loopRows = UsageAggregator.breakdownByLoopType(filtered)
-        styleRows = UsageAggregator.breakdownByStyle(filtered, styleNames: styleNames)
+        modelRows = UsageAggregator.breakdownByModel(buckets: buckets)
+        loopRows = UsageAggregator.breakdownByLoopType(buckets: buckets)
+        styleRows = UsageAggregator.breakdownByStyle(buckets: buckets, styleNames: styleNames)
     }
 
     func saveCustomPrice(_ price: CustomModelPrice) {
@@ -121,50 +139,142 @@ final class UsageDashboardModel {
     }
 
     func exportCSV() {
-        exportNotice = nil
-        exportError = nil
-        let styleNames = styleNamesProvider()
-        let data = UsageExporter.csvData(for: filteredEvents, styleNames: styleNames)
-        presentSavePanel(
-            data: data,
-            suggestedName: "refine-usage-\(timeRange.rawValue).csv",
-            contentType: .commaSeparatedText
-        )
+        presentStreamingExport(format: .csv)
     }
 
     func exportJSON() {
-        exportNotice = nil
-        exportError = nil
-        do {
-            let styleNames = styleNamesProvider()
-            let data = try UsageExporter.jsonData(for: filteredEvents, styleNames: styleNames)
-            presentSavePanel(
-                data: data,
-                suggestedName: "refine-usage-\(timeRange.rawValue).json",
-                contentType: .json
-            )
-        } catch {
-            exportError = "无法生成导出文件：\(error.localizedDescription)"
+        presentStreamingExport(format: .json)
+    }
+
+    private enum ExportFormat {
+        case csv
+        case json
+
+        var contentType: UTType {
+            switch self {
+            case .csv: .commaSeparatedText
+            case .json: .json
+            }
+        }
+
+        func suggestedName(range: UsageTimeRange) -> String {
+            switch self {
+            case .csv: "refine-usage-\(range.rawValue).csv"
+            case .json: "refine-usage-\(range.rawValue).json"
+            }
         }
     }
 
-    private func presentSavePanel(data: Data, suggestedName: String, contentType: UTType) {
+    private func presentStreamingExport(format: ExportFormat) {
+        exportNotice = nil
+        exportError = nil
+        guard let repository else { return }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = suggestedName
-        panel.allowedContentTypes = [contentType]
-        panel.begin { [weak self] response in
+        panel.nameFieldStringValue = format.suggestedName(range: timeRange)
+        panel.allowedContentTypes = [format.contentType]
+        let sinceStamp = timeRange.cutoffDate(relativeTo: Date(), calendar: .current).map { Timestamp.string(for: $0) }
+        let styleNames = styleNamesProvider()
+        panel.begin { [weak self, repository] response in
             guard response == .OK, let url = panel.url else { return }
-            do {
-                try data.write(to: url, options: .atomic)
-                Task { @MainActor [weak self] in
-                    self?.exportNotice = "已导出 \(self?.filteredEvents.count ?? 0) 条用量记录至 \(url.lastPathComponent)"
-                }
-            } catch {
-                Task { @MainActor [weak self] in
-                    self?.exportError = "导出失败：\(error.localizedDescription)"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.exportTask?.cancel()
+                self.isExporting = true
+                self.exportTask = Task.detached(priority: .utility) {
+                    do {
+                        let count = try await Self.streamExport(
+                            repository: repository,
+                            format: format,
+                            since: sinceStamp,
+                            styleNames: styleNames,
+                            to: url
+                        )
+                        await MainActor.run { [weak self] in
+                            self?.isExporting = false
+                            self?.exportNotice = "已导出 \(count) 条用量记录至 \(url.lastPathComponent)"
+                        }
+                    } catch is CancellationError {
+                        await MainActor.run { [weak self] in
+                            self?.isExporting = false
+                        }
+                    } catch {
+                        await MainActor.run { [weak self] in
+                            self?.isExporting = false
+                            self?.exportError = "导出失败：\(error.localizedDescription)"
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private static func streamExport(
+        repository: any UsageEventRepository,
+        format: ExportFormat,
+        since: String?,
+        styleNames: [String: String],
+        to destinationURL: URL
+    ) async throws -> Int {
+        let tempURL = destinationURL.deletingLastPathComponent()
+            .appendingPathComponent(".refine-export-\(UUID().uuidString).tmp")
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let handle = try FileHandle(forWritingTo: tempURL)
+        defer { try? handle.close() }
+
+        switch format {
+        case .csv:
+            try handle.write(contentsOf: UsageExporter.csvHeaderData())
+        case .json:
+            try handle.write(contentsOf: Data("[".utf8))
+        }
+
+        var cursor: UsageEventPageCursor?
+        var exportedCount = 0
+        var wroteJSONElement = false
+        let batchSize = 500
+        while true {
+            try Task.checkCancellation()
+            let page = try await repository.fetchEventsPage(
+                since: since,
+                until: nil,
+                after: cursor,
+                limit: batchSize
+            )
+            if !page.items.isEmpty {
+                switch format {
+                case .csv:
+                    let chunk = UsageExporter.csvRowsData(for: page.items, styleNames: styleNames)
+                    if !chunk.isEmpty {
+                        try handle.write(contentsOf: chunk)
+                    }
+                case .json:
+                    let elements = try UsageExporter.jsonElementsData(for: page.items, styleNames: styleNames)
+                    for elem in elements {
+                        if wroteJSONElement {
+                            try handle.write(contentsOf: Data(",".utf8))
+                        }
+                        try handle.write(contentsOf: elem)
+                        wroteJSONElement = true
+                    }
+                }
+                exportedCount += page.items.count
+            }
+            guard page.hasMore, let next = page.nextCursor else { break }
+            cursor = next
+        }
+
+        if format == .json {
+            try handle.write(contentsOf: Data("]".utf8))
+        }
+        try handle.synchronize()
+        try handle.close()
+        if FileManager.default.fileExists(atPath: destinationURL.path) {
+            _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: tempURL)
+        } else {
+            try FileManager.default.moveItem(at: tempURL, to: destinationURL)
+        }
+        return exportedCount
     }
 }
