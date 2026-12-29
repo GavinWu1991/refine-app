@@ -1,8 +1,16 @@
 import AppKit
+import Foundation
+import RefineMacSystem
 
 public enum RefineAppRunner {
     @MainActor
     public static func run() {
+        if CommandLine.arguments.contains("--check-tcc") {
+            let trusted = AccessibilityPermission.isTrusted()
+            fputs("TCC_TRUSTED=\(trusted ? "true" : "false")\n", stdout)
+            fflush(stdout)
+            exit(trusted ? 0 : 20)
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
