@@ -48,6 +48,9 @@ private struct KeySetupContent: View {
     @Bindable var navigation: SettingsNavigationState
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isQuickJumpPresented = false
+    @State private var isCommandHeld = false
+    @State private var flagsMonitor: Any?
 
     var body: some View {
         HStack(spacing: 0) {
@@ -65,6 +68,21 @@ private struct KeySetupContent: View {
                         subtitle: navigation.selectedTab.subtitle,
                         prominent: true
                     )
+
+                    SettingsHealthStripView(bootstrap: bootstrap) { tab, highlightID in
+                        selectTab(tab)
+                        navigation.highlightItem(highlightID)
+                    }
+
+                    if let highlighted = navigation.highlightedItemID,
+                       let match = QuickJumpCatalog.allEntries.first(where: {
+                           if case .settingsTab(_, let itemID) = $0.destination {
+                               return itemID == highlighted
+                           }
+                           return false
+                       }) {
+                        GlassNoticeBanner("已定位到：\(match.title)", tone: .neutral, icon: "scope")
+                    }
 
                     switch navigation.selectedTab {
                     case .general:
@@ -117,7 +135,7 @@ private struct KeySetupContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // Hidden ⌘1–⌘6 tab-switching shortcuts
+            // Hidden ⌘1–⌘6 tab-switching and ⌘K quick jump shortcuts
             HStack(spacing: 0) {
                 ForEach(SettingsTab.allCases) { tab in
                     Button(tab.title) {
@@ -125,6 +143,10 @@ private struct KeySetupContent: View {
                     }
                     .keyboardShortcut(tab.shortcutDigit, modifiers: .command)
                 }
+                Button("搜索设置") {
+                    isQuickJumpPresented.toggle()
+                }
+                .keyboardShortcut("k", modifiers: .command)
             }
             .frame(width: 0, height: 0)
             .opacity(0)
@@ -149,6 +171,33 @@ private struct KeySetupContent: View {
         }
         .onAppear {
             model.refreshSystemState()
+            flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+                isCommandHeld = event.modifierFlags.contains(.command)
+                return event
+            }
+        }
+        .onDisappear {
+            if let flagsMonitor {
+                NSEvent.removeMonitor(flagsMonitor)
+                self.flagsMonitor = nil
+            }
+        }
+        .overlay {
+            if isQuickJumpPresented {
+                QuickJumpPaletteView(isPresented: $isQuickJumpPresented) { entry in
+                    switch entry.destination {
+                    case .settingsTab(let rawTab, let highlightItemID):
+                        if let target = SettingsTab(rawValue: rawTab) {
+                            selectTab(target)
+                            navigation.highlightItem(highlightItemID)
+                        }
+                    case .historySection(let rawSection):
+                        if let section = HistorySection(rawValue: rawSection) {
+                            bootstrap.openHistory(section: section)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -181,6 +230,8 @@ private struct KeySetupContent: View {
                                     icon: tab.icon,
                                     isSelected: navigation.selectedTab == tab,
                                     needsAttention: needsAttention(for: tab),
+                                    shortcutHint: String(tab.shortcutDigit.character),
+                                    showShortcutHint: isCommandHeld,
                                     onSelect: { selectTab(tab) }
                                 )
                             }

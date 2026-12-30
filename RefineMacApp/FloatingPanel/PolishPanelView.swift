@@ -10,6 +10,8 @@ struct PolishPanelView: View {
     var onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isStatusPopoverPresented = false
 
     var body: some View {
         Group {
@@ -83,6 +85,10 @@ struct PolishPanelView: View {
             }
         }
         .onKeyPress(.escape) {
+            if isStatusPopoverPresented {
+                isStatusPopoverPresented = false
+                return .handled
+            }
             onClose()
             return .handled
         }
@@ -102,12 +108,20 @@ struct PolishPanelView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            if model.shouldShowCompactKeycapHint {
+                RefineHairline(opacity: GlassMetrics.separatorOpacity)
+                compactKeycapHintStrip
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var compactSingleRowBar: some View {
         HStack(spacing: 4) {
+            // Group 1: 3-tier style selector
             RefineStylePillBar(
                 styles: model.visibleStyles,
                 selectedStyleID: model.selectedStyleID
@@ -115,41 +129,25 @@ struct PolishPanelView: View {
                 model.selectStyle(styleID)
             }
 
-            if let badge = model.recommendationBadgeText {
+            // Group 2: Consolidated status indicator + permission warning (only when unauthorized)
+            if !model.compactStatusSummary.isEmpty {
+                compactStatusChip
+            }
+
+            if !model.accessibilityTrusted {
                 RefineIconChip(
-                    systemImage: "sparkles",
-                    helpText: badge
-                )
-                .accessibilityIdentifier("refine.panel.sceneBadge")
-            }
-
-            if model.selectedStyleID == PolishStyleID.syntaxFix {
-                Text("语法纠错")
-                    .font(RefineTheme.Font.hint)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("refine.panel.syntaxFixBadge")
-            }
-
-            if let richBadge = model.richLockedBadgeText {
-                RefinePillTag(text: richBadge, style: .accent)
-                    .accessibilityIdentifier("refine.panel.richBadge")
+                    systemImage: "hand.raised",
+                    helpText: "需要辅助功能权限以支持原位替换"
+                ) {
+                    AccessibilityPermission.request()
+                }
+                .accessibilityIdentifier("refine.panel.accessibilityWarning")
             }
 
             Spacer(minLength: 4)
 
-            redactionShield
-                .padding(.trailing, 2)
-
+            // Group 3: Diff toggle + overflow menu for low-frequency actions
             HStack(spacing: 3) {
-                if !model.accessibilityTrusted {
-                    RefineIconChip(
-                        systemImage: "hand.raised",
-                        helpText: "需要辅助功能权限以支持原位替换"
-                    ) {
-                        AccessibilityPermission.request()
-                    }
-                }
-
                 RefineIconChip(
                     title: compactDiffLabel,
                     isActive: model.diffMode != .clean,
@@ -157,20 +155,47 @@ struct PolishPanelView: View {
                 ) {
                     model.cycleDiffMode()
                 }
+                .accessibilityIdentifier("refine.panel.diffToggle")
 
-                RefineIconChip(
-                    title: "译",
-                    helpText: "切换到划词翻译模式"
-                ) {
-                    model.switchPanelMode(.translate)
+                Menu {
+                    Button {
+                        model.switchPanelMode(.translate)
+                    } label: {
+                        Label("切换到翻译模式", systemImage: "character.book.closed")
+                    }
+
+                    if model.hasRedactions && model.selectedTab.isAdoptable {
+                        Button {
+                            model.copySelectedRedacted()
+                        } label: {
+                            Label("以脱敏形式复制", systemImage: "shield.lefthalf.filled")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous))
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("更多操作")
+                .accessibilityHint("包含切换到翻译模式等低频操作")
+                .accessibilityIdentifier("refine.panel.moreMenu")
+                .hoverTip("更多操作（翻译模式、脱敏复制）")
+            }
 
+            // Group 4: Expand + Primary Adopt
+            HStack(spacing: 3) {
                 RefineIconChip(
                     systemImage: "arrow.up.left.and.arrow.down.right",
                     helpText: "展开原文与全部风格 Tab (⌘E)"
                 ) {
                     model.toggleExpanded()
                 }
+                .accessibilityIdentifier("refine.panel.expand")
 
                 if model.phase == .running && !model.hidesPrimaryAdopt {
                     RefineAdoptChip(title: model.primaryActionTitle, keycap: "↩") {
@@ -179,13 +204,92 @@ struct PolishPanelView: View {
                     .accessibilityIdentifier("refine.panel.adopt")
                     .hoverTip("↩ \(model.primaryActionTitle) · ⇧↩ \(model.secondaryActionTitle) · Tab 切风格")
                 }
-
-                RefineIconChip(
-                    systemImage: "xmark",
-                    helpText: "取消并关闭 (Esc)",
-                    action: onClose
-                )
             }
+
+            // Group 5: Close
+            RefineIconChip(
+                systemImage: "xmark",
+                helpText: "取消并关闭 (Esc)",
+                action: onClose
+            )
+            .accessibilityIdentifier("refine.panel.close")
+        }
+    }
+
+    private var compactStatusChip: some View {
+        let summary = model.compactStatusSummary
+        return Button {
+            isStatusPopoverPresented.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: summary.primaryIcon)
+                    .font(.system(size: 11, weight: .medium))
+                if summary.items.count > 1 {
+                    Text("\(summary.items.count)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                }
+            }
+            .foregroundStyle(RefineTheme.accent)
+            .frame(minWidth: 24, minHeight: 24)
+            .padding(.horizontal, summary.items.count > 1 ? 5 : 4)
+            .background(
+                RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous)
+                    .fill(RefineTheme.accentSoft(reduceTransparency: reduceTransparency))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: RefineTheme.Radius.pill, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("refine.panel.statusSummary")
+        .accessibilityLabel("当前状态指示（\(summary.items.count) 项）")
+        .accessibilityValue(summary.accessibilitySummary)
+        .accessibilityHint("点击展开状态详情")
+        .hoverTip(summary.accessibilitySummary)
+        .popover(isPresented: $isStatusPopoverPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(summary.items) { item in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(RefineTheme.accent)
+                            .frame(width: 16)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(item.detail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .frame(minWidth: 220, maxWidth: 280, alignment: .leading)
+            .background(
+                reduceTransparency
+                    ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+                    : AnyShapeStyle(.thinMaterial)
+            )
+        }
+    }
+
+    private var compactKeycapHintStrip: some View {
+        HStack(spacing: 6) {
+            Text("Tab 切档 · ⌘D 对比 · ⇧↩ 复制 · Esc 取消")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            Button("不再提示") {
+                model.dismissCompactKeycapHint()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(RefineTheme.accent)
+            .accessibilityIdentifier("refine.panel.dismissKeycapHint")
+            .accessibilityLabel("不再提示快捷键")
+            .accessibilityHint("关闭底部快捷键引导条")
         }
     }
 
@@ -225,9 +329,9 @@ struct PolishPanelView: View {
 
             HStack(spacing: 3) {
                 RefineIconChip(
-                    title: shortDiffLabel,
+                    title: compactDiffLabel,
                     isActive: model.diffMode != .clean,
-                    helpText: "切换 Diff 显示模式 (⌘D)"
+                    helpText: "切换对比模式：\(model.diffMode.title) (⌘D)"
                 ) {
                     model.cycleDiffMode()
                 }
@@ -271,7 +375,7 @@ struct PolishPanelView: View {
     private var compactBody: some View {
         switch model.phase {
         case .noProvider:
-            noProviderBanner
+            errorRecoveryBanner(PanelErrorRecoveryResolver.resolveNoProvider())
         case .partialPreview:
             Text(model.message ?? "选区过长，请缩短后再试。")
                 .font(RefineTheme.Font.candidateBody)
@@ -301,17 +405,9 @@ struct PolishPanelView: View {
                             icon: "exclamationmark.triangle"
                         )
                     }
-                    if model.hasRedactions && model.selectedTab.isAdoptable {
-                        HStack(spacing: 6) {
-                            Button("以脱敏形式复制") {
-                                model.copySelectedRedacted()
-                            }
-                            .buttonStyle(.glass)
-                            .controlSize(.mini)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    if let message = model.message, !message.isEmpty {
+                    if let recovery = model.activeErrorRecovery {
+                        errorRecoveryBanner(recovery)
+                    } else if let message = model.message, !message.isEmpty {
                         Text(message)
                             .font(RefineTheme.Font.hint)
                             .foregroundStyle(.secondary)
@@ -328,6 +424,36 @@ struct PolishPanelView: View {
             .scrollIndicators(.automatic)
             .scrollContentBackground(.hidden)
         }
+    }
+
+    @ViewBuilder
+    private func errorRecoveryBanner(_ recovery: PanelErrorRecovery) -> some View {
+        let bannerTone: GlassStatusTone = recovery.tone == .negative ? .negative : .warning
+        let iconName: String = switch recovery.kind {
+        case .networkOrTimeout: "wifi.exclamationmark"
+        case .rateLimitOrQuota: "speedometer"
+        case .authOrMissingConfig: "key.slash"
+        case .selectionDrift: "doc.on.clipboard"
+        }
+        GlassNoticeBanner(recovery.message, tone: bannerTone, icon: iconName) {
+            Button(recovery.actionTitle) {
+                switch recovery.action {
+                case .retryCurrentStyle:
+                    model.retrySelectedStyle()
+                case .switchToFallbackModel(let providerID, _):
+                    model.switchToFallbackModelAndRetry(providerID: providerID)
+                case .openModelSettings:
+                    onNeedsKeyWindow()
+                    onOpenSettings()
+                case .copyResultOnly:
+                    model.copySelectedResultKeepingPanelOpen()
+                }
+            }
+            .buttonStyle(.glass)
+            .controlSize(.mini)
+            .accessibilityIdentifier("refine.panel.errorRecoveryAction")
+        }
+        .accessibilityIdentifier("refine.panel.errorRecovery")
     }
 
     // MARK: - Expanded / Draft View (Source + Style Tabs + Single Primary Preview)
@@ -360,7 +486,9 @@ struct PolishPanelView: View {
                             model.selectStyle(styleID)
                         }
 
-                        if let message = model.message, !message.isEmpty {
+                        if let recovery = model.activeErrorRecovery {
+                            errorRecoveryBanner(recovery)
+                        } else if let message = model.message, !message.isEmpty {
                             Text(message)
                                 .font(RefineTheme.Font.hint)
                                 .foregroundStyle(.secondary)

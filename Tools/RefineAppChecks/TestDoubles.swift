@@ -233,9 +233,37 @@ final class InMemoryPolishRecordRepository: PolishRecordRepository, @unchecked S
         }
     }
 
-    func softDelete(id: String, at timestamp: String) async throws {}
-    func hideRecord(id: String, at timestamp: String) async throws -> Bool { false }
-    func restoreRecord(id: String, at timestamp: String) async throws -> Bool { false }
+    func softDelete(id: String, at timestamp: String) async throws {
+        lock.withLock {
+            if let idx = records.firstIndex(where: { $0.id == id }) {
+                records[idx].deletedAt = timestamp
+                records[idx].updatedAt = timestamp
+            }
+        }
+    }
+
+    func hideRecord(id: String, at timestamp: String) async throws -> Bool {
+        lock.withLock {
+            guard let idx = records.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else {
+                return false
+            }
+            records[idx].deletedAt = timestamp
+            records[idx].updatedAt = timestamp
+            return true
+        }
+    }
+
+    func restoreRecord(id: String, at timestamp: String) async throws -> Bool {
+        lock.withLock {
+            guard let idx = records.firstIndex(where: { $0.id == id && $0.deletedAt != nil }) else {
+                return false
+            }
+            records[idx].deletedAt = nil
+            records[idx].updatedAt = timestamp
+            records[idx].deletionCause = nil
+            return true
+        }
+    }
     func userHiddenRecords() async throws -> [PolishRecord] { [] }
     func markAdopted(id: String, at timestamp: String) async throws -> Bool { false }
     func markExtraction(id: String, state: String, at timestamp: String) async throws {}

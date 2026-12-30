@@ -32,6 +32,7 @@ enum RefineAppChecks {
         await inputMonitoringEliminationChecks()
         await richTextPolishAndPreservationEndToEnd()
         await perfOptimizationAppChecks()
+        await panelWindowUXAppChecks()
         print("RefineApp checks passed")
     }
 
@@ -2088,6 +2089,98 @@ enum RefineAppChecks {
         expect(history.phase == .idle, "releaseHeavyCaches resets history phase to .idle")
         expect(history.usageDashboard.buckets.isEmpty, "releaseHeavyCaches clears usage buckets")
         expect(history.usageDashboard.phase == .idle, "releaseHeavyCaches resets usage phase to .idle")
+    }
+
+    private static func panelWindowUXAppChecks() async {
+        final class LocalKnowledgeRepo: KnowledgePointRepository, @unchecked Sendable {
+            func insert(_ points: [KnowledgePoint]) async throws {}
+            func points(recordID: String) async throws -> [KnowledgePoint] { [] }
+            func archivePoints() async throws -> [KnowledgePoint] { [] }
+            func hidePoint(id: String, at timestamp: String) async throws -> Bool { false }
+            func restorePoint(id: String, at timestamp: String) async throws -> Bool { false }
+            func userHiddenPoints() async throws -> [KnowledgePoint] { [] }
+        }
+
+        // 1. Pagination count label ("已加载 N+ 条" when hasMoreTimeline == true)
+        let records = InMemoryPolishRecordRepository()
+        let knowledge = LocalKnowledgeRepo()
+        let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
+        for i in 0..<(HistoryModel.timelinePageSize + 5) {
+            let ts = Timestamp.string(for: baseDate.addingTimeInterval(Double(-i * 60)))
+            let record = PolishRecord(
+                id: "ux-rec-\(i)",
+                sourceText: "src \(i)",
+                polishedText: "dst \(i)",
+                sourceAppBundleID: "com.apple.Notes",
+                sourceAppName: "Notes",
+                tone: "technical",
+                styleID: "technical",
+                styleNameSnapshot: "Technical",
+                targetLocale: nil,
+                provider: "openai",
+                model: "gpt-4o-mini",
+                promptVersion: "fast-loop-v7",
+                adoptionState: AdoptionState.adopted,
+                adoptedAt: ts,
+                extractionState: ExtractionState.succeeded,
+                createdAt: ts,
+                updatedAt: ts,
+                deletedAt: nil
+            )
+            try? await records.insert(record)
+        }
+
+        let history = HistoryModel(repository: records, knowledge: knowledge)
+        history.reloadTimeline()
+        let loaded = await waitUntil { history.phase == .loaded && history.records.count == HistoryModel.timelinePageSize }
+        expect(loaded, "timeline loads first page of 50 records")
+        expect(history.hasMoreTimeline, "hasMoreTimeline is true when > 50 records exist")
+        expect(history.timelineCountLabel == "已加载 \(HistoryModel.timelinePageSize)+ 条", "timelineCountLabel shows 已加载 50+ 条")
+
+        // 2. Reversible hide + 5s Undo Toast restore
+        let firstID = history.records[0].id
+        let secondID = history.records[1].id
+        history.requestHideRecord(id: firstID)
+        expect(history.undoToast?.action == ReversibleHistoryAction.unhideRecord(id: firstID), "undoToast set for first hidden record")
+        let firstHidden = await waitUntil { !history.records.contains(where: { $0.id == firstID }) }
+        expect(firstHidden, "first record immediately hidden from timeline")
+
+        // Consecutive reversible action replaces previous undoToast
+        history.requestHideRecord(id: secondID)
+        expect(history.undoToast?.action == ReversibleHistoryAction.unhideRecord(id: secondID), "consecutive reversible action replaces undoToast")
+        let secondHidden = await waitUntil { !history.records.contains(where: { $0.id == secondID }) }
+        expect(secondHidden, "second record immediately hidden from timeline")
+
+        history.performUndoToastAction()
+        expect(history.undoToast == nil, "performUndoToastAction clears toast")
+        let secondRestored = await waitUntil { history.records.contains(where: { $0.id == secondID }) }
+        expect(secondRestored, "second record restored after Undo")
+
+        // 3. PolishPanelModel onboarding hint & structured recovery
+        let suiteName = "com.refine.mac.panelux.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let prefStore = CandidatePreferenceStore(defaults: defaults)
+        let stream = FakePolishStream()
+        stream.enqueue(styleID: PolishStyleID.technical, .success(chunks: ["Clean output."], chunkDelayMs: 5))
+        let panelModel = makeModel(stream: stream, sharedDefaults: defaults, preferenceStore: prefStore)
+        let selection = CapturePresentation.make(
+            rawText: "make this clean",
+            route: .direct,
+            bundleIdentifier: "com.apple.Notes",
+            appName: "Notes",
+            frame: nil,
+            anchorID: "anchor-ux"
+        )
+        panelModel.apply(selection)
+        let completed = await waitUntil { panelModel.selectedTab.status == .completed }
+        expect(completed, "panel stream completes")
+        expect(prefStore.preferences.compactKeycapHintShownCount == 1, "first invocation increments hint shown count")
+        panelModel.dismissCompactKeycapHint()
+        expect(!panelModel.shouldShowCompactKeycapHint, "dismiss hides keycap hint immediately")
+
+        // 4. Selection drift keeps panel open and exposes copyResultOnly recovery
+        panelModel.copySelectedResultKeepingPanelOpen()
+        expect(panelModel.message?.contains("已复制结果") == true, "copySelectedResultKeepingPanelOpen copies without closing")
     }
 }
 

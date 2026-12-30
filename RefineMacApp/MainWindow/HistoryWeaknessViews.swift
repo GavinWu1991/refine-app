@@ -186,10 +186,17 @@ struct WeaknessDetailView: View {
                 GlassSectionHeader(category.titleZh, subtitle: "同一根因会收成模式簇，并保留真实工作原句")
                 if clusters.isEmpty {
                     GlassCard {
-                        Text("这一类还没有可汇总的纠错记录。")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("这一类还没有可汇总的纠错记录。")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Button("前往时间轴") {
+                                model.section = .timeline
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
                     ForEach(clusters) { cluster in

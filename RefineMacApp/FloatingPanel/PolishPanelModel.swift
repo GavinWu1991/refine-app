@@ -167,6 +167,8 @@ final class PolishPanelModel {
     private var activeTelemetryByStyleID: [String: ActiveTabTelemetry] = [:]
     private(set) var tabUsageReadouts: [String: TabUsageReadout] = [:]
     private var usageEventIDsByStyleID: [String: String] = [:]
+    private var didRecordKeycapHintThisSession = false
+    private(set) var lastReplacementFailure: ReplacementFailure?
 
     var selectedTabUsageReadoutText: String? {
         tabUsageReadouts[selectedStyleID]?.formattedText
@@ -323,6 +325,108 @@ final class PolishPanelModel {
         }
         let styleName = coordinator.catalog.style(for: openingChoice.styleID)?.name ?? "推荐"
         return "\(app) · 推荐 \(styleName)"
+    }
+
+    var compactStatusSummary: CompactStatusSummary {
+        CompactStatusSummaryBuilder.build(
+            recommendationBadgeText: recommendationBadgeText,
+            isSyntaxFix: selectedStyleID == PolishStyleID.syntaxFix,
+            richLockedBadgeText: richLockedBadgeText,
+            redactionCount: hasRedactions ? totalRedactedCount : 0
+        )
+    }
+
+    var shouldShowCompactKeycapHint: Bool {
+        !isExpanded
+            && panelMode == .polish
+            && phase == .running
+            && OnboardingKeycapHintPolicy.shouldShow(preferences: preferenceStore.preferences)
+    }
+
+    func recordCompactKeycapHintShownIfNeeded() {
+        guard !didRecordKeycapHintThisSession, shouldShowCompactKeycapHint else { return }
+        didRecordKeycapHintThisSession = true
+        preferenceStore.update { prefs in
+            prefs = OnboardingKeycapHintPolicy.recordingShown(preferences: prefs)
+        }
+    }
+
+    func dismissCompactKeycapHint() {
+        didRecordKeycapHintThisSession = true
+        preferenceStore.update { prefs in
+            prefs = OnboardingKeycapHintPolicy.dismissing(preferences: prefs)
+        }
+    }
+
+    var activeErrorRecovery: PanelErrorRecovery? {
+        if phase == .noProvider {
+            return PanelErrorRecoveryResolver.resolveNoProvider()
+        }
+        if let lastReplacementFailure {
+            return PanelErrorRecoveryResolver.resolveReplacementFailure(lastReplacementFailure)
+        }
+        if case .failed(let failure) = selectedTab.status {
+            return PanelErrorRecoveryResolver.resolve(
+                polishFailure: failure,
+                fallbackTarget: availableFallbackTarget()
+            )
+        }
+        return nil
+    }
+
+    private func availableFallbackTarget() -> FallbackModelTarget? {
+        let currentID = activeCredentials?.provider
+        let states = providers.providerStates()
+        let candidates = states.filter { state in
+            state.isUsable
+                && state.provider != currentID
+                && (try? credentials.credentials(for: state.provider, modelOverride: nil)) != nil
+        }
+        if let local = candidates.first(where: { $0.category == .local }) {
+            return FallbackModelTarget(providerID: local.provider.rawValue, displayName: local.provider.displayName)
+        }
+        if let first = candidates.first {
+            return FallbackModelTarget(providerID: first.provider.rawValue, displayName: first.provider.displayName)
+        }
+        return nil
+    }
+
+    func retrySelectedStyle() {
+        lastReplacementFailure = nil
+        message = nil
+        retry(selectedStyleID)
+    }
+
+    func switchToFallbackModelAndRetry(providerID: String) {
+        let presetID = ProviderPresetID(rawValue: providerID)
+        guard let fallbackCreds = try? credentials.credentials(for: presetID, modelOverride: nil) else {
+            message = "备用模型当前不可用，请检查模型设置。"
+            return
+        }
+        lastReplacementFailure = nil
+        message = nil
+        activeCredentials = fallbackCreds
+        provider = fallbackCreds.provider
+        retry(selectedStyleID)
+    }
+
+    func copySelectedResultKeepingPanelOpen() {
+        let rawBody = selectedTab.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawBody.isEmpty else { return }
+        let finalText: String
+        if let redaction = sessionRedaction, redaction.hasRedactions {
+            switch redactionEngine.restore(rawBody, using: redaction.map) {
+            case .restored(let restored):
+                finalText = restored
+            case .incompletePlaceholders:
+                finalText = redactionEngine.maskedDisplayText(from: rawBody, using: redaction.map)
+            }
+        } else {
+            finalText = rawBody
+        }
+        copyText(finalText)
+        lastReplacementFailure = nil
+        message = "✓ 已复制结果（面板保留打开）"
     }
 
     var hidesPrimaryAdopt: Bool {
@@ -494,6 +598,8 @@ final class PolishPanelModel {
         }
         provider = nil
         message = nil
+        lastReplacementFailure = nil
+        didRecordKeycapHintThisSession = false
         phase = .idle
 
         if let richDoc = selection.richDocument, !richDoc.hasPolishableText {
@@ -1728,7 +1834,8 @@ final class PolishPanelModel {
         case .done:
             break
         case .unconfirmed:
-            message = "无法确认文字是否已经写入，原文可能已变化。可以改用「复制」。"
+            lastReplacementFailure = .selectionChanged
+            message = "无法确认文字是否已经写入，原文可能已变化。可以改用「仅复制结果」。"
         }
     }
 
@@ -1929,6 +2036,9 @@ final class PolishPanelModel {
             if !wasCompleted, coordinator.tabsByStyleID[event.styleID]?.status == .completed {
                 analyze(styleID: event.styleID)
                 verifyRichCompletion(for: event.styleID)
+                if event.styleID == selectedStyleID {
+                    recordCompactKeycapHintShownIfNeeded()
+                }
             }
         }
         notifyCompactSizeIfNeeded()

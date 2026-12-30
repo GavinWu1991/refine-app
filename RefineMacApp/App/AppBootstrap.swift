@@ -21,6 +21,7 @@ final class AppBootstrap {
     private(set) var launchError: String?
     private(set) var setupComplete = false
     private(set) var activeModelSummary: String?
+    private(set) var lastCompletedPolishResult: String?
     private var settingsWindow: SettingsWindowController?
     private var historyWindow: HistoryWindowController?
     private var onboardingWindow: OnboardingWindowController?
@@ -28,10 +29,76 @@ final class AppBootstrap {
     private var didStart = false
     private var databaseManager: DatabaseManager?
     private var idleMaintenanceTask: Task<Void, Never>?
+    private var reviewBadgePauseTask: Task<Void, Never>?
     weak var statusBar: StatusBarController?
 
     func refreshReviewBadge() {
         statusBar?.refreshReviewBadge()
+    }
+
+    @discardableResult
+    func copyLastPolishResult() -> Bool {
+        guard let text = lastCompletedPolishResult?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty
+        else {
+            return false
+        }
+        PasteboardClipboard().copy(text)
+        return true
+    }
+
+    func pauseReviewBadgeOneHour() {
+        candidatePreferences.update { prefs in
+            prefs = ReviewBadgePausePolicy.pauseOneHour(preferences: prefs)
+        }
+        refreshReviewBadge()
+        scheduleReviewBadgePauseRefreshIfNeeded()
+    }
+
+    func pauseReviewBadgeUntilTomorrow() {
+        candidatePreferences.update { prefs in
+            prefs = ReviewBadgePausePolicy.pauseUntilTomorrow(preferences: prefs)
+        }
+        refreshReviewBadge()
+        scheduleReviewBadgePauseRefreshIfNeeded()
+    }
+
+    func resumeReviewBadge() {
+        reviewBadgePauseTask?.cancel()
+        reviewBadgePauseTask = nil
+        candidatePreferences.update { prefs in
+            prefs = ReviewBadgePausePolicy.resumed(preferences: prefs)
+        }
+        refreshReviewBadge()
+    }
+
+    func scheduleReviewBadgePauseRefreshIfNeeded() {
+        reviewBadgePauseTask?.cancel()
+        reviewBadgePauseTask = nil
+        let now = Date()
+        guard let until = ReviewBadgePausePolicy.pausedUntilDate(
+            from: candidatePreferences.preferences,
+            now: now
+        ) else {
+            candidatePreferences.update { prefs in
+                prefs = ReviewBadgePausePolicy.clearIfExpired(preferences: prefs, now: now)
+            }
+            refreshReviewBadge()
+            return
+        }
+        let delaySeconds = max(1, until.timeIntervalSince(now))
+        reviewBadgePauseTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(delaySeconds))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.candidatePreferences.update { prefs in
+                prefs = ReviewBadgePausePolicy.clearIfExpired(preferences: prefs)
+            }
+            self.refreshReviewBadge()
+        }
     }
 
     func start() {
@@ -264,6 +331,10 @@ final class AppBootstrap {
                         PasteboardClipboard().copy(text)
                     },
                     onAdopted: { [weak self] record, _ in
+                        if let polished = record.polishedText,
+                           !polished.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            self?.lastCompletedPolishResult = polished
+                        }
                         self?.history?.reload()
                         self?.voiceProfile?.onPolishAdopted()
                         if record.extractionState == ExtractionState.running {
@@ -297,6 +368,7 @@ final class AppBootstrap {
                 self.styleLibrary?.reload()
                 self.voiceProfile?.reload()
                 self.history?.refreshReviewDueCount()
+                self.scheduleReviewBadgePauseRefreshIfNeeded()
                 self.updateCoordinator.scheduleBackgroundChecks()
                 await self.remoteCatalog.refresh(manual: false)
             }
@@ -306,8 +378,11 @@ final class AppBootstrap {
     }
 
     /// Brings up the single-instance History & Review Archive window.
-    func openHistory() {
+    func openHistory(section: HistorySection? = nil) {
         cancelIdleMaintenance()
+        if let section {
+            history?.section = section
+        }
         if historyWindow == nil {
             historyWindow = HistoryWindowController(bootstrap: self)
         }
@@ -315,12 +390,12 @@ final class AppBootstrap {
     }
 
     /// Brings up the Settings window (where LLM providers, endpoints, models, and API keys live).
-    func openSettings(tab: SettingsTab? = nil) {
+    func openSettings(tab: SettingsTab? = nil, highlightItemID: String? = nil) {
         cancelIdleMaintenance()
         if settingsWindow == nil {
             settingsWindow = SettingsWindowController(bootstrap: self)
         }
-        settingsWindow?.show(tab: tab)
+        settingsWindow?.show(tab: tab, highlightItemID: highlightItemID)
     }
 
     /// Called when the app has no normal visible windows; runs a gentle passive WAL checkpoint after 30 s idle.

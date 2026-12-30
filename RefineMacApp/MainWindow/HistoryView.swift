@@ -19,8 +19,11 @@ struct HistoryView: View {
             HistoryContent(
                 model: model,
                 viewState: viewState,
+                candidatePreferences: bootstrap.candidatePreferences,
                 defaultDiffMode: bootstrap.candidatePreferences.preferences.diffMode,
-                onOpenSettings: { bootstrap.openSettings() }
+                onOpenSettings: { tab, highlightID in
+                    bootstrap.openSettings(tab: tab, highlightItemID: highlightID)
+                }
             )
             .environment(\.historyTextLens, HistoryTextLens(
                 mode: bootstrap.privacyPreferences.preferences.historyTextDisplay,
@@ -46,13 +49,26 @@ struct HistoryView: View {
 private struct HistoryContent: View {
     @Bindable var model: HistoryModel
     @Bindable var viewState: HistoryViewState
+    var candidatePreferences: CandidatePreferenceStore
     var defaultDiffMode: DiffDisplayMode
-    var onOpenSettings: () -> Void
+    var onOpenSettings: (SettingsTab?, String?) -> Void
     @FocusState private var isSearchFocused: Bool
     @State private var customStartDate: Date = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
     @State private var customEndDate: Date = Date()
+    @State private var isQuickJumpPresented = false
+    @State private var isCommandHeld = false
+    @State private var dragStartWidth: Double?
+    @State private var flagsMonitor: Any?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var secondarySidebarWidth: Double {
+        candidatePreferences.preferences.historySecondarySidebarWidth
+    }
+
+    private var isSecondarySidebarCollapsed: Bool {
+        candidatePreferences.preferences.isHistorySecondarySidebarCollapsed
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -68,22 +84,94 @@ private struct HistoryContent: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: 0) {
-                    sidebar
-                        .frame(width: 320)
-                        .frame(maxHeight: .infinity)
+                    if !isSecondarySidebarCollapsed {
+                        sidebar
+                            .frame(width: secondarySidebarWidth)
+                            .frame(maxHeight: .infinity)
 
-                    Rectangle()
-                        .fill(RefineTheme.divider)
-                        .frame(width: 0.5)
+                        ZStack {
+                            Rectangle()
+                                .fill(RefineTheme.divider)
+                                .frame(width: 0.5)
+                            Rectangle()
+                                .fill(Color.clear)
+                                .frame(width: 6)
+                                .contentShape(Rectangle())
+                        }
+                        .onHover { hovering in
+                            if hovering {
+                                NSCursor.resizeLeftRight.push()
+                            } else {
+                                NSCursor.pop()
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 1)
+                                .onChanged { value in
+                                    let base = dragStartWidth ?? secondarySidebarWidth
+                                    if dragStartWidth == nil {
+                                        dragStartWidth = base
+                                    }
+                                    let next = CandidatePreferences.clampedHistorySecondarySidebarWidth(
+                                        base + value.translation.width
+                                    )
+                                    candidatePreferences.update { prefs in
+                                        prefs.historySecondarySidebarWidth = next
+                                    }
+                                }
+                                .onEnded { _ in
+                                    dragStartWidth = nil
+                                }
+                        )
+                        .accessibilityLabel("调整列表栏宽度")
+                    }
 
-                    detailPane
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 8) {
+                            Button {
+                                toggleSecondarySidebar()
+                            } label: {
+                                Image(systemName: isSecondarySidebarCollapsed ? "sidebar.left" : "sidebar.leading")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .accessibilityLabel(isSecondarySidebarCollapsed ? "展开列表栏" : "折叠列表栏")
+                            .accessibilityHint("快捷键 ⌘\\")
+                            .help(isSecondarySidebarCollapsed ? "展开列表栏 (⌘\\)" : "折叠列表栏 (⌘\\)")
+
+                            Spacer(minLength: 4)
+
+                            Button {
+                                isQuickJumpPresented = true
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "magnifyingglass")
+                                        .font(.system(size: 11))
+                                    Text("快速跳转")
+                                        .font(.caption)
+                                    RefineKeycap(text: "⌘K")
+                                }
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .accessibilityLabel("快速跳转与设置搜索")
+                            .accessibilityHint("快捷键 ⌘K")
+                        }
+                        .padding(.horizontal, GlassMetrics.pagePadding)
+                        .padding(.top, 8)
+                        .padding(.bottom, 2)
+
+                        detailPane
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // Hidden ⌘1–⌘7 section-switching and ⌘F search-focus shortcuts
+            // Hidden ⌘1–⌘7 section-switching, ⌘F search-focus, ⌘\ sidebar collapse, and ⌘K quick jump
             HStack(spacing: 0) {
                 ForEach(HistorySection.allCases) { section in
                     Button(section.title) {
@@ -98,22 +186,62 @@ private struct HistoryContent: View {
                     isSearchFocused = true
                 }
                 .keyboardShortcut("f", modifiers: .command)
+                Button("折叠或展开列表栏") {
+                    if model.section != .usage {
+                        toggleSecondarySidebar()
+                    }
+                }
+                .keyboardShortcut("\\", modifiers: .command)
+                Button("快速跳转") {
+                    isQuickJumpPresented.toggle()
+                }
+                .keyboardShortcut("k", modifiers: .command)
             }
             .frame(width: 0, height: 0)
             .opacity(0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .onAppear { model.onAppear() }
-        .overlay(alignment: .bottom) {
-            if let errorMessage = model.actionError {
-                GlassNoticeBanner(errorMessage, tone: .negative, icon: "exclamationmark.circle") {
-                    Button("关闭") { model.dismissActionError() }
-                        .buttonStyle(.glass)
-                        .controlSize(.small)
-                }
-                .padding(GlassMetrics.pagePadding)
+        .onAppear {
+            model.onAppear()
+            flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+                isCommandHeld = event.modifierFlags.contains(.command)
+                return event
             }
+        }
+        .onDisappear {
+            if let flagsMonitor {
+                NSEvent.removeMonitor(flagsMonitor)
+                self.flagsMonitor = nil
+            }
+        }
+        .overlay {
+            if isQuickJumpPresented {
+                QuickJumpPaletteView(isPresented: $isQuickJumpPresented) { entry in
+                    handleQuickJump(entry)
+                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 8) {
+                if let toast = model.undoToast {
+                    UndoToastBanner(
+                        message: toast.message,
+                        onUndo: { model.performUndoToastAction() },
+                        onDismiss: { model.dismissUndoToast() }
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if let errorMessage = model.actionError {
+                    GlassNoticeBanner(errorMessage, tone: .negative, icon: "exclamationmark.circle") {
+                        Button("关闭") { model.dismissActionError() }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .padding(GlassMetrics.pagePadding)
         }
         .confirmationDialog(
             model.pendingHide?.title ?? "",
@@ -164,7 +292,9 @@ private struct HistoryContent: View {
                                     title: section.title,
                                     icon: section.icon,
                                     isSelected: model.section == section,
-                                    shortcutHint: section == .reviewPractice ? model.reviewBadgeText : nil,
+                                    badgeCount: section == .reviewPractice && model.reviewDueCount > 0 ? model.reviewDueCount : nil,
+                                    shortcutHint: section.shortcutDigit,
+                                    showShortcutHint: isCommandHeld,
                                     onSelect: { selectSection(section) }
                                 )
                             }
@@ -197,7 +327,7 @@ private struct HistoryContent: View {
                 .help("刷新当前查看")
 
                 Button {
-                    onOpenSettings()
+                    onOpenSettings(nil, nil)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "slider.horizontal.3")
@@ -220,7 +350,7 @@ private struct HistoryContent: View {
     private var navigationSubtitle: String {
         switch model.section {
         case .timeline:
-            return "\(model.records.count) 条润色记录"
+            return model.hasMoreTimeline ? "已加载 \(model.records.count)+ 条润色记录" : "\(model.records.count) 条润色记录"
         case .archive:
             return "\(model.archive.clusters.count) 组高频表达"
         case .weakness:
@@ -237,6 +367,30 @@ private struct HistoryContent: View {
             return "本地调用与 Token 统计"
         case .hidden:
             return "\(model.hiddenRecords.count + model.hiddenPoints.count + model.hiddenTranslationRecords.count + model.hiddenSavedExpressions.count) 项已隐藏"
+        }
+    }
+
+    private func toggleSecondarySidebar() {
+        let next = !isSecondarySidebarCollapsed
+        if reduceMotion {
+            candidatePreferences.update { $0.isHistorySecondarySidebarCollapsed = next }
+        } else {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                candidatePreferences.update { $0.isHistorySecondarySidebarCollapsed = next }
+            }
+        }
+    }
+
+    private func handleQuickJump(_ entry: QuickJumpEntry) {
+        switch entry.destination {
+        case .historySection(let rawSection):
+            if let target = HistorySection(rawValue: rawSection) {
+                selectSection(target)
+            }
+        case .settingsTab(let rawTab, let highlightItemID):
+            if let target = SettingsTab(rawValue: rawTab) {
+                onOpenSettings(target, highlightItemID)
+            }
         }
     }
 
@@ -282,7 +436,7 @@ private struct HistoryContent: View {
                 if case .loading = model.phase {
                     GlassStatusBadge(text: "加载中", tone: .neutral, isBusy: true)
                 } else {
-                    GlassStatusBadge(text: "\(model.records.count) 条", tone: .neutral, monospaced: true)
+                    GlassStatusBadge(text: model.timelineCountLabel, tone: .neutral, monospaced: true)
                 }
             }
 
@@ -407,13 +561,13 @@ private struct HistoryContent: View {
                             }
                         }
                         if model.hasMoreTimeline {
-                            HStack {
+                            HStack(spacing: 8) {
                                 Spacer()
                                 if model.isLoadingMoreTimeline {
                                     ProgressView()
                                         .controlSize(.small)
                                 } else {
-                                    Button("加载更多") {
+                                    Button("继续向下滚动加载更多") {
                                         model.loadMoreTimeline()
                                     }
                                     .buttonStyle(.glass)

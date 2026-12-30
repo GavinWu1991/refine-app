@@ -93,6 +93,24 @@ enum StylesSettingsAnchor: String, Equatable, Hashable {
 final class SettingsNavigationState {
     var selectedTab: SettingsTab = .general
     var stylesAnchor: StylesSettingsAnchor?
+    var highlightedItemID: String?
+    private var highlightClearTask: Task<Void, Never>?
+
+    func highlightItem(_ id: String?) {
+        highlightClearTask?.cancel()
+        highlightClearTask = nil
+        highlightedItemID = id
+        guard let id else { return }
+        highlightClearTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(2))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.highlightedItemID == id else { return }
+            self.highlightedItemID = nil
+        }
+    }
 }
 
 /// Single-instance window controller for LLM configuration and app settings.
@@ -109,9 +127,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    func show(tab: SettingsTab? = nil) {
+    func show(tab: SettingsTab? = nil, highlightItemID: String? = nil) {
         if let tab {
             navigation.selectedTab = tab
+        }
+        if let highlightItemID {
+            navigation.highlightItem(highlightItemID)
         }
         let host = ensureHost()
         bootstrap.keys?.refreshSystemState()

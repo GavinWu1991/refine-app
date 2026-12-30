@@ -178,6 +178,21 @@ enum PendingHideAction: Identifiable, Equatable {
     }
 }
 
+enum ReversibleHistoryAction: Equatable {
+    case unhideRecord(id: String)
+    case unhideKnowledgePoint(id: String)
+    case unhideTranslation(id: String)
+    case unhideSavedExpression(id: String)
+    case restoreReviewCard(ReviewCard)
+}
+
+struct HistoryUndoToastState: Identifiable, Equatable {
+    let id: UUID
+    let message: String
+    let action: ReversibleHistoryAction
+    let expiresAt: Date
+}
+
 @MainActor
 @Observable
 final class HistoryModel {
@@ -320,6 +335,12 @@ final class HistoryModel {
     var isFullArchiveConsolidationConfirmPresented = false
     private(set) var actionError: String?
     var pendingHide: PendingHideAction?
+    private(set) var undoToast: HistoryUndoToastState?
+    private var undoDismissTask: Task<Void, Never>?
+
+    var timelineCountLabel: String {
+        hasMoreTimeline ? "已加载 \(records.count)+ 条" : "\(records.count) 条"
+    }
 
     let usageDashboard: UsageDashboardModel
 
@@ -999,19 +1020,67 @@ final class HistoryModel {
     // MARK: - Hide & Restore (US3)
 
     func requestHideRecord(id: String) {
-        pendingHide = .record(id)
+        performHideRecord(id: id)
+        showUndoToast(message: "已隐藏该润色记录", action: .unhideRecord(id: id))
     }
 
     func requestHidePoint(id: String) {
-        pendingHide = .point(id)
+        performHidePoint(id: id)
+        showUndoToast(message: "已隐藏该知识点", action: .unhideKnowledgePoint(id: id))
     }
 
     func requestHideTranslationRecord(id: String) {
-        pendingHide = .translationRecord(id)
+        performHideTranslationRecord(id: id)
+        showUndoToast(message: "已隐藏该翻译记录", action: .unhideTranslation(id: id))
     }
 
     func requestHideSavedExpression(id: String) {
-        pendingHide = .savedExpression(id)
+        performHideSavedExpression(id: id)
+        showUndoToast(message: "已隐藏该语料素材", action: .unhideSavedExpression(id: id))
+    }
+
+    func showUndoToast(message: String, action: ReversibleHistoryAction, now: Date = Date()) {
+        undoDismissTask?.cancel()
+        let toast = HistoryUndoToastState(
+            id: UUID(),
+            message: message,
+            action: action,
+            expiresAt: now.addingTimeInterval(5.0)
+        )
+        undoToast = toast
+        let toastID = toast.id
+        undoDismissTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.undoToast?.id == toastID else { return }
+            self.undoToast = nil
+        }
+    }
+
+    func dismissUndoToast() {
+        undoDismissTask?.cancel()
+        undoDismissTask = nil
+        undoToast = nil
+    }
+
+    func performUndoToastAction() {
+        guard let toast = undoToast else { return }
+        dismissUndoToast()
+        switch toast.action {
+        case .unhideRecord(let id):
+            restoreRecord(id: id)
+        case .unhideKnowledgePoint(let id):
+            restorePoint(id: id)
+        case .unhideTranslation(let id):
+            restoreTranslationRecord(id: id)
+        case .unhideSavedExpression(let id):
+            restoreSavedExpression(id: id)
+        case .restoreReviewCard(let card):
+            rejoinReviewCard(card)
+        }
     }
 
     func confirmPendingHide() {
@@ -2071,6 +2140,7 @@ final class HistoryModel {
         mutationTask?.cancel()
         mutationTask = Task { [weak self] in
             do {
+                let existingCard = try await reviewCardsRepo.card(id: id)
                 _ = try await reviewCardsRepo.removeFromPlan(cardID: id, at: Timestamp.string())
                 guard !Task.isCancelled, let self else { return }
                 if self.selectedReviewCardID == id {
@@ -2078,6 +2148,12 @@ final class HistoryModel {
                 }
                 self.reviewNotice = "已移出温习计划，作答历史仍可查看。"
                 self.reloadReviewPractice()
+                if let existingCard {
+                    self.showUndoToast(
+                        message: "已移出温习计划",
+                        action: .restoreReviewCard(existingCard)
+                    )
+                }
             } catch {
                 self?.actionError = "没能移出这张温习卡，请稍后重试。"
             }
