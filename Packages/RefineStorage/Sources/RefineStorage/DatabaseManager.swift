@@ -35,10 +35,24 @@ public final class DatabaseManager: Sendable {
         V12ReadWriteFSRSReview.register(on: &migrator)
         V13CustomModelPrices.register(on: &migrator)
         V14CustomProviders.register(on: &migrator)
+        V15PerfIndexes.register(on: &migrator)
         if let targetMigration {
             try migrator.migrate(pool, upTo: targetMigration)
         } else {
             try migrator.migrate(pool)
+        }
+    }
+
+    /// Runs a gentle non-blocking `PRAGMA wal_checkpoint(PASSIVE)` to keep the `-wal` file bounded.
+    @discardableResult
+    public func checkpointPassive() async -> Bool {
+        do {
+            try await pool.writeWithoutTransaction { db in
+                _ = try Row.fetchOne(db, sql: "PRAGMA wal_checkpoint(PASSIVE)")
+            }
+            return true
+        } catch {
+            return false
         }
     }
 

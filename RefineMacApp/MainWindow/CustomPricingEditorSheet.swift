@@ -35,7 +35,7 @@ struct CustomPricingEditorSheet: View {
                     HStack(spacing: 10) {
                         Picker("平台", selection: $selectedProvider) {
                             let builtIns = ProviderPresetID.allCases.filter { ProviderCatalog.preset(for: $0)?.category != .local }
-                            let extras = Set(model.allEvents.map(\.provider))
+                            let extras = Set(model.buckets.map(\.provider))
                                 .union(model.customPrices.map(\.providerID))
                                 .map { ProviderPresetID(rawValue: $0) }
                                 .filter { !builtIns.contains($0) }

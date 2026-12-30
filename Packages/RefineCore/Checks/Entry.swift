@@ -72,6 +72,7 @@ enum RefineCoreChecks {
         runOnboardingWizardChecks()
         runHotkeyLifecycleChecks()
         runRichTextChecks()
+        runPerfOptimizationChecks()
         print("RefineCore checks passed")
     }
 }

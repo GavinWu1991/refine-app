@@ -6,9 +6,11 @@ import Foundation
 import RefineCore
 
 public final class TextCaptureService: TextCapturing, @unchecked Sendable {
-    private let wake = WakeMemory()
+    private let capabilityCache: AXCapabilityCache
 
-    public init() {}
+    public init(capabilityCache: AXCapabilityCache = .shared) {
+        self.capabilityCache = capabilityCache
+    }
 
     public func captureSelection() async -> CapturedSelection {
         await captureSelection(targeting: nil)
@@ -18,24 +20,43 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         guard AccessibilityPermission.isTrusted() else {
             return .emptyDraft
         }
-        let fallbackPID: pid_t?
+        let targetInfo: (pid: pid_t?, key: AXProcessKey?)
         if let externalPID {
-            let alive = await MainActor.run {
-                NSRunningApplication(processIdentifier: externalPID)?.isTerminated == false
+            let resolved = await MainActor.run { () -> (Bool, AXProcessKey?) in
+                guard let app = NSRunningApplication(processIdentifier: externalPID), !app.isTerminated else {
+                    return (false, nil)
+                }
+                let key = AXProcessKey(
+                    pid: externalPID,
+                    launchTimeStamp: app.launchDate?.timeIntervalSince1970,
+                    bundleIdentifier: app.bundleIdentifier
+                )
+                return (true, key)
             }
-            guard alive else { return .emptyDraft }
-            fallbackPID = externalPID
+            guard resolved.0 else { return .emptyDraft }
+            targetInfo = (externalPID, resolved.1)
         } else {
-            fallbackPID = await MainActor.run {
+            targetInfo = await MainActor.run { () -> (pid_t?, AXProcessKey?) in
                 guard let frontmost = NSWorkspace.shared.frontmostApplication,
                       frontmost.bundleIdentifier != AppIdentity.bundleIdentifier
-                else { return nil }
-                return frontmost.processIdentifier
+                else { return (nil, nil) }
+                let key = AXProcessKey(
+                    pid: frontmost.processIdentifier,
+                    launchTimeStamp: frontmost.launchDate?.timeIntervalSince1970,
+                    bundleIdentifier: frontmost.bundleIdentifier
+                )
+                return (frontmost.processIdentifier, key)
             }
         }
 
+        let cache = self.capabilityCache
         let outcome = await Task.detached(priority: .userInitiated) {
-            Self.read(targetPID: externalPID, frontmostPID: fallbackPID, wake: self.wake)
+            Self.read(
+                targetPID: externalPID,
+                frontmostPID: targetInfo.pid,
+                processKeyHint: targetInfo.key,
+                capabilityCache: cache
+            )
         }.value
 
         switch outcome.kind {
@@ -127,7 +148,9 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         fallbackPlainText: String? = nil,
         fallbackRoute: CaptureRoute = .clipboard
     ) async -> CapturedSelection {
-        let snapshot = await MainActor.run { PasteboardSnapshot.take() }
+        let (snapshot, initialChangeCount) = await MainActor.run {
+            (PasteboardSnapshot.take(), NSPasteboard.general.changeCount)
+        }
         await waitForModifiersToRelease(upTo: 0.25)
         if Task.isCancelled {
             await MainActor.run { snapshot.restore() }
@@ -135,7 +158,34 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         }
         let mute = OutputMute.engage()
         postCommandC()
-        try? await Task.sleep(nanoseconds: 120_000_000)
+        let start = Date()
+        var didChange = false
+        while !Task.isCancelled {
+            let currentChangeCount = await MainActor.run { NSPasteboard.general.changeCount }
+            let elapsedMs = Int(Date().timeIntervalSince(start) * 1000.0)
+            switch ClipboardPollPolicy.evaluateChangePoll(
+                initialChangeCount: initialChangeCount,
+                currentChangeCount: currentChangeCount,
+                elapsedMs: elapsedMs
+            ) {
+            case .changedSettleAndRead:
+                didChange = true
+            case .timedOutReadNow:
+                break
+            case .keepPolling:
+                try? await Task.sleep(for: .milliseconds(ClipboardPollPolicy.pollIntervalMs))
+                continue
+            }
+            break
+        }
+        if Task.isCancelled {
+            await MainActor.run { snapshot.restore() }
+            OutputMute.restore(mute)
+            return .emptyDraft
+        }
+        if didChange && ClipboardPollPolicy.settleAfterChangeMs > 0 {
+            try? await Task.sleep(for: .milliseconds(ClipboardPollPolicy.settleAfterChangeMs))
+        }
         let (copied, richResult) = await MainActor.run { () -> (String, (document: RichDocumentIR, context: RichAssetContext)?) in
             let plain = PasteboardSnapshot.currentPlainText()
             let rich = RichPasteboardCodec.decodeFromPasteboard()
@@ -179,7 +229,7 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             if Task.isCancelled { return }
             let flags = CGEventSource.flagsState(.combinedSessionState)
             if flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]).isEmpty { return }
-            try? await Task.sleep(for: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(ClipboardPollPolicy.modifierReleasePollIntervalMs))
         }
     }
 
@@ -208,17 +258,29 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         var anchorID: String?
     }
 
-    private static func read(targetPID: pid_t?, frontmostPID: pid_t?, wake: WakeMemory) -> AXOutcome {
+    private static func read(
+        targetPID: pid_t?,
+        frontmostPID: pid_t?,
+        processKeyHint: AXProcessKey?,
+        capabilityCache: AXCapabilityCache
+    ) -> AXOutcome {
         if IsSecureEventInputEnabled() {
             return AXOutcome(kind: .secure, text: "", frame: nil, pid: targetPID ?? frontmostPID, anchorID: nil)
         }
+        func processKey(for pid: pid_t) -> AXProcessKey {
+            if let processKeyHint, processKeyHint.pid == pid {
+                return processKeyHint
+            }
+            return AXProcessKey(pid: pid)
+        }
+
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.4)
         let element: AXUIElement
         if let targetPID {
             let application = AXUIElementCreateApplication(targetPID)
             AXUIElementSetMessagingTimeout(application, 0.4)
-            wakeIfNeeded(application, pid: targetPID, wake: wake)
+            wakeIfNeeded(application, key: processKey(for: targetPID), cache: capabilityCache)
             var focused: CFTypeRef?
             guard AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
                   let focused
@@ -235,7 +297,7 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
                 // Electron / WebView2 apps may expose a focused element only after manual accessibility wakes.
                 let application = AXUIElementCreateApplication(frontmostPID)
                 AXUIElementSetMessagingTimeout(application, 0.4)
-                wakeIfNeeded(application, pid: frontmostPID, wake: wake)
+                wakeIfNeeded(application, key: processKey(for: frontmostPID), cache: capabilityCache)
                 var appFocused: CFTypeRef?
                 guard AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &appFocused) == .success,
                       let appFocused
@@ -256,7 +318,7 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         if let resolvedPID {
             let application = AXUIElementCreateApplication(resolvedPID)
             AXUIElementSetMessagingTimeout(application, 0.4)
-            if wakeIfNeeded(application, pid: resolvedPID, wake: wake) {
+            if wakeIfNeeded(application, key: processKey(for: resolvedPID), cache: capabilityCache) {
                 var wokenFocused: CFTypeRef?
                 if AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &wokenFocused) == .success,
                    let wokenFocused {
@@ -265,17 +327,23 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
                 }
             }
         }
-        if role(of: activeElement) == "AXSecureTextField" || subrole(of: activeElement) == "AXSecureTextField" {
+
+        // Read role & subrole once and reuse for security check, capability lookup, and anchor fingerprint.
+        var activeRole = role(of: activeElement)
+        var activeSubrole = subrole(of: activeElement)
+        if activeRole == "AXSecureTextField" || activeSubrole == "AXSecureTextField" {
             return AXOutcome(kind: .secure, text: "", frame: nil, pid: resolvedPID, anchorID: nil)
         }
         var selected: CFTypeRef?
         var status = AXUIElementCopyAttributeValue(activeElement, kAXSelectedTextAttribute as CFString, &selected)
         var text = status == .success ? (selected as? String ?? "") : ""
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let probed = probeEditableDescendant(from: activeElement) {
+           let probed = probeEditableDescendant(from: activeElement, rootRole: activeRole) {
             activeElement = probed.element
             AXUIElementSetMessagingTimeout(activeElement, 0.4)
-            if role(of: activeElement) == "AXSecureTextField" || subrole(of: activeElement) == "AXSecureTextField" {
+            activeRole = role(of: activeElement)
+            activeSubrole = subrole(of: activeElement)
+            if activeRole == "AXSecureTextField" || activeSubrole == "AXSecureTextField" {
                 return AXOutcome(kind: .secure, text: "", frame: nil, pid: resolvedPID, anchorID: nil)
             }
             if !probed.selectedText.isEmpty {
@@ -288,12 +356,52 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             }
         }
         let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let contextSnapshot = selectionContext(of: activeElement)
-        let frames = boundsAndFieldFrame(of: activeElement)
+        let resolvedKey = resolvedPID.map { processKey(for: $0) }
+        var roleCaps = resolvedKey.map { capabilityCache.profile(for: $0).capabilities(forRole: activeRole) } ?? AXRoleCapabilities()
+
+        // Read kAXSelectedTextRangeAttribute once and share across context snapshot and bounds probe.
+        var sharedRangeRef: CFTypeRef?
+        let sharedRangeStatus: AXError
+        if roleCaps.selectedTextRange == .unsupported {
+            sharedRangeStatus = .attributeUnsupported
+        } else {
+            sharedRangeStatus = AXUIElementCopyAttributeValue(
+                activeElement,
+                kAXSelectedTextRangeAttribute as CFString,
+                &sharedRangeRef
+            )
+            if sharedRangeStatus == .attributeUnsupported {
+                roleCaps.selectedTextRange = .unsupported
+            } else if sharedRangeStatus == .success {
+                roleCaps.selectedTextRange = .supported
+            }
+        }
+
+        let contextSnapshot = selectionContext(
+            of: activeElement,
+            rangeStatus: sharedRangeStatus,
+            rangeRef: sharedRangeRef,
+            roleCaps: &roleCaps
+        )
+        let frames = boundsAndFieldFrame(
+            of: activeElement,
+            rangeStatus: sharedRangeStatus,
+            rangeRef: sharedRangeRef,
+            roleCaps: &roleCaps
+        )
+        roleCaps.recordDirectRead(hadText: !blank)
+        if let resolvedKey {
+            let finalRoleCaps = roleCaps
+            capabilityCache.update(for: resolvedKey) { profile in
+                if let normalized = AXProcessCapabilities.normalizeRole(activeRole) {
+                    profile.byRole[normalized] = finalRoleCaps
+                }
+            }
+        }
         let fingerprint = SoftAnchorFingerprint(
             pid: resolvedPID ?? 0,
-            role: role(of: activeElement),
-            subrole: subrole(of: activeElement),
+            role: activeRole,
+            subrole: activeSubrole,
             fieldFrame: frames.fieldFrame ?? frames.frame
         )
         // The anchor lets replacement check later that this is still the same element and selection.
@@ -330,11 +438,20 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
     }
 
     @discardableResult
-    private static func wakeIfNeeded(_ application: AXUIElement, pid: pid_t, wake: WakeMemory) -> Bool {
-        guard !wake.contains(pid) else { return false }
+    private static func wakeIfNeeded(
+        _ application: AXUIElement,
+        key: AXProcessKey,
+        cache: AXCapabilityCache
+    ) -> Bool {
+        if cache.profile(for: key).shouldSkipManualWake {
+            return false
+        }
         let status = AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        wake.insert(pid)
-        guard status != .attributeUnsupported else { return false }
+        let supported = status != .attributeUnsupported
+        cache.update(for: key) { profile in
+            profile.recordManualWakeResult(supported: supported)
+        }
+        guard supported else { return false }
         let children = axChildren(application)
         for child in children {
             AXUIElementSetMessagingTimeout(child, 0.4)
@@ -347,14 +464,17 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         let deadline = Date().addingTimeInterval(0.2)
         while Date() < deadline {
             if !axChildren(application).isEmpty { return true }
-            Thread.sleep(forTimeInterval: 0.02)
+            Thread.sleep(forTimeInterval: 0.015)
         }
         return true
     }
 
-    private static func probeEditableDescendant(from root: AXUIElement) -> (element: AXUIElement, selectedText: String)? {
+    private static func probeEditableDescendant(
+        from root: AXUIElement,
+        rootRole: String?
+    ) -> (element: AXUIElement, selectedText: String)? {
         let containerRoles: Set<String> = ["AXWebArea", "AXGroup", "AXScrollArea"]
-        guard let rootRole = role(of: root), containerRoles.contains(rootRole) else {
+        guard let rootRole, containerRoles.contains(rootRole) else {
             return nil
         }
         let maxDepth = 4
@@ -420,7 +540,10 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
     }
 
     private static func selectionContext(
-        of element: AXUIElement
+        of element: AXUIElement,
+        rangeStatus: AXError,
+        rangeRef: CFTypeRef?,
+        roleCaps: inout AXRoleCapabilities
     ) -> (range: CFRange?, prefix: String?, suffix: String?, valueUTF16Length: Int?) {
         var lengthRef: CFTypeRef?
         let valueUTF16Length: Int?
@@ -431,8 +554,7 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             valueUTF16Length = nil
         }
 
-        var rangeRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+        guard rangeStatus == .success,
               let rangeRef,
               CFGetTypeID(rangeRef) == AXValueGetTypeID()
         else {
@@ -447,10 +569,14 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
             return (nil, nil, nil, valueUTF16Length)
         }
 
+        guard AXCapabilityPolicy.shouldAttemptStringForRange(roleCapabilities: roleCaps) else {
+            return (selection, nil, nil, valueUTF16Length)
+        }
+
         let contextWindow = 16
         let prefixLength = min(contextWindow, selection.location)
         let prefix = prefixLength > 0
-            ? stringForRange(of: element, location: selection.location - prefixLength, length: prefixLength)
+            ? stringForRange(of: element, location: selection.location - prefixLength, length: prefixLength, roleCaps: &roleCaps)
             : nil
 
         let suffixStart = selection.location + selection.length
@@ -460,26 +586,35 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         } else {
             suffixLength = contextWindow
         }
-        let suffix = suffixLength > 0
-            ? stringForRange(of: element, location: suffixStart, length: suffixLength)
+        let suffix = (suffixLength > 0 && AXCapabilityPolicy.shouldAttemptStringForRange(roleCapabilities: roleCaps))
+            ? stringForRange(of: element, location: suffixStart, length: suffixLength, roleCaps: &roleCaps)
             : nil
 
         return (selection, prefix, suffix, valueUTF16Length)
     }
 
-    private static func stringForRange(of element: AXUIElement, location: Int, length: Int) -> String? {
+    private static func stringForRange(
+        of element: AXUIElement,
+        location: Int,
+        length: Int,
+        roleCaps: inout AXRoleCapabilities
+    ) -> String? {
         guard location >= 0, length > 0 else { return nil }
         var probe = CFRange(location: location, length: length)
         guard let probeValue = AXValueCreate(.cfRange, &probe) else { return nil }
         var textRef: CFTypeRef?
-        guard AXUIElementCopyParameterizedAttributeValue(
+        let status = AXUIElementCopyParameterizedAttributeValue(
             element,
             kAXStringForRangeParameterizedAttribute as CFString,
             probeValue,
             &textRef
-        ) == .success else {
+        )
+        if status == .attributeUnsupported || status == .parameterizedAttributeUnsupported {
+            roleCaps.stringForRange = .unsupported
             return nil
         }
+        guard status == .success else { return nil }
+        roleCaps.stringForRange = .supported
         return textRef as? String
     }
 
@@ -499,30 +634,35 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         return value as? String
     }
 
-    /// Reads selection bounds first. If selection bounds succeed, `fieldFrame` stays `nil`.
+    /// Reads selection bounds first (reusing the already-fetched `selectedTextRange`). If selection bounds succeed, `fieldFrame` stays `nil`.
     /// If selection bounds time out (`.cannotComplete`), both stay `nil` and no second read is issued.
     /// Only when selection bounds are missing without timeout do we read the focused element's frame once.
     private static func boundsAndFieldFrame(
-        of element: AXUIElement
+        of element: AXUIElement,
+        rangeStatus: AXError,
+        rangeRef: CFTypeRef?,
+        roleCaps: inout AXRoleCapabilities
     ) -> (frame: SelectionFrame?, fieldFrame: SelectionFrame?) {
-        var range: CFTypeRef?
-        let rangeStatus = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range)
         if rangeStatus == .cannotComplete {
             return (nil, nil)
         }
-        if rangeStatus == .success, let range {
+        if rangeStatus == .success, let rangeRef,
+           AXCapabilityPolicy.shouldAttemptBoundsForRange(roleCapabilities: roleCaps) {
             var value: CFTypeRef?
             let boundsStatus = AXUIElementCopyParameterizedAttributeValue(
                 element,
                 kAXBoundsForRangeParameterizedAttribute as CFString,
-                range,
+                rangeRef,
                 &value
             )
             if boundsStatus == .cannotComplete {
                 return (nil, nil)
             }
-            if boundsStatus == .success, let value, let rect = cgRect(from: value),
+            if boundsStatus == .attributeUnsupported || boundsStatus == .parameterizedAttributeUnsupported {
+                roleCaps.boundsForRange = .unsupported
+            } else if boundsStatus == .success, let value, let rect = cgRect(from: value),
                isUsableSelectionRect(rect) {
+                roleCaps.boundsForRange = .supported
                 return (
                     SelectionFrame(
                         x: rect.origin.x,
@@ -536,33 +676,40 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         }
 
         // WebKit / Chromium / Electron apps often expose selection bounds via TextMarkerRange instead of NSRange.
-        var markerRange: CFTypeRef?
-        let markerStatus = AXUIElementCopyAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, &markerRange)
-        if markerStatus == .cannotComplete {
-            return (nil, nil)
-        }
-        if markerStatus == .success, let markerRange {
-            var markerBounds: CFTypeRef?
-            let markerBoundsStatus = AXUIElementCopyParameterizedAttributeValue(
-                element,
-                "AXBoundsForTextMarkerRange" as CFString,
-                markerRange,
-                &markerBounds
-            )
-            if markerBoundsStatus == .cannotComplete {
+        if AXCapabilityPolicy.shouldAttemptTextMarkerBounds(roleCapabilities: roleCaps) {
+            var markerRange: CFTypeRef?
+            let markerStatus = AXUIElementCopyAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, &markerRange)
+            if markerStatus == .cannotComplete {
                 return (nil, nil)
             }
-            if markerBoundsStatus == .success, let markerBounds, let rect = cgRect(from: markerBounds),
-               isUsableSelectionRect(rect) {
-                return (
-                    SelectionFrame(
-                        x: rect.origin.x,
-                        y: rect.origin.y,
-                        width: rect.size.width,
-                        height: rect.size.height
-                    ),
-                    nil
+            if markerStatus == .attributeUnsupported {
+                roleCaps.textMarkerRange = .unsupported
+            } else if markerStatus == .success, let markerRange {
+                var markerBounds: CFTypeRef?
+                let markerBoundsStatus = AXUIElementCopyParameterizedAttributeValue(
+                    element,
+                    "AXBoundsForTextMarkerRange" as CFString,
+                    markerRange,
+                    &markerBounds
                 )
+                if markerBoundsStatus == .cannotComplete {
+                    return (nil, nil)
+                }
+                if markerBoundsStatus == .attributeUnsupported || markerBoundsStatus == .parameterizedAttributeUnsupported {
+                    roleCaps.textMarkerRange = .unsupported
+                } else if markerBoundsStatus == .success, let markerBounds, let rect = cgRect(from: markerBounds),
+                   isUsableSelectionRect(rect) {
+                    roleCaps.textMarkerRange = .supported
+                    return (
+                        SelectionFrame(
+                            x: rect.origin.x,
+                            y: rect.origin.y,
+                            width: rect.size.width,
+                            height: rect.size.height
+                        ),
+                        nil
+                    )
+                }
             }
         }
 
@@ -648,22 +795,5 @@ public final class TextCaptureService: TextCapturing, @unchecked Sendable {
         keyUp?.flags = .maskCommand
         keyDown?.post(tap: .cghidEventTap)
         keyUp?.post(tap: .cghidEventTap)
-    }
-}
-
-private final class WakeMemory: @unchecked Sendable {
-    private let lock = NSLock()
-    private var pids = Set<pid_t>()
-
-    func contains(_ pid: pid_t) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return pids.contains(pid)
-    }
-
-    func insert(_ pid: pid_t) {
-        lock.lock()
-        defer { lock.unlock() }
-        pids.insert(pid)
     }
 }

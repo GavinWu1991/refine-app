@@ -31,6 +31,7 @@ enum RefineAppChecks {
         await onboardingWizardEndToEnd()
         await inputMonitoringEliminationChecks()
         await richTextPolishAndPreservationEndToEnd()
+        await perfOptimizationAppChecks()
         print("RefineApp checks passed")
     }
 
@@ -1978,4 +1979,146 @@ enum RefineAppChecks {
         expect(richReplacer.capturedPayloads.count == 1, "richReplacer received encoded payload")
         expect(RichAssetStore.shared.context(id: ctx.contextID) == nil, "adopt evicts RichAssetStore context")
     }
+
+    private static func perfOptimizationAppChecks() async {
+        // 1. PolishPanelModel.cancelAndDismiss() clears large text/candidate/translation buffers.
+        let stream = FakePolishStream()
+        let panelModel = makeModel(stream: stream)
+        let selection = CapturedSelection(
+            text: String(repeating: "Long paragraph ", count: 200),
+            bundleIdentifier: "com.apple.TextEdit",
+            appName: "TextEdit",
+            frame: nil,
+            isDraft: false,
+            route: .direct,
+            isPartialPreview: false
+        )
+        panelModel.apply(selection)
+        let streamed = await waitUntil { !panelModel.displayText(for: panelModel.selectedTab).isEmpty }
+        expect(streamed, "stream populated candidate output before dismiss")
+        panelModel.cancelAndDismiss()
+        expect(panelModel.sourceText.isEmpty, "cancelAndDismiss clears sourceText")
+        expect(panelModel.translationResult == nil, "cancelAndDismiss clears translationResult")
+        expect(panelModel.tabUsageReadouts.isEmpty, "cancelAndDismiss clears tabUsageReadouts")
+
+        // 2. HistoryModel pagination (pageSize = 50) + loadMoreTimeline() + releaseHeavyCaches().
+        let recordRepo = InMemoryPolishRecordRepository()
+        let baseDate = Date(timeIntervalSince1970: 1_798_000_000)
+        for i in 0..<120 {
+            let id = String(format: "rec-%03d", i)
+            let ts = Timestamp.string(for: baseDate.addingTimeInterval(Double(-i * 60)))
+            let rec = PolishRecord(
+                id: id,
+                sourceText: "Source \(i)",
+                polishedText: "Polished \(i)",
+                sourceAppBundleID: "com.apple.TextEdit",
+                sourceAppName: "TextEdit",
+                tone: "natural",
+                targetLocale: "en",
+                provider: "openai",
+                model: "gpt-4o-mini",
+                promptVersion: "fast-loop-v7",
+                adoptionState: AdoptionState.adopted,
+                adoptedAt: ts,
+                extractionState: ExtractionState.succeeded,
+                createdAt: ts,
+                updatedAt: ts,
+                deletedAt: nil
+            )
+            try? await recordRepo.insert(rec)
+        }
+        let usageRepo = LocalUsageEventMock()
+        for i in 0..<60 {
+            let ts = Timestamp.string(for: baseDate.addingTimeInterval(Double(-i * 60)))
+            let ev = LLMUsageEvent(
+                id: "ev-\(i)",
+                requestID: "req-\(i)",
+                polishRecordID: i % 2 == 0 ? String(format: "rec-%03d", i) : nil,
+                loopType: .fast,
+                provider: "openai",
+                model: "gpt-4o-mini",
+                styleID: "natural",
+                outcome: .succeeded,
+                ttftMs: 100,
+                durationMs: 350,
+                usage: LLMTokenUsage(promptTokens: 50, completionTokens: 30, source: .providerReported),
+                billingMode: .byok,
+                createdAt: ts
+            )
+            try? await usageRepo.insert(ev)
+        }
+
+        final class DummyKnowledgeRepo: KnowledgePointRepository, @unchecked Sendable {
+            func insert(_ points: [KnowledgePoint]) async throws {}
+            func points(recordID: String) async throws -> [KnowledgePoint] { [] }
+            func archivePoints() async throws -> [KnowledgePoint] { [] }
+            func hidePoint(id: String, at timestamp: String) async throws -> Bool { false }
+            func restorePoint(id: String, at timestamp: String) async throws -> Bool { false }
+            func userHiddenPoints() async throws -> [KnowledgePoint] { [] }
+        }
+
+        let history = HistoryModel(
+            repository: recordRepo,
+            knowledge: DummyKnowledgeRepo(),
+            usageEvents: usageRepo
+        )
+        history.reloadTimeline()
+        let firstLoaded = await waitUntil { history.phase == .loaded && history.records.count == 50 }
+        expect(firstLoaded, "HistoryModel loads first page of 50 records")
+        expect(history.hasMoreTimeline, "hasMoreTimeline is true when 120 records exist")
+
+        history.loadMoreTimeline()
+        let secondLoaded = await waitUntil { history.records.count == 100 && !history.isLoadingMoreTimeline }
+        expect(secondLoaded, "loadMoreTimeline appends next 50 records")
+        history.loadMoreTimeline()
+        let thirdLoaded = await waitUntil { history.records.count == 120 && !history.hasMoreTimeline }
+        expect(thirdLoaded, "loadMoreTimeline fetches final 20 records and clears hasMoreTimeline")
+
+        // 3. UsageDashboardModel bucket-backed reload & custom-price recompute.
+        history.usageDashboard.timeRange = .all
+        history.usageDashboard.reload()
+        let usageLoaded = await waitUntil { history.usageDashboard.phase == .loaded && history.usageDashboard.summary.totalEvents == 60 }
+        expect(usageLoaded, "UsageDashboardModel loads 60 events via aggregated buckets")
+        expect(!history.usageDashboard.buckets.isEmpty, "buckets populated")
+
+        // 4. releaseHeavyCaches clears memory arrays and resets phases cleanly.
+        history.releaseHeavyCaches()
+        expect(history.records.isEmpty, "releaseHeavyCaches clears timeline records")
+        expect(!history.hasMoreTimeline, "releaseHeavyCaches resets hasMoreTimeline")
+        expect(history.phase == .idle, "releaseHeavyCaches resets history phase to .idle")
+        expect(history.usageDashboard.buckets.isEmpty, "releaseHeavyCaches clears usage buckets")
+        expect(history.usageDashboard.phase == .idle, "releaseHeavyCaches resets usage phase to .idle")
+    }
+}
+
+private final class LocalUsageEventMock: UsageEventRepository, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [LLMUsageEvent] = []
+
+    func insert(_ event: LLMUsageEvent) async throws {
+        lock.withLock {
+            storage.append(event)
+        }
+    }
+
+    func attachPolishRecord(eventID: String, polishRecordID: String, at timestamp: String) async throws {}
+
+    func fetchEvents(since: String?, until: String?, includeDeleted: Bool) async throws -> [LLMUsageEvent] {
+        lock.withLock {
+            storage.filter { ev in
+                if !includeDeleted && ev.deletedAt != nil { return false }
+                if let since, ev.createdAt < since { return false }
+                if let until, ev.createdAt > until { return false }
+                return true
+            }
+        }
+    }
+
+    func fetchByPolishRecordID(_ polishRecordID: String) async throws -> [LLMUsageEvent] {
+        lock.withLock {
+            storage.filter { $0.polishRecordID == polishRecordID && $0.deletedAt == nil }
+        }
+    }
+
+    func softDelete(id: String, at timestamp: String) async throws {}
 }

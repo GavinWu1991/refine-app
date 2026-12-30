@@ -36,49 +36,52 @@ public enum UsageAggregator {
         var unpricedCount = 0
 
         mutating func add(_ event: LLMUsageEvent, priceCache: inout [PriceKey: ModelReferencePrice?]) {
-            count += 1
-            if event.loopType == .fast {
-                fastAttemptCount += 1
-                if let recordID = event.polishRecordID, !recordID.isEmpty {
-                    adoptedFastCount += 1
+            add(UsageAggregateBucket.bucketize([event])[0], priceCache: &priceCache)
+        }
+
+        mutating func add(_ bucket: UsageAggregateBucket, priceCache: inout [PriceKey: ModelReferencePrice?]) {
+            guard bucket.eventCount > 0 else { return }
+            count += bucket.eventCount
+            if bucket.loopType == .fast {
+                fastAttemptCount += bucket.eventCount
+                if bucket.hasPolishRecord {
+                    adoptedFastCount += bucket.eventCount
                 }
             }
-            totalPrompt += event.promptTokens
-            totalCompletion += event.completionTokens
-            totalCached += event.cachedTokens ?? 0
-            totalReasoning += event.reasoningTokens ?? 0
-            totalTokens += event.totalTokens
-            if let ttft = event.ttftMs {
-                ttftSum += ttft
-                ttftCount += 1
-            }
-            durationSum += event.durationMs
+            totalPrompt += bucket.sumPromptTokens
+            totalCompletion += bucket.sumCompletionTokens
+            totalCached += bucket.sumClampedCachedTokens
+            totalReasoning += bucket.sumReasoningTokens
+            totalTokens += bucket.sumTotalTokens
+            ttftSum += bucket.sumTTFTMs
+            ttftCount += bucket.countTTFTMs
+            durationSum += bucket.sumDurationMs
 
-            if event.billingMode == .localFree {
+            if bucket.billingMode == .localFree {
                 return
             }
-            let key = PriceKey(provider: event.provider, model: event.model)
+            let key = PriceKey(provider: bucket.provider, model: bucket.model)
             let resolvedPrice: ModelReferencePrice?
             if let cached = priceCache[key] {
                 resolvedPrice = cached
             } else {
                 let lookedUp = UsagePricingCatalog.price(
-                    for: event.model,
-                    provider: ProviderPresetID(rawValue: event.provider)
+                    for: bucket.model,
+                    provider: ProviderPresetID(rawValue: bucket.provider)
                 )
                 priceCache[key] = lookedUp
                 resolvedPrice = lookedUp
             }
             guard let price = resolvedPrice else {
-                unpricedCount += 1
+                unpricedCount += bucket.eventCount
                 return
             }
-            let cached = min(event.cachedTokens ?? 0, event.promptTokens)
-            let uncachedPrompt = max(0, event.promptTokens - cached)
+            let cached = min(bucket.sumClampedCachedTokens, bucket.sumPromptTokens)
+            let uncachedPrompt = max(0, bucket.sumPromptTokens - cached)
             let cachedRate = price.cachedInputUSDPer1M ?? price.inputUSDPer1M
             let inputCost = (Double(uncachedPrompt) / 1_000_000.0) * price.inputUSDPer1M
             let cachedCost = (Double(cached) / 1_000_000.0) * cachedRate
-            let outputCost = (Double(event.completionTokens) / 1_000_000.0) * price.outputUSDPer1M
+            let outputCost = (Double(bucket.sumCompletionTokens) / 1_000_000.0) * price.outputUSDPer1M
             costSum += inputCost + cachedCost + outputCost
         }
 
@@ -92,10 +95,14 @@ public enum UsageAggregator {
     }
 
     public static func summarize(_ events: [LLMUsageEvent]) -> UsageSummary {
+        summarize(buckets: UsageAggregateBucket.bucketize(events))
+    }
+
+    public static func summarize(buckets: [UsageAggregateBucket]) -> UsageSummary {
         var acc = UsageAccumulator()
         var priceCache: [PriceKey: ModelReferencePrice?] = [:]
-        for event in events where event.deletedAt == nil {
-            acc.add(event, priceCache: &priceCache)
+        for bucket in buckets {
+            acc.add(bucket, priceCache: &priceCache)
         }
         guard acc.count > 0 else {
             return .empty
@@ -123,13 +130,17 @@ public enum UsageAggregator {
     }
 
     public static func breakdownByModel(_ events: [LLMUsageEvent]) -> [UsageDimensionRow] {
+        breakdownByModel(buckets: UsageAggregateBucket.bucketize(events))
+    }
+
+    public static func breakdownByModel(buckets: [UsageAggregateBucket]) -> [UsageDimensionRow] {
         var grandTotal = 0
         var grouped: [PriceKey: UsageAccumulator] = [:]
         var priceCache: [PriceKey: ModelReferencePrice?] = [:]
-        for event in events where event.deletedAt == nil {
-            grandTotal += event.totalTokens
-            let key = PriceKey(provider: event.provider, model: event.model)
-            grouped[key, default: UsageAccumulator()].add(event, priceCache: &priceCache)
+        for bucket in buckets {
+            grandTotal += bucket.sumTotalTokens
+            let key = PriceKey(provider: bucket.provider, model: bucket.model)
+            grouped[key, default: UsageAccumulator()].add(bucket, priceCache: &priceCache)
         }
         return grouped.map { key, acc in
             let providerName = ProviderPresetID(rawValue: key.provider).displayName
@@ -148,12 +159,16 @@ public enum UsageAggregator {
     }
 
     public static func breakdownByLoopType(_ events: [LLMUsageEvent]) -> [UsageDimensionRow] {
+        breakdownByLoopType(buckets: UsageAggregateBucket.bucketize(events))
+    }
+
+    public static func breakdownByLoopType(buckets: [UsageAggregateBucket]) -> [UsageDimensionRow] {
         var grandTotal = 0
         var grouped: [UsageLoopType: UsageAccumulator] = [:]
         var priceCache: [PriceKey: ModelReferencePrice?] = [:]
-        for event in events where event.deletedAt == nil {
-            grandTotal += event.totalTokens
-            grouped[event.loopType, default: UsageAccumulator()].add(event, priceCache: &priceCache)
+        for bucket in buckets {
+            grandTotal += bucket.sumTotalTokens
+            grouped[bucket.loopType, default: UsageAccumulator()].add(bucket, priceCache: &priceCache)
         }
         return UsageLoopType.allCases.compactMap { loopType in
             guard let acc = grouped[loopType], acc.count > 0 else { return nil }
@@ -171,13 +186,20 @@ public enum UsageAggregator {
         _ events: [LLMUsageEvent],
         styleNames: [String: String] = [:]
     ) -> [UsageDimensionRow] {
+        breakdownByStyle(buckets: UsageAggregateBucket.bucketize(events), styleNames: styleNames)
+    }
+
+    public static func breakdownByStyle(
+        buckets: [UsageAggregateBucket],
+        styleNames: [String: String] = [:]
+    ) -> [UsageDimensionRow] {
         var grandTotal = 0
         var grouped: [String: UsageAccumulator] = [:]
         var priceCache: [PriceKey: ModelReferencePrice?] = [:]
-        for event in events where event.deletedAt == nil && event.loopType == .fast {
-            grandTotal += event.totalTokens
-            let key = event.styleID ?? "unknown"
-            grouped[key, default: UsageAccumulator()].add(event, priceCache: &priceCache)
+        for bucket in buckets where bucket.loopType == .fast {
+            grandTotal += bucket.sumTotalTokens
+            let key = bucket.styleID ?? "unknown"
+            grouped[key, default: UsageAccumulator()].add(bucket, priceCache: &priceCache)
         }
         return grouped.map { styleID, acc in
             let resolvedTitle = styleNames[styleID]

@@ -207,7 +207,12 @@ final class HistoryModel {
     }
 
     // Timeline state
+    static let timelinePageSize = 50
     private(set) var records: [PolishRecord] = []
+    private(set) var hasMoreTimeline = false
+    private(set) var isLoadingMoreTimeline = false
+    private var timelineCursor: PolishRecordPageCursor?
+    private var loadMoreTask: Task<Void, Never>?
     private(set) var points: [KnowledgePoint] = []
     private(set) var selectedRecordUsageEvents: [LLMUsageEvent] = []
     private(set) var phase: HistoryPhase = .idle
@@ -602,13 +607,75 @@ final class HistoryModel {
         }
     }
 
+    /// Releases heavy in-memory list/archive/dashboard caches when the History window closes.
+    /// Keeps lightweight filter/section preferences and does not interrupt detached Slow Loop tasks.
+    func releaseHeavyCaches() {
+        loadTask?.cancel()
+        loadTask = nil
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        facetsTask?.cancel()
+        facetsTask = nil
+        pointsTask?.cancel()
+        pointsTask = nil
+        archiveTask?.cancel()
+        archiveTask = nil
+        weaknessTask?.cancel()
+        weaknessTask = nil
+        hiddenTask?.cancel()
+        hiddenTask = nil
+        hiddenDetailTask?.cancel()
+        hiddenDetailTask = nil
+        translationVaultTask?.cancel()
+        translationVaultTask = nil
+        translationUsageTask?.cancel()
+        translationUsageTask = nil
+        reviewTask?.cancel()
+        reviewTask = nil
+        records.removeAll()
+        points.removeAll()
+        selectedRecordUsageEvents.removeAll()
+        pinnedRecord = nil
+        timelineCursor = nil
+        hasMoreTimeline = false
+        isLoadingMoreTimeline = false
+        archive = .empty
+        archivePhase = .idle
+        weaknessArchive = .empty
+        weaknessEntries.removeAll()
+        weaknessPhase = .idle
+        hiddenRecords.removeAll()
+        hiddenPoints.removeAll()
+        hiddenParentRecords.removeAll()
+        hiddenRecordPoints.removeAll()
+        hiddenPhase = .idle
+        translationHistoryItems.removeAll()
+        savedExpressionItems.removeAll()
+        hiddenTranslationRecords.removeAll()
+        hiddenSavedExpressions.removeAll()
+        lookupCountsByNormalizedQuery.removeAll()
+        selectedTranslationUsageEvents.removeAll()
+        vaultPhase = .idle
+        diagnosis = .empty
+        reviewQueue = .empty
+        selectedReviewLogs.removeAll()
+        removedReviewCards.removeAll()
+        reviewPhase = .idle
+        phase = .idle
+        usageDashboard.releaseHeavyCaches()
+    }
+
     func reloadTimeline(debounced: Bool = false) {
         loadTask?.cancel()
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        isLoadingMoreTimeline = false
         let currentFilter = searchFilter
         if phase != .loaded {
             phase = .loading
         }
         let needsPrepare = !hasLoadedOnce
+        let pageSize = Self.timelinePageSize
         loadTask = Task { [weak self, repository, prepareBeforeFirstLoad] in
             do {
                 if debounced {
@@ -618,18 +685,22 @@ final class HistoryModel {
                     await prepareBeforeFirstLoad()
                 }
                 guard !Task.isCancelled else { return }
-                let loadedRecords = try await repository.search(
+                let page = try await repository.searchPage(
                     filter: currentFilter,
                     now: Date(),
                     calendar: .current,
-                    limit: 1000
+                    after: nil,
+                    limit: pageSize
                 )
                 guard !Task.isCancelled, let self else { return }
+                let loadedRecords = page.items
                 let isFirstLoad = !self.hasLoadedOnce
                 let clearedFilters = self.lastLoadedFilter.hasActiveFilters && !currentFilter.hasActiveFilters
                 self.hasLoadedOnce = true
                 self.lastLoadedFilter = currentFilter
                 self.records = loadedRecords
+                self.timelineCursor = page.nextCursor
+                self.hasMoreTimeline = page.hasMore
                 if let current = self.selectedID {
                     if loadedRecords.contains(where: { $0.id == current }) {
                         self.pinnedRecord = nil
@@ -654,6 +725,38 @@ final class HistoryModel {
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.phase = .failed(userMessage(for: error))
+            }
+        }
+    }
+
+    func loadMoreTimeline() {
+        guard hasMoreTimeline, !isLoadingMoreTimeline, let cursor = timelineCursor else { return }
+        let currentFilter = lastLoadedFilter
+        let pageSize = Self.timelinePageSize
+        isLoadingMoreTimeline = true
+        loadMoreTask = Task { [weak self, repository] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.isLoadingMoreTimeline = false
+                }
+            }
+            do {
+                let page = try await repository.searchPage(
+                    filter: currentFilter,
+                    now: Date(),
+                    calendar: .current,
+                    after: cursor,
+                    limit: pageSize
+                )
+                guard !Task.isCancelled, let self else { return }
+                guard self.lastLoadedFilter == currentFilter else { return }
+                let existingIDs = Set(self.records.map(\.id))
+                let uniqueNew = page.items.filter { !existingIDs.contains($0.id) }
+                self.records.append(contentsOf: uniqueNew)
+                self.timelineCursor = page.nextCursor
+                self.hasMoreTimeline = page.hasMore
+            } catch {
+                // Non-fatal: keep already-loaded rows visible.
             }
         }
     }

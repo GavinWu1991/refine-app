@@ -1203,8 +1203,9 @@ final class PolishPanelModel {
         }
     }
 
-    /// Stops the session and any adoption, clears the capture anchor, and emits nothing.
+    /// Stops the session and any adoption, clears the capture anchor and large text/diff buffers, and emits nothing.
     /// Called by Esc, the close button, and a new capture. Output is discarded, not written back.
+    /// Detached Slow Loop tasks already submitted to `LearningCoordinator` keep their own value copies.
     func cancelAndDismiss() {
         adoptTask?.cancel()
         adoptTask = nil
@@ -1213,6 +1214,12 @@ final class PolishPanelModel {
         cancelTranslation()
         clearRichSession()
         clearAnchor()
+        sourceText = ""
+        sessionSourceText = ""
+        capturedText = ""
+        tabUsageReadouts.removeAll()
+        message = nil
+        phase = .idle
     }
 
     // MARK: - Instant Selection Translation
@@ -1346,6 +1353,7 @@ final class PolishPanelModel {
         translationTask = nil
         translationToken = nil
         translationPhase = .idle
+        translationResult = nil
         translationUsageReadout = nil
         translationItemCopiedID = nil
         translationLookupCount = 0

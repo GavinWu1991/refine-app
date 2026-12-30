@@ -234,6 +234,18 @@ public enum DynamicPricingEngine {
         customPrices: [CustomModelPrice] = [],
         remoteCatalog: RemotePricingCatalog? = nil
     ) -> UsagePricingInsights {
+        summarizeInsights(
+            buckets: UsageAggregateBucket.bucketize(events),
+            customPrices: customPrices,
+            remoteCatalog: remoteCatalog
+        )
+    }
+
+    public static func summarizeInsights(
+        buckets: [UsageAggregateBucket],
+        customPrices: [CustomModelPrice] = [],
+        remoteCatalog: RemotePricingCatalog? = nil
+    ) -> UsagePricingInsights {
         var totalUSD = 0.0
         var totalCNY = 0.0
         var hasUSD = false
@@ -246,26 +258,48 @@ public enum DynamicPricingEngine {
         var hasCustom = false
         var hasUnavailable = false
 
-        for event in events {
-            let result = estimateCost(for: event, customPrices: customPrices, remoteCatalog: remoteCatalog)
-            if result.provenance.isEstimated { hasEstimated = true }
-            if result.provenance == .custom { hasCustom = true }
-            if result.provenance == .unavailable {
+        for bucket in buckets where bucket.eventCount > 0 {
+            guard let resolved = resolvePrice(
+                model: bucket.model,
+                providerID: bucket.provider,
+                billingMode: bucket.billingMode,
+                customPrices: customPrices,
+                remoteCatalog: remoteCatalog
+            ) else {
                 hasUnavailable = true
                 continue
             }
-            guard let amount = result.amount else { continue }
-            switch result.currency {
+            if resolved.provenance.isEstimated { hasEstimated = true }
+            if resolved.provenance == .custom { hasCustom = true }
+
+            let amount: Double
+            if resolved.provenance == .localFree {
+                amount = 0
+            } else {
+                let cached = min(bucket.sumClampedCachedTokens, bucket.sumPromptTokens)
+                let uncachedPrompt = max(0, bucket.sumPromptTokens - cached)
+                let reasoning = min(bucket.sumClampedReasoningTokens, bucket.sumCompletionTokens)
+                let regularOutput = max(0, bucket.sumCompletionTokens - reasoning)
+                let cachedRate = resolved.cachedInputPer1M ?? resolved.inputPer1M
+                let reasoningRate = resolved.reasoningPer1M ?? resolved.outputPer1M
+                let inputCost = (Double(uncachedPrompt) / 1_000_000.0) * resolved.inputPer1M
+                let cachedCost = (Double(cached) / 1_000_000.0) * cachedRate
+                let outputCost = (Double(regularOutput) / 1_000_000.0) * resolved.outputPer1M
+                let reasoningCost = (Double(reasoning) / 1_000_000.0) * reasoningRate
+                amount = inputCost + cachedCost + outputCost + reasoningCost
+            }
+
+            switch resolved.currency {
             case .usd:
                 hasUSD = true
                 totalUSD += amount
-                usdCount += 1
-                usdTokens += max(0, event.totalTokens)
+                usdCount += bucket.eventCount
+                usdTokens += max(0, bucket.sumTotalTokens)
             case .cny:
                 hasCNY = true
                 totalCNY += amount
-                cnyCount += 1
-                cnyTokens += max(0, event.totalTokens)
+                cnyCount += bucket.eventCount
+                cnyTokens += max(0, bucket.sumTotalTokens)
             }
         }
 

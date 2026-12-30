@@ -24,7 +24,7 @@ struct UsageDashboardView: View {
                             .buttonStyle(.glass)
                             .controlSize(.small)
                     }
-                case .loading where model.allEvents.isEmpty:
+                case .loading where model.summary.totalEvents == 0:
                     GlassCard {
                         HStack(spacing: 8) {
                             ProgressView()
@@ -89,7 +89,7 @@ struct UsageDashboardView: View {
             }
             .buttonStyle(.glass)
             .controlSize(.small)
-            .disabled(model.filteredEvents.isEmpty)
+            .disabled(model.summary.totalEvents == 0 || model.isExporting)
         }
     }
 

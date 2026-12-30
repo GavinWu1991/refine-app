@@ -66,7 +66,7 @@ public enum PasteboardGuard {
 
         // Once Cmd+V has been posted, finish the settle window even if the caller cancels, so the
         // target app finishes reading the clipboard before the previous contents are restored.
-        let settleMs = chromiumFamily ? 400 : 250
+        let settleMs = ClipboardPollPolicy.pasteSettleMs(chromiumFamily: chromiumFamily)
         await Task.detached(priority: .userInitiated) {
             try? await Task.sleep(for: .milliseconds(settleMs))
         }.value
@@ -116,7 +116,7 @@ public enum PasteboardGuard {
             return .failed
         }
 
-        let settleMs = chromiumFamily ? 400 : 250
+        let settleMs = ClipboardPollPolicy.pasteSettleMs(chromiumFamily: chromiumFamily)
         await Task.detached(priority: .userInitiated) {
             try? await Task.sleep(for: .milliseconds(settleMs))
         }.value
@@ -163,7 +163,7 @@ public enum PasteboardGuard {
             let flags = CGEventSource.flagsState(.combinedSessionState)
             if flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]).isEmpty { return }
             do {
-                try await Task.sleep(for: .milliseconds(20))
+                try await Task.sleep(for: .milliseconds(ClipboardPollPolicy.modifierReleasePollIntervalMs))
             } catch {
                 return
             }

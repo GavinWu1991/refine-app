@@ -221,12 +221,16 @@ public struct TextReplacementService: TextReplacing, Sendable {
         await MainActor.run {
             _ = NSRunningApplication(processIdentifier: pid)?.activate()
         }
-        let deadline = Date().addingTimeInterval(0.3)
+        let start = Date()
+        let maxWait = Double(ClipboardPollPolicy.bringToFrontMaxWaitMs) / 1000.0
+        let deadline = start.addingTimeInterval(maxWait)
         while Date() < deadline {
             if cancelFlag.isCancelled || Task.isCancelled { return .timedOut }
             if await MainActor.run(body: isFrontmost) { return nil }
+            let elapsedMs = Int(Date().timeIntervalSince(start) * 1000.0)
+            let intervalMs = ClipboardPollPolicy.bringToFrontPollIntervalMs(elapsedMs: elapsedMs)
             do {
-                try await Task.sleep(for: .milliseconds(30))
+                try await Task.sleep(for: .milliseconds(intervalMs))
             } catch {
                 return .timedOut
             }

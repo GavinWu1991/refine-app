@@ -9,7 +9,7 @@
     input { width: 320px; padding: 8px; }
   </style>
 </head>
-<body>
+<body data-e2e-ready="true">
   <h2>Refine E2E Test Page</h2>
   <textarea id="editor" aria-label="Primary Editor">  initial draft with user_id PROJ-123 and @alice.
 second line  </textarea>
@@ -17,6 +17,14 @@ second line  </textarea>
   <input id="pw" type="password" value="super-secret-password" aria-label="Password Field" />
   <script>
     window.__leakedKeys = [];
+    window.__resetLeakedKeys = () => { window.__leakedKeys = []; };
+    window.__setEditorAndSelectAll = (text) => {
+      const ed = document.getElementById("editor");
+      ed.value = text;
+      ed.focus();
+      ed.setSelectionRange(0, ed.value.length);
+      return ed.value;
+    };
     window.addEventListener("keydown", (e) => {
       if (e.metaKey || e.key === "Escape") {
         window.__leakedKeys.push({ type: "keydown", key: e.key, meta: e.metaKey });
