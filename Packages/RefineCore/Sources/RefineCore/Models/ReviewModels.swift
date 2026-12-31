@@ -81,6 +81,11 @@ public struct ReviewPromptPayload: Sendable, Equatable, Codable {
     public var rationaleZh: String?
     public var sourceAppName: String?
     public var sourceCreatedAt: String?
+    public var isPaused: Bool?
+    public var leechActionCount: Int?
+    public var wordFamilyKey: String?
+    public var sourceSentenceKey: String?
+    public var relatedExpressionIDs: [String]?
 
     public init(
         cardType: ReviewCardType,
@@ -90,7 +95,12 @@ public struct ReviewPromptPayload: Sendable, Equatable, Codable {
         contrastText: String? = nil,
         rationaleZh: String? = nil,
         sourceAppName: String? = nil,
-        sourceCreatedAt: String? = nil
+        sourceCreatedAt: String? = nil,
+        isPaused: Bool? = nil,
+        leechActionCount: Int? = nil,
+        wordFamilyKey: String? = nil,
+        sourceSentenceKey: String? = nil,
+        relatedExpressionIDs: [String]? = nil
     ) {
         self.cardType = cardType
         self.promptText = promptText
@@ -100,6 +110,11 @@ public struct ReviewPromptPayload: Sendable, Equatable, Codable {
         self.rationaleZh = rationaleZh
         self.sourceAppName = sourceAppName
         self.sourceCreatedAt = sourceCreatedAt
+        self.isPaused = isPaused
+        self.leechActionCount = leechActionCount
+        self.wordFamilyKey = wordFamilyKey
+        self.sourceSentenceKey = sourceSentenceKey
+        self.relatedExpressionIDs = relatedExpressionIDs
     }
 
     public var isComplete: Bool {

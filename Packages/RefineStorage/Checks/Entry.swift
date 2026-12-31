@@ -29,6 +29,7 @@ enum RefineStorageChecks {
             try await v13CustomModelPrices()
             try await v14CustomProviders()
             try await v15PerfIndexesAnd20kBenchmark()
+            try await v16WritingCoachAndVocabSRS()
             try rejectsCloudSyncedPaths()
             print("RefineStorage checks passed")
         } catch {
@@ -2281,4 +2282,48 @@ private func v15PerfIndexesAnd20kBenchmark() async throws {
 private func durationMilliseconds(_ duration: Duration) -> Double {
     let c = duration.components
     return Double(c.seconds) * 1000.0 + Double(c.attoseconds) / 1_000_000_000_000_000.0
+}
+
+private func v16WritingCoachAndVocabSRS() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("refine-v16-tests-\(UUID().uuidString)", isDirectory: true)
+    let databaseURL = directory.appendingPathComponent("refine.sqlite")
+    let manager = try DatabaseManager(databaseURL: databaseURL)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let now = Timestamp.string(for: Date())
+    let termRepo = GRDBProtectedTermRepository(pool: manager.pool)
+    let manual = try await termRepo.upsertManual(term: "KubeFlowX", at: now)
+    expect(manual.isEnabled && manual.sourceKind == .manual, "manual protected term enabled")
+
+    let firstReject = try await termRepo.recordRejection(term: "AutoAcronym", at: now)
+    expect(!firstReject.isEnabled && firstReject.rejectionCount == 1, "first rejection does not force protection")
+    let secondReject = try await termRepo.recordRejection(term: "AutoAcronym", at: now)
+    expect(secondReject.isEnabled && secondReject.rejectionCount == 2, "second rejection auto-enables protection")
+
+    try await termRepo.softDelete(id: manual.id, at: now)
+    let active = try await termRepo.listActive()
+    expect(active.map(\.normalizedTerm) == ["autoacronym"], "soft-deleted term excluded from active list")
+
+    let feedbackRepo = GRDBHunkFeedbackRepository(pool: manager.pool)
+    try await feedbackRepo.record([
+        HunkFeedbackEvent(
+            sourceSpan: "KubeFlowX",
+            suggestedSpan: "Kubeflow",
+            decision: .rejected,
+            reasonCategory: .vocabularyUpgrade,
+            createdAt: now,
+            updatedAt: now
+        ),
+    ])
+    let rejections = try await feedbackRepo.recentRejections(limit: 10)
+    expect(rejections.count == 1 && rejections[0].sourceSpan == "KubeFlowX", "hunk rejection stored")
+
+    let familiarityRepo = GRDBFamiliarityOverrideRepository(pool: manager.pool)
+    try await familiarityRepo.setOverride(targetKind: "saved_expression", targetID: "expr-1", level: .mastered, at: now)
+    let level = try await familiarityRepo.override(targetKind: "saved_expression", targetID: "expr-1")
+    expect(level == .mastered, "familiarity override stored")
+    try await familiarityRepo.clearOverride(targetKind: "saved_expression", targetID: "expr-1", at: now)
+    let cleared = try await familiarityRepo.override(targetKind: "saved_expression", targetID: "expr-1")
+    expect(cleared == nil, "cleared familiarity override returns nil")
 }

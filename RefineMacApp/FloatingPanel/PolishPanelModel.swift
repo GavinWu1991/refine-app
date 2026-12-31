@@ -149,13 +149,13 @@ final class PolishPanelModel {
     /// Current session ID. Events for any other session are dropped.
     private(set) var sessionID: UUID?
 
-    private let preferenceStore: CandidatePreferenceStore
-    private let privacyPreferenceStore: PrivacyPreferenceStore
-    private let compiledCustomRules: @MainActor () -> CompiledCustomRules
+    let preferenceStore: CandidatePreferenceStore
+    let privacyPreferenceStore: PrivacyPreferenceStore
+    let compiledCustomRules: @MainActor () -> CompiledCustomRules
     private let externalPIIDetector: @Sendable (String, RedactionPreferences) -> [ExternalRedactionSpan]
     private let styleCatalogProvider: @MainActor () -> ResolvedStyleCatalog
-    private let voiceProfileSummaryProvider: @MainActor () -> String?
-    private let redactionEngine = RedactionEngine()
+    let voiceProfileSummaryProvider: @MainActor () -> String?
+    let redactionEngine = RedactionEngine()
 
     /// Active in-memory redaction state for the current session; destroyed immediately on cancel/dismiss/adopt.
     private(set) var sessionRedaction: RedactionResult?
@@ -355,9 +355,11 @@ final class PolishPanelModel {
     var onCompactContentChanged: @MainActor (String, Bool) -> Void = { _, _ in }
 
     private let records: any PolishRecordRepository
-    private let usageEvents: (any UsageEventRepository)?
+    let usageEvents: (any UsageEventRepository)?
     private let translationRecords: (any TranslationRecordRepository)?
     private let savedExpressions: (any SavedExpressionRepository)?
+    let protectedTermsRepo: (any ProtectedTermRepository)?
+    let hunkFeedbackRepo: (any HunkFeedbackRepository)?
     private let credentials: any ModelCredentialProviding
     private let providers: any ProviderSnapshotProviding
     private let routingPolicyProvider: @Sendable () -> ModelRoutingPolicy
@@ -370,9 +372,9 @@ final class PolishPanelModel {
     private let onAdopted: @MainActor (PolishRecord, LLMCredentials) -> Void
 
     /// Credentials used by the current session, reused by single-tab retries, lazy tabs, and adoption records.
-    private var activeCredentials: LLMCredentials?
+    var activeCredentials: LLMCredentials?
     /// Frozen source text for the active session, so edits to `sourceText` mid-stream do not skew diffs or retries.
-    private var sessionSourceText = ""
+    var sessionSourceText = ""
     private var styleStreamTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     private var pendingEvents: [StyleSessionEvent] = []
     /// Styles that have already painted a non-whitespace delta in the current attempt.
@@ -381,6 +383,14 @@ final class PolishPanelModel {
     private var preflightTask: Task<Void, Never>?
     private var adoptTask: Task<Void, Never>?
     private var activeAdoptToken: UUID?
+    var coachAssistTask: Task<Void, Never>?
+
+    var hunksByStyleID: [String: [DiffHunk]] = [:]
+    var backTranslationByStyleID: [String: BackTranslationResult] = [:]
+    var backTranslationError: String?
+    var isLoadingCoachAssist = false
+    var coachNotice: String?
+    var activeProtectedTerms: [ProtectedTerm] = []
 
     /// The selection exactly as captured. Used to frame the replacement and to detect changes.
     private var capturedText = ""
@@ -392,6 +402,8 @@ final class PolishPanelModel {
         usageEvents: (any UsageEventRepository)? = nil,
         translationRecords: (any TranslationRecordRepository)? = nil,
         savedExpressions: (any SavedExpressionRepository)? = nil,
+        protectedTerms: (any ProtectedTermRepository)? = nil,
+        hunkFeedback: (any HunkFeedbackRepository)? = nil,
         credentials: any ModelCredentialProviding,
         providers: any ProviderSnapshotProviding,
         replacer: any TextReplacing,
@@ -412,6 +424,8 @@ final class PolishPanelModel {
         self.usageEvents = usageEvents
         self.translationRecords = translationRecords
         self.savedExpressions = savedExpressions
+        self.protectedTermsRepo = protectedTerms
+        self.hunkFeedbackRepo = hunkFeedback
         self.credentials = credentials
         self.providers = providers
         self.replacer = replacer
@@ -496,6 +510,7 @@ final class PolishPanelModel {
         message = nil
         phase = .idle
 
+        loadProtectedTerms()
         if let richDoc = selection.richDocument, !richDoc.hasPolishableText {
             phase = .idle
             message = "选区仅包含图片或附件，没有可润色的文字。"
@@ -735,15 +750,22 @@ final class PolishPanelModel {
             skipGates.removeValue(forKey: styleID)
             skipEligibleStyleIDs.remove(styleID)
         }
+        let matchedTerms = ProtectedTermMatcher.matchingTerms(in: outboundSource, from: activeProtectedTerms)
         let composedPrompt = TabPromptComposer.compose(
             style: tab.style,
             source: outboundSource,
             targetLocaleOverride: nil,
             voiceProfileSummary: voiceProfileSummary,
+            intensity: preferences.rewriteIntensity,
+            protectedTerms: matchedTerms,
             allowsSkip: allowsSkip,
             richTextMode: isRich
         )
-        promptVersionByStyleID[styleID] = StylePromptComposer.promptVersion(allowsSkip: allowsSkip)
+        promptVersionByStyleID[styleID] = StylePromptComposer.promptVersion(
+            allowsSkip: allowsSkip,
+            intensity: preferences.rewriteIntensity,
+            hasProtectedTerms: !matchedTerms.isEmpty
+        )
         activeTelemetryByStyleID[styleID] = ActiveTabTelemetry(
             eventID: UUID().uuidString.lowercased(),
             requestID: UUID().uuidString.lowercased(),
@@ -760,6 +782,8 @@ final class PolishPanelModel {
             client: clientFactory(ready.wireProtocol),
             sourceText: outboundSource,
             voiceProfileSummary: voiceProfileSummary,
+            intensity: preferences.rewriteIntensity,
+            protectedTerms: matchedTerms,
             allowsSkip: allowsSkip,
             richTextMode: isRich,
             accelerationMode: accelerationMode,
@@ -951,7 +975,13 @@ final class PolishPanelModel {
             return
         }
         guard !hidesPrimaryAdopt else { return }
-        let rawBody = tab.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let styleHunks = hunksByStyleID[styleID] ?? []
+        if !styleHunks.isEmpty, HunkRecomposer.isAllRejected(hunks: styleHunks) {
+            message = "已保留全部原文（无改动）。"
+            return
+        }
+        let recomposedBody = styleHunks.isEmpty ? tab.text : HunkRecomposer.recompose(hunks: styleHunks)
+        let rawBody = recomposedBody.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawBody.isEmpty else {
             message = "这一版没有可采纳的文字。"
             return
@@ -1195,6 +1225,7 @@ final class PolishPanelModel {
                 slowLoopRecord.sourceText = slowLoopSourceText
                 slowLoopRecord.polishedText = slowLoopPolishedText
                 onAdopted(slowLoopRecord, ready)
+                recordHunkFeedbackIfNeeded(styleID: styleID, polishRecordID: adopted.id)
             } catch is CancellationError {
                 return
             } catch {
@@ -1685,6 +1716,13 @@ final class PolishPanelModel {
     }
 
     private func cancelSession() {
+        coachAssistTask?.cancel()
+        coachAssistTask = nil
+        isLoadingCoachAssist = false
+        hunksByStyleID = [:]
+        backTranslationByStyleID = [:]
+        backTranslationError = nil
+        coachNotice = nil
         for styleID in styleStreamTasks.keys {
             finalizeCancelledTelemetry(for: styleID)
         }
@@ -1929,6 +1967,7 @@ final class PolishPanelModel {
             if !wasCompleted, coordinator.tabsByStyleID[event.styleID]?.status == .completed {
                 analyze(styleID: event.styleID)
                 verifyRichCompletion(for: event.styleID)
+                refreshHunks(for: event.styleID)
             }
         }
         notifyCompactSizeIfNeeded()

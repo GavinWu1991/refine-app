@@ -5,13 +5,17 @@ import RefineMacSystem
 struct PrivacySettingsView: View {
     var privacyPreferences: PrivacyPreferenceStore
     var customLibrary: CustomRedactionLibraryModel?
+    var protectedTermsRepo: (any ProtectedTermRepository)? = nil
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var protectedTerms: [ProtectedTerm] = []
+    @State private var newProtectedTerm: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: GlassMetrics.sectionSpacing) {
             masterSwitchCard
             displayChoicesCard
+            protectedGlossaryCard
             recognitionMechanismsCard
             builtInCategoriesCard
             customLibrarySummaryCard
@@ -23,6 +27,76 @@ struct PrivacySettingsView: View {
                 )
             }
             complianceBoundaryCard
+        }
+        .task {
+            await reloadProtectedTerms()
+        }
+    }
+
+    private func reloadProtectedTerms() async {
+        guard let protectedTermsRepo else { return }
+        protectedTerms = (try? await protectedTermsRepo.listAll()) ?? []
+    }
+
+    private var protectedGlossaryCard: some View {
+        RefineSettingsGroup(icon: "text.badge.checkmark", title: "个人术语白名单（不再改写）") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    TextField("添加专有名词或团队缩写（如 KubeFlowX）", text: $newProtectedTerm)
+                        .textFieldStyle(.roundedBorder)
+                    Button("添加") {
+                        let term = newProtectedTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !term.isEmpty, let repo = protectedTermsRepo else { return }
+                        newProtectedTerm = ""
+                        Task {
+                            _ = try? await repo.upsertManual(term: term, at: Timestamp.string())
+                            await reloadProtectedTerms()
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .disabled(newProtectedTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || protectedTermsRepo == nil)
+                }
+
+                if protectedTerms.isEmpty {
+                    Text("在候选框展开态右键点击某处改动选择「不再改写这个词」，或在此手动添加，润色时将原样保留。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(protectedTerms) { item in
+                        HStack(spacing: 8) {
+                            Toggle(item.term, isOn: Binding(
+                                get: { item.isEnabled },
+                                set: { enabled in
+                                    guard let repo = protectedTermsRepo else { return }
+                                    Task {
+                                        try? await repo.setEnabled(id: item.id, enabled: enabled, at: Timestamp.string())
+                                        await reloadProtectedTerms()
+                                    }
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+
+                            Spacer()
+
+                            if item.sourceKind == .autoRejected {
+                                GlassStatusBadge(text: "自动沉淀", tone: .neutral)
+                            }
+
+                            Button("移除") {
+                                guard let repo = protectedTermsRepo else { return }
+                                Task {
+                                    try? await repo.softDelete(id: item.id, at: Timestamp.string())
+                                    await reloadProtectedTerms()
+                                }
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+            }
+            .padding(14)
         }
     }
 

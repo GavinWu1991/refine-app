@@ -76,10 +76,15 @@ struct ReviewPracticeDetailView: View {
                     GlassNoticeBanner(notice, tone: .neutral, icon: "info.circle")
                 }
 
+                if let leechCard = model.activeLeechCard {
+                    leechRescueCard(card: leechCard)
+                }
+
                 if let session = model.practiceSession {
                     practiceCard(session)
                 }
 
+                srsTuningAndHabitCard
                 diagnosisSection
                 weeklyNoteSection
                 practiceEmptySection
@@ -92,6 +97,139 @@ struct ReviewPracticeDetailView: View {
             if reduceTransparency {
                 Color(nsColor: .windowBackgroundColor)
             }
+        }
+    }
+
+    private var srsTuningAndHabitCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("记忆调优与每日微习惯")
+                        .font(.headline)
+                    Spacer()
+                    if let habit = model.dailyHabitSnapshot {
+                        GlassStatusBadge(
+                            text: habit.isFloorMet
+                                ? "今日保底已达标 (\(habit.completedUnits)/\(habit.floorTarget))"
+                                : "今日 \(habit.completedUnits)/\(habit.floorTarget) 张",
+                            tone: habit.isFloorMet ? .positive : .neutral,
+                            monospaced: true
+                        )
+                    }
+                }
+
+                if let habit = model.dailyHabitSnapshot {
+                    Text("近 30 天活跃 \(habit.activeDaysLast30.count) 天 · 本周新掌握 \(habit.weeklyMasteredCount) 个表达（漏签自动冷静恢复，不清零累计成果）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    RefineSegmentedControl(
+                        selection: model.reviewPreferences.srsTargetRetention,
+                        options: SRSTargetRetention.allCases.map { .init(value: $0, label: $0.titleZh) },
+                        onSelect: { model.setSRSTargetRetention($0) }
+                    )
+                    Spacer(minLength: 4)
+                    Button("本地校准曲线") {
+                        model.runLocalFSRSCalibration()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                }
+
+                if let calMsg = model.calibrationMessage {
+                    Text(calMsg)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    let isHalved = model.reviewPreferences.srsDailyCapHalvedOnDay == ReviewLoadForecaster.dayKey(for: Date())
+                    Button(isHalved ? "取消今日减半" : "今日上限减半") {
+                        model.toggleHalfDailyCapToday()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+
+                    let isVacation = model.reviewPreferences.srsVacationUntil != nil
+                    Button(isVacation ? "结束假期顺延" : "假期顺延 2 天") {
+                        model.toggleVacationDeferral(days: 2)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+
+                    Spacer()
+
+                    Button(model.reviewPreferences.speechAccent.titleZh) {
+                        model.toggleSpeechAccent()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+
+                    Button(model.reviewPreferences.speechSlowMode ? "0.8× 慢速" : "1.0× 常速") {
+                        model.toggleSpeechSlowMode()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                }
+
+                if !model.sevenDayForecast.isEmpty {
+                    HStack(spacing: 6) {
+                        Text("未来 7 天到期：")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(model.sevenDayForecast) { day in
+                            GlassStatusBadge(
+                                text: "\(day.dayString.suffix(5)) \(day.isDeferredByVacation ? "休" : "\(day.dueCount)")",
+                                tone: .neutral,
+                                monospaced: true
+                            )
+                        }
+                    }
+                }
+
+                if let speechNotice = model.speechNotice {
+                    GlassNoticeBanner(speechNotice, tone: .neutral, icon: "speaker.wave.2")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func leechRescueCard(card: ReviewCard) -> some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    GlassStatusBadge(text: "顽固卡重塑", tone: .warning)
+                    Text(card.promptPayload.answerText)
+                        .font(.headline)
+                    Spacer()
+                }
+                Text("这张表达已反复遗忘，暂停机械重复，选择一种更有效的方式：")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Button("换场景例句重出题") {
+                        model.handleLeechAction(.regenerateExample)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+
+                    Button("拆分核心搭配") {
+                        model.handleLeechAction(.splitCollocation)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+
+                    Button("暂停 / 归档") {
+                        model.handleLeechAction(.pauseCard)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -314,7 +452,18 @@ struct ReviewPracticeDetailView: View {
                     Text(historyText.show(session.item.promptText))
                         .font(.body)
                         .textSelection(.enabled)
-                    if !session.item.hintZh.isEmpty {
+                    if session.item.cardType == .cloze, !session.revealed {
+                        Text(
+                            ClozeProgressiveEngine.hintText(
+                                answer: session.item.answerText,
+                                level: model.clozeRevealLevel,
+                                revealedLetterCount: model.clozeRevealedLetters,
+                                intentZh: session.item.hintZh
+                            )
+                        )
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    } else if !session.item.hintZh.isEmpty {
                         Text(session.item.hintZh)
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -336,7 +485,19 @@ struct ReviewPracticeDetailView: View {
                     HStack(spacing: 8) {
                         if !session.revealed {
                             Button("提交并看参考答案") { model.submitPracticeAnswer() }
+                            if session.item.cardType == .cloze {
+                                Button("渐进提示") { model.advanceClozeHint() }
+                                    .buttonStyle(.glass)
+                            }
                         }
+                        Button {
+                            model.speakOffline(session.item.answerText)
+                        } label: {
+                            Label("朗读", systemImage: "speaker.wave.2")
+                        }
+                        .buttonStyle(.glass)
+                        .keyboardShortcut("r", modifiers: [])
+                        .accessibilityLabel("离线朗读参考表达")
                         if session.item.cardType == .cloze {
                             Button("生成干扰项") { model.requestPracticeDistractors() }
                                 .disabled(session.isRequestingAssist)

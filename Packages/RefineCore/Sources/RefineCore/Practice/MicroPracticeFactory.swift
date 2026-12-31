@@ -118,13 +118,8 @@ public enum MicroPracticeFactory {
         let preferredType = preferred ?? defaultType(for: expression)
         switch preferredType {
         case .cloze:
-            let sentence = firstNonEmpty(expression.sourceContext, expression.examples.first, expression.expressionText) ?? ""
-            let cloze = makeCloze(
-                sentence: sentence,
-                target: expression.expressionText,
-                hintZh: firstNonEmpty(expression.meaningOrTranslation, expression.usageNote) ?? ""
-            )
-            if cloze.status == .ready { return cloze }
+            let item = ClozeProgressiveEngine.makeItem(from: expression)
+            if item.status == .ready { return item }
             return makeActiveRecall(from: expression)
         case .activeRecall:
             let recall = makeActiveRecall(from: expression)

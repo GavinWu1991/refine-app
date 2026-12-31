@@ -4,10 +4,13 @@ public enum ReviewQueueBuilder {
     public static func snapshot(
         dueCards: [ReviewCard],
         dueCount: Int,
-        dailyCap: Int
+        dailyCap: Int,
+        halvedOnDay: String? = nil,
+        now: Date = Date()
     ) -> ReviewQueueSnapshot {
-        let cap = CandidatePreferences.clampedReviewDailyCap(dailyCap)
-        let recommended = Array(dueCards.prefix(cap))
+        let cap = ReviewLoadForecaster.effectiveDailyCap(baseCap: dailyCap, halvedOnDay: halvedOnDay, now: now)
+        let staggered = SpoilerProtectionScheduler.staggerDueCards(dueCards)
+        let recommended = Array(staggered.today.prefix(cap))
         return ReviewQueueSnapshot(
             recommended: recommended,
             dueCount: max(0, dueCount),

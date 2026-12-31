@@ -7,6 +7,8 @@ public struct PolishRequest: Sendable {
     public var voiceProfileSummary: String?
     public var allowsSkip: Bool
     public var richTextMode: Bool
+    public var intensity: RewriteIntensity
+    public var protectedTerms: [String]
     public var accelerationMode: PolishAccelerationMode
     public var systemPromptOverride: String?
     public var userMessageOverride: String?
@@ -23,6 +25,8 @@ public struct PolishRequest: Sendable {
         voiceProfileSummary: String? = nil,
         allowsSkip: Bool = false,
         richTextMode: Bool = false,
+        intensity: RewriteIntensity = .balanced,
+        protectedTerms: [String] = [],
         accelerationMode: PolishAccelerationMode = .polish,
         systemPromptOverride: String? = nil,
         userMessageOverride: String? = nil,
@@ -34,6 +38,8 @@ public struct PolishRequest: Sendable {
         self.voiceProfileSummary = voiceProfileSummary
         self.allowsSkip = allowsSkip
         self.richTextMode = richTextMode
+        self.intensity = intensity
+        self.protectedTerms = protectedTerms
         self.accelerationMode = accelerationMode
         self.systemPromptOverride = systemPromptOverride
         self.userMessageOverride = userMessageOverride
@@ -92,6 +98,8 @@ public struct OpenAICompatibleClient: PolishStreaming, Sendable {
             source: request.sourceText,
             targetLocaleOverride: request.targetLocale,
             voiceProfileSummary: request.voiceProfileSummary,
+            intensity: request.intensity,
+            protectedTerms: request.protectedTerms,
             allowsSkip: request.allowsSkip,
             richTextMode: request.richTextMode
         )
@@ -264,6 +272,8 @@ public struct AnthropicClient: PolishStreaming, Sendable {
             source: request.sourceText,
             targetLocaleOverride: request.targetLocale,
             voiceProfileSummary: request.voiceProfileSummary,
+            intensity: request.intensity,
+            protectedTerms: request.protectedTerms,
             allowsSkip: request.allowsSkip,
             richTextMode: request.richTextMode
         )

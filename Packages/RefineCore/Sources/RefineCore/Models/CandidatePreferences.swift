@@ -32,11 +32,24 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
     public var showReviewDueBadge: Bool
     public var weeklyDiagnosisNote: String?
     public var weeklyDiagnosisNoteAt: String?
+    public var rewriteIntensity: RewriteIntensity
+    public var srsTargetRetention: SRSTargetRetention
+    public var srsCalibratedWeights: [Double]?
+    public var srsCalibratedAt: String?
+    public var srsVacationUntil: String?
+    public var srsDailyCapHalvedOnDay: String?
+    public var speechAccent: OfflineSpeechAccent
+    public var speechSlowMode: Bool
+    public var dailyHabitFloorCards: Int
 
     public static let `default` = CandidatePreferences()
 
     public static func clampedReviewDailyCap(_ value: Int) -> Int {
         min(10, max(5, value))
+    }
+
+    public static func clampedDailyHabitFloorCards(_ value: Int) -> Int {
+        min(10, max(3, value))
     }
 
     public init(
@@ -58,7 +71,16 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         reviewRatingMode: ReviewRatingMode = .four,
         showReviewDueBadge: Bool = false,
         weeklyDiagnosisNote: String? = nil,
-        weeklyDiagnosisNoteAt: String? = nil
+        weeklyDiagnosisNoteAt: String? = nil,
+        rewriteIntensity: RewriteIntensity = .balanced,
+        srsTargetRetention: SRSTargetRetention = .balanced,
+        srsCalibratedWeights: [Double]? = nil,
+        srsCalibratedAt: String? = nil,
+        srsVacationUntil: String? = nil,
+        srsDailyCapHalvedOnDay: String? = nil,
+        speechAccent: OfflineSpeechAccent = .us,
+        speechSlowMode: Bool = false,
+        dailyHabitFloorCards: Int = 5
     ) {
         self.defaultTone = defaultTone
         self.defaultStyleID = defaultStyleID ?? PolishStyleID.styleID(for: defaultTone)
@@ -83,6 +105,15 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.showReviewDueBadge = showReviewDueBadge
         self.weeklyDiagnosisNote = weeklyDiagnosisNote
         self.weeklyDiagnosisNoteAt = weeklyDiagnosisNoteAt
+        self.rewriteIntensity = rewriteIntensity
+        self.srsTargetRetention = srsTargetRetention
+        self.srsCalibratedWeights = srsCalibratedWeights
+        self.srsCalibratedAt = srsCalibratedAt
+        self.srsVacationUntil = srsVacationUntil
+        self.srsDailyCapHalvedOnDay = srsDailyCapHalvedOnDay
+        self.speechAccent = speechAccent
+        self.speechSlowMode = speechSlowMode
+        self.dailyHabitFloorCards = Self.clampedDailyHabitFloorCards(dailyHabitFloorCards)
     }
 
     public func tone(for bundleID: String?) -> TonePreset {
@@ -325,6 +356,15 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         case showReviewDueBadge
         case weeklyDiagnosisNote
         case weeklyDiagnosisNoteAt
+        case rewriteIntensity
+        case srsTargetRetention
+        case srsCalibratedWeights
+        case srsCalibratedAt
+        case srsVacationUntil
+        case srsDailyCapHalvedOnDay
+        case speechAccent
+        case speechSlowMode
+        case dailyHabitFloorCards
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -348,6 +388,15 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         try container.encode(showReviewDueBadge, forKey: .showReviewDueBadge)
         try container.encodeIfPresent(weeklyDiagnosisNote, forKey: .weeklyDiagnosisNote)
         try container.encodeIfPresent(weeklyDiagnosisNoteAt, forKey: .weeklyDiagnosisNoteAt)
+        try container.encode(rewriteIntensity.rawValue, forKey: .rewriteIntensity)
+        try container.encode(srsTargetRetention.rawValue, forKey: .srsTargetRetention)
+        try container.encodeIfPresent(srsCalibratedWeights, forKey: .srsCalibratedWeights)
+        try container.encodeIfPresent(srsCalibratedAt, forKey: .srsCalibratedAt)
+        try container.encodeIfPresent(srsVacationUntil, forKey: .srsVacationUntil)
+        try container.encodeIfPresent(srsDailyCapHalvedOnDay, forKey: .srsDailyCapHalvedOnDay)
+        try container.encode(speechAccent.rawValue, forKey: .speechAccent)
+        try container.encode(speechSlowMode, forKey: .speechSlowMode)
+        try container.encode(dailyHabitFloorCards, forKey: .dailyHabitFloorCards)
     }
 
     public init(from decoder: Decoder) throws {
@@ -397,6 +446,37 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.showReviewDueBadge = (try? container?.decodeIfPresent(Bool.self, forKey: .showReviewDueBadge)) ?? false
         self.weeklyDiagnosisNote = try? container?.decodeIfPresent(String.self, forKey: .weeklyDiagnosisNote)
         self.weeklyDiagnosisNoteAt = try? container?.decodeIfPresent(String.self, forKey: .weeklyDiagnosisNoteAt)
+        if let rawIntensity = try? container?.decodeIfPresent(String.self, forKey: .rewriteIntensity),
+           let parsedIntensity = RewriteIntensity(rawValue: rawIntensity) {
+            self.rewriteIntensity = parsedIntensity
+        } else {
+            self.rewriteIntensity = .balanced
+        }
+        if let rawRetention = try? container?.decodeIfPresent(String.self, forKey: .srsTargetRetention),
+           let parsedRetention = SRSTargetRetention(rawValue: rawRetention) {
+            self.srsTargetRetention = parsedRetention
+        } else {
+            self.srsTargetRetention = .balanced
+        }
+        if let rawWeights = try? container?.decodeIfPresent([Double].self, forKey: .srsCalibratedWeights),
+           rawWeights.count == 19,
+           rawWeights.allSatisfy({ $0.isFinite }) {
+            self.srsCalibratedWeights = rawWeights
+        } else {
+            self.srsCalibratedWeights = nil
+        }
+        self.srsCalibratedAt = try? container?.decodeIfPresent(String.self, forKey: .srsCalibratedAt)
+        self.srsVacationUntil = try? container?.decodeIfPresent(String.self, forKey: .srsVacationUntil)
+        self.srsDailyCapHalvedOnDay = try? container?.decodeIfPresent(String.self, forKey: .srsDailyCapHalvedOnDay)
+        if let rawAccent = try? container?.decodeIfPresent(String.self, forKey: .speechAccent),
+           let parsedAccent = OfflineSpeechAccent(rawValue: rawAccent) {
+            self.speechAccent = parsedAccent
+        } else {
+            self.speechAccent = .us
+        }
+        self.speechSlowMode = (try? container?.decodeIfPresent(Bool.self, forKey: .speechSlowMode)) ?? false
+        let decodedFloor = (try? container?.decodeIfPresent(Int.self, forKey: .dailyHabitFloorCards)) ?? 5
+        self.dailyHabitFloorCards = Self.clampedDailyHabitFloorCards(decodedFloor)
         var cleanedOverrides: [String: TonePreset] = [:]
         if let rawOverrides = try? container?.decodeIfPresent([String: String].self, forKey: .sceneToneOverrides) {
             for (appID, rawTone) in rawOverrides {

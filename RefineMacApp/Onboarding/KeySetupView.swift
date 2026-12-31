@@ -107,7 +107,8 @@ private struct KeySetupContent: View {
                     case .privacy:
                         PrivacySettingsView(
                             privacyPreferences: privacyPreferences,
-                            customLibrary: customRedactionLibrary
+                            customLibrary: customRedactionLibrary,
+                            protectedTermsRepo: bootstrap.protectedTermsRepo
                         )
                     }
                 }

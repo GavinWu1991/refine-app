@@ -330,13 +330,15 @@ final class HistoryModel {
     private let usageEvents: (any UsageEventRepository)?
     private let translationRecordsRepo: (any TranslationRecordRepository)?
     private let savedExpressionsRepo: (any SavedExpressionRepository)?
-    private let diagnosisRepository: (any ReadWriteDiagnosisRepository)?
-    private let reviewCardsRepo: (any ReviewCardRepository)?
-    private let candidatePreferences: CandidatePreferenceStore?
-    private let reviewAssistClient: ReviewAssistClient?
-    private let loadReviewAssistCredentials: @Sendable () -> LLMCredentials?
-    private let redactionPreferencesProvider: @MainActor () -> RedactionPreferences
-    private let customRulesProvider: @MainActor () -> CompiledCustomRules
+    let diagnosisRepository: (any ReadWriteDiagnosisRepository)?
+    let reviewCardsRepo: (any ReviewCardRepository)?
+    let familiarityOverridesRepo: (any FamiliarityOverrideRepository)?
+    let speechSynthesizer: (any OfflineSpeechSynthesizing)?
+    let candidatePreferences: CandidatePreferenceStore?
+    let reviewAssistClient: ReviewAssistClient?
+    let loadReviewAssistCredentials: @Sendable () -> LLMCredentials?
+    let redactionPreferencesProvider: @MainActor () -> RedactionPreferences
+    let customRulesProvider: @MainActor () -> CompiledCustomRules
     var onReviewStateChanged: (@MainActor () -> Void)?
 
     // Translation & Corpus Vault state
@@ -385,6 +387,16 @@ final class HistoryModel {
     private(set) var selectedReviewLogs: [ReviewLog] = []
     private(set) var removedReviewCards: [ReviewCard] = []
     var reviewNotice: String?
+    var allActiveReviewCards: [ReviewCard] = []
+    var sevenDayForecast: [DailyReviewForecast] = []
+    var dailyHabitSnapshot: DailyHabitSnapshot?
+    var familiarityOverridesByID: [String: FamiliarityLevel] = [:]
+    var activeLeechCard: ReviewCard?
+    var activeLeechStatus: LeechStatus?
+    var calibrationMessage: String?
+    var clozeRevealLevel: ClozeRevealLevel = .level0IntentOnly
+    var clozeRevealedLetters: Int = 0
+    var speechNotice: String?
     private var reviewTask: Task<Void, Never>?
     private var weeklyNoteTask: Task<Void, Never>?
     private var practiceAssistTask: Task<Void, Never>?
@@ -419,6 +431,8 @@ final class HistoryModel {
         savedExpressions: (any SavedExpressionRepository)? = nil,
         diagnosisRepository: (any ReadWriteDiagnosisRepository)? = nil,
         reviewCards: (any ReviewCardRepository)? = nil,
+        familiarityOverrides: (any FamiliarityOverrideRepository)? = nil,
+        speechSynthesizer: (any OfflineSpeechSynthesizing)? = nil,
         customPrices: (any CustomModelPriceRepository)? = nil,
         remotePricingProvider: @escaping @MainActor () -> RemotePricingCatalog? = { nil },
         candidatePreferences: CandidatePreferenceStore? = nil,
@@ -440,6 +454,8 @@ final class HistoryModel {
         self.savedExpressionsRepo = savedExpressions
         self.diagnosisRepository = diagnosisRepository
         self.reviewCardsRepo = reviewCards
+        self.familiarityOverridesRepo = familiarityOverrides
+        self.speechSynthesizer = speechSynthesizer
         self.candidatePreferences = candidatePreferences
         self.reviewAssistClient = reviewAssistClient
         self.loadReviewAssistCredentials = loadReviewAssistCredentials
@@ -1719,24 +1735,48 @@ final class HistoryModel {
                 let built = ReadWriteDiagnosis.build(from: inputs, now: now)
                 let dueCount: Int
                 let dueCards: [ReviewCard]
+                let allActive: [ReviewCard]
+                let recentLogs: [ReviewLog]
                 if let reviewCardsRepo {
                     dueCount = try await reviewCardsRepo.dueCount(now: Timestamp.string(for: now))
                     dueCards = try await reviewCardsRepo.dueCards(
                         now: Timestamp.string(for: now),
-                        limit: prefs.reviewDailyCap
+                        limit: prefs.reviewDailyCap * 2
                     )
+                    allActive = try await reviewCardsRepo.allActiveCards()
+                    let thirtyDaysAgo = Timestamp.string(for: now.addingTimeInterval(-30 * 86_400))
+                    recentLogs = try await reviewCardsRepo.recentLogs(since: thirtyDaysAgo)
                 } else {
                     dueCount = 0
                     dueCards = []
+                    allActive = []
+                    recentLogs = []
                 }
+                let loadedOverrides = (try? await self?.familiarityOverridesRepo?.allOverrides(targetKind: "saved_expression")) ?? [:]
                 guard !Task.isCancelled, let self else { return }
                 self.diagnosisInputs = inputs
                 self.diagnosis = built
                 self.reviewDueCount = dueCount
+                self.allActiveReviewCards = allActive
+                self.familiarityOverridesByID = loadedOverrides
                 self.reviewQueue = ReviewQueueBuilder.snapshot(
                     dueCards: dueCards,
                     dueCount: dueCount,
-                    dailyCap: prefs.reviewDailyCap
+                    dailyCap: prefs.reviewDailyCap,
+                    halvedOnDay: prefs.srsDailyCapHalvedOnDay,
+                    now: now
+                )
+                let vacationDate = prefs.srsVacationUntil.flatMap { Self.parseDayString($0) }
+                self.sevenDayForecast = ReviewLoadForecaster.forecastNext7Days(
+                    cards: allActive,
+                    from: now,
+                    vacationUntil: vacationDate
+                )
+                self.dailyHabitSnapshot = DailyHabitTracker.snapshot(
+                    logs: recentLogs,
+                    cards: allActive,
+                    floorTarget: prefs.dailyHabitFloorCards,
+                    now: now
                 )
                 self.weeklyNote = Self.decodeWeeklyNote(prefs.weeklyDiagnosisNote)
                 self.weeklyNoteAt = prefs.weeklyDiagnosisNoteAt
@@ -2106,17 +2146,30 @@ final class HistoryModel {
                     self?.actionError = "这张温习卡已不在计划中。"
                     return
                 }
+                let prefs = self?.reviewPreferences ?? .default
                 let result = try ReviewScheduler.apply(
                     card: card,
                     rating: rating,
                     reviewedAt: Date(),
                     durationMs: duration,
-                    ratingMode: mode
+                    ratingMode: mode,
+                    requestRetention: prefs.srsTargetRetention.retentionValue,
+                    weights: prefs.srsCalibratedWeights
                 )
                 try await reviewCardsRepo.commitReview(result)
+                let cardLogs = (try? await reviewCardsRepo.logs(cardID: card.id)) ?? [result.log]
+                let leechStatus = LeechDetector.evaluate(card: result.card, recentLogs: cardLogs)
                 guard !Task.isCancelled, let self else { return }
                 self.practiceSession = nil
-                self.reviewNotice = "已记下这次评价，下次温习时间已更新。"
+                self.clozeRevealLevel = .level0IntentOnly
+                self.clozeRevealedLetters = 0
+                if leechStatus.isLeech {
+                    self.activeLeechCard = result.card
+                    self.activeLeechStatus = leechStatus
+                    self.reviewNotice = "检测到顽固卡（累计遗忘 \(leechStatus.cumulativeLapses) 次），建议换个角度重塑或暂停。"
+                } else {
+                    self.reviewNotice = "已记下这次评价，下次温习时间已更新。"
+                }
                 self.reloadReviewPractice()
             } catch ReviewSchedulerError.ratingNotAllowed {
                 self?.actionError = "当前评价方式不接受这一档。"

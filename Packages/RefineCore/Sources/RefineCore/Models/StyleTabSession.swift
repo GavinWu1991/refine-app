@@ -459,6 +459,8 @@ public enum TabPromptComposer {
         source: String,
         targetLocaleOverride: String? = nil,
         voiceProfileSummary: String? = nil,
+        intensity: RewriteIntensity = .balanced,
+        protectedTerms: [String] = [],
         allowsSkip: Bool = false,
         richTextMode: Bool = false
     ) -> ComposedPolishPrompt {
@@ -476,6 +478,8 @@ public enum TabPromptComposer {
             source: source,
             targetLocaleOverride: targetLocaleOverride,
             voiceProfileSummary: voiceProfileSummary,
+            intensity: intensity,
+            protectedTerms: protectedTerms,
             allowsSkip: allowsSkip,
             richTextMode: richTextMode
         )

@@ -4,6 +4,16 @@ public enum FastLoopPrompts {
     /// Any wording change below must also change this version.
     public static let version = "fast-loop-v8"
 
+    public static func protectedTermsRule(for terms: [String]) -> String? {
+        let cleaned = terms.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return nil }
+        let joined = cleaned.joined(separator: ", ")
+        return """
+        Personal glossary (copy these terms verbatim, including exact case and punctuation; never translate, pluralize, or replace them):
+        \(joined)
+        """
+    }
+
     /// Appended only when this polish is allowed to stop without a rewrite.
     public static let skipRule = """
     Skip rule. This applies only when the draft is already grammatical, idiomatic, clear, and fully matches the active style, and needs no insertion, deletion, or replacement.

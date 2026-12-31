@@ -16,6 +16,9 @@ public protocol ReviewCardRepository: Sendable {
     func dueCount(now: String) async throws -> Int
     func logs(cardID: String) async throws -> [ReviewLog]
     func commitReview(_ result: ReviewScheduleResult) async throws
+    func allActiveCards() async throws -> [ReviewCard]
+    func recentLogs(since timestamp: String) async throws -> [ReviewLog]
+    func updatePayload(cardID: String, payload: ReviewPromptPayload, at timestamp: String) async throws
 }
 
 public enum ReviewCardRepositoryError: Error, Sendable, Equatable {

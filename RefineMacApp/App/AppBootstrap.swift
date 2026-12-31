@@ -14,6 +14,7 @@ final class AppBootstrap {
     private(set) var customRedactionLibrary: CustomRedactionLibraryModel?
     private(set) var styleLibrary: StyleLibraryModel?
     private(set) var voiceProfile: VoiceProfileModel?
+    private(set) var protectedTermsRepo: (any ProtectedTermRepository)?
     let candidatePreferences = CandidatePreferenceStore()
     let privacyPreferences = PrivacyPreferenceStore()
     let updateCoordinator = UpdateCoordinator()
@@ -53,6 +54,11 @@ final class AppBootstrap {
             let reviewCardsRepo = GRDBReviewCardRepository(pool: database.pool)
             let customPricesRepo = GRDBCustomModelPriceRepository(pool: database.pool)
             let customProvidersRepo = GRDBCustomProviderRepository(pool: database.pool)
+            let protectedTermsRepo = GRDBProtectedTermRepository(pool: database.pool)
+            let hunkFeedbackRepo = GRDBHunkFeedbackRepository(pool: database.pool)
+            let familiarityOverridesRepo = GRDBFamiliarityOverrideRepository(pool: database.pool)
+            let speechSynthesizer = OfflineSpeechSynthesizer()
+            self.protectedTermsRepo = protectedTermsRepo
             let redactionLibrary = CustomRedactionLibraryModel(
                 repository: customRulesRepo,
                 privacyPreferences: privacyPreferences
@@ -187,6 +193,8 @@ final class AppBootstrap {
                 savedExpressions: savedExpressionsRepo,
                 diagnosisRepository: diagnosisRepo,
                 reviewCards: reviewCardsRepo,
+                familiarityOverrides: familiarityOverridesRepo,
+                speechSynthesizer: speechSynthesizer,
                 customPrices: customPricesRepo,
                 remotePricingProvider: { [weak self] in
                     self?.remoteCatalog.pricingCatalog
@@ -239,6 +247,8 @@ final class AppBootstrap {
                     usageEvents: usageEventsRepo,
                     translationRecords: translationRecordsRepo,
                     savedExpressions: savedExpressionsRepo,
+                    protectedTerms: protectedTermsRepo,
+                    hunkFeedback: hunkFeedbackRepo,
                     credentials: credentials,
                     providers: LiveProviderSnapshot(keys: keys, preferences: preferences, customProviders: customProvidersRepo),
                     replacer: TextReplacementService(),

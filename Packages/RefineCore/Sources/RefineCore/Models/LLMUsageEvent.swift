@@ -8,6 +8,7 @@ public enum UsageLoopType: String, Codable, Sendable, CaseIterable, Equatable {
     case consolidation
     case translation
     case reviewAssist = "review_assist"
+    case writingCoach = "writing_coach"
 
     public var title: String {
         switch self {
@@ -18,6 +19,7 @@ public enum UsageLoopType: String, Codable, Sendable, CaseIterable, Equatable {
         case .consolidation: "整理归纳"
         case .translation: "划词翻译"
         case .reviewAssist: "复盘辅助"
+        case .writingCoach: "写作教练辅助"
         }
     }
 }

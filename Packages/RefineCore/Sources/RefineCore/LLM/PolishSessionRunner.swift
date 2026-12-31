@@ -53,6 +53,8 @@ public struct PolishSessionRunner: Sendable {
         sourceText: String,
         targetLocale: String? = nil,
         voiceProfileSummary: String? = nil,
+        intensity: RewriteIntensity = .balanced,
+        protectedTerms: [String] = [],
         allowsSkip: Bool = false,
         richTextMode: Bool = false,
         accelerationMode: PolishAccelerationMode = .polish,
@@ -70,6 +72,8 @@ public struct PolishSessionRunner: Sendable {
                     voiceProfileSummary: voiceProfileSummary,
                     allowsSkip: allowsSkip,
                     richTextMode: richTextMode,
+                    intensity: intensity,
+                    protectedTerms: protectedTerms,
                     accelerationMode: accelerationMode,
                     credentials: credentials
                 )

@@ -83,6 +83,10 @@ struct PolishPanelView: View {
             }
         }
         .onKeyPress(.escape) {
+            if model.isLoadingCoachAssist {
+                model.cancelCoachAssist()
+                return .handled
+            }
             onClose()
             return .handled
         }
@@ -753,10 +757,22 @@ struct PolishPanelView: View {
             if !model.syntaxFixCleanNotice {
                 if model.isRichSession, tab.status == .completed {
                     expandedRichPreviewSection(tab: tab)
+                } else if tab.status == .completed,
+                          !model.hasRedactions,
+                          !model.selectedHunks.isEmpty {
+                    InteractiveHunkDiffView(
+                        model: model,
+                        styleID: tab.id,
+                        hunks: model.selectedHunks
+                    )
                 } else {
                     candidateBodyText(for: tab, font: RefineTheme.Font.candidateBody)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            }
+
+            if tab.isAdoptable && !model.isRichSession {
+                WritingCoachControlsView(model: model, styleID: tab.id)
             }
 
             if !model.missingPlaceholders(for: tab.id).isEmpty {

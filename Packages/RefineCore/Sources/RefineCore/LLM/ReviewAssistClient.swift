@@ -94,6 +94,104 @@ public struct ReviewAssistClient: Sendable {
         return try ReviewAssistSchema.parseComment(from: jsonData(from: text))
     }
 
+    public func backTranslate(
+        original: String,
+        polished: String,
+        credentials: LLMCredentials,
+        redactionPreferences: RedactionPreferences = .default,
+        customRules: CompiledCustomRules = .empty
+    ) async throws -> BackTranslationResult {
+        let user = redact(
+            WritingCoachPrompts.backTranslationUserMessage(original: original, polished: polished),
+            preferences: redactionPreferences,
+            customRules: customRules
+        )
+        let text = try await complete(
+            credentials: credentials,
+            system: WritingCoachPrompts.backTranslationSystem,
+            user: user,
+            schemaName: "refine_back_translation",
+            schema: WritingCoachPrompts.backTranslationSchemaObject()
+        )
+        return try WritingCoachPrompts.parseBackTranslation(from: jsonData(from: text))
+    }
+
+    public func inlineAlternatives(
+        sentence: String,
+        originalSpan: String,
+        currentSpan: String,
+        credentials: LLMCredentials,
+        redactionPreferences: RedactionPreferences = .default,
+        customRules: CompiledCustomRules = .empty
+    ) async throws -> [InlineAlternative] {
+        let user = redact(
+            WritingCoachPrompts.inlineAlternativesUserMessage(
+                sentence: sentence,
+                originalSpan: originalSpan,
+                currentSpan: currentSpan
+            ),
+            preferences: redactionPreferences,
+            customRules: customRules
+        )
+        let text = try await complete(
+            credentials: credentials,
+            system: WritingCoachPrompts.inlineAlternativesSystem,
+            user: user,
+            schemaName: "refine_inline_alternatives",
+            schema: WritingCoachPrompts.inlineAlternativesSchemaObject()
+        )
+        return try WritingCoachPrompts.parseInlineAlternatives(from: jsonData(from: text), excluding: currentSpan)
+    }
+
+    public func explainDiffReason(
+        originalSpan: String,
+        polishedSpan: String,
+        context: String,
+        credentials: LLMCredentials,
+        redactionPreferences: RedactionPreferences = .default,
+        customRules: CompiledCustomRules = .empty
+    ) async throws -> String {
+        let user = redact(
+            WritingCoachPrompts.deepReasonUserMessage(
+                originalSpan: originalSpan,
+                polishedSpan: polishedSpan,
+                context: context
+            ),
+            preferences: redactionPreferences,
+            customRules: customRules
+        )
+        let text = try await complete(
+            credentials: credentials,
+            system: WritingCoachPrompts.deepReasonSystem,
+            user: user,
+            schemaName: "refine_deep_reason",
+            schema: WritingCoachPrompts.deepReasonSchemaObject()
+        )
+        return try WritingCoachPrompts.parseDeepReason(from: jsonData(from: text))
+    }
+
+    public func generateLeechExample(
+        expression: String,
+        meaningZh: String,
+        credentials: LLMCredentials,
+        redactionPreferences: RedactionPreferences = .default,
+        customRules: CompiledCustomRules = .empty
+    ) async throws -> (exampleEn: String, meaningZh: String) {
+        let user = redact(
+            "目标表达：\(expression)\n中文释义：\(meaningZh)",
+            preferences: redactionPreferences,
+            customRules: customRules
+        )
+        let text = try await complete(
+            credentials: credentials,
+            system: WritingCoachPrompts.leechExampleSystem,
+            user: user,
+            schemaName: "refine_leech_example",
+            schema: WritingCoachPrompts.leechExampleSchemaObject()
+        )
+        return try WritingCoachPrompts.parseLeechExample(from: jsonData(from: text))
+    }
+
     private func complete(
         credentials: LLMCredentials,
         system: String,

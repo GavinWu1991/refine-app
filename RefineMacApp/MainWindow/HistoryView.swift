@@ -1229,6 +1229,27 @@ private struct HistoryDetail: View {
                 )
                 .font(RefineTheme.Font.candidateBody)
                 .lineSpacing(4)
+                let hunks = DiffHunkBuilder.buildHunks(
+                    from: WordDiffEngine.diff(
+                        original: historyText.show(record.sourceText),
+                        polished: historyText.show(record.polishedText ?? "")
+                    )
+                ).filter { $0.isInteractive && $0.reasonBadge != nil }
+                if !hunks.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(hunks.prefix(8)) { hunk in
+                                if let badge = hunk.reasonBadge {
+                                    GlassStatusBadge(
+                                        text: "\(hunk.originalText.isEmpty ? "+\(hunk.polishedText)" : hunk.originalText) · \(badge.labelZh)",
+                                        tone: .neutral
+                                    )
+                                    .help(badge.explanationZh ?? badge.labelZh)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

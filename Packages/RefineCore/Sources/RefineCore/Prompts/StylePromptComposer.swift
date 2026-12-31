@@ -15,11 +15,24 @@ public enum StylePromptComposer {
         allowsSkip ? "fast-loop-v9" : FastLoopPrompts.version
     }
 
+    public static func promptVersion(
+        allowsSkip: Bool,
+        intensity: RewriteIntensity,
+        hasProtectedTerms: Bool
+    ) -> String {
+        if intensity == .balanced && !hasProtectedTerms {
+            return promptVersion(allowsSkip: allowsSkip)
+        }
+        return allowsSkip ? "fast-loop-v10-skip" : "fast-loop-v10"
+    }
+
     public static func compose(
         style: PolishStyle,
         source: String,
         targetLocaleOverride: String? = nil,
         voiceProfileSummary: String? = nil,
+        intensity: RewriteIntensity = .balanced,
+        protectedTerms: [String] = [],
         allowsSkip: Bool = false,
         richTextMode: Bool = false
     ) -> ComposedPolishPrompt {
@@ -34,6 +47,14 @@ public enum StylePromptComposer {
         Active style directive (\(styleLabel)):
         \(trimmedDirective)
         """
+
+        if let intensityRule = intensityDirective(for: intensity) {
+            systemPrompt += "\n\n\(intensityRule)"
+        }
+
+        if let glossaryRule = FastLoopPrompts.protectedTermsRule(for: protectedTerms) {
+            systemPrompt += "\n\n\(glossaryRule)"
+        }
 
         if let normalizedVoice = normalizedVoiceSummary(voiceProfileSummary) {
             systemPrompt += """
@@ -65,6 +86,23 @@ public enum StylePromptComposer {
         """
 
         return ComposedPolishPrompt(systemPrompt: systemPrompt, userMessage: userMessage)
+    }
+
+    private static func intensityDirective(for intensity: RewriteIntensity) -> String? {
+        switch intensity {
+        case .minimal:
+            return """
+            Rewrite intensity (Minimal):
+            Fix only grammar, spelling, punctuation, and clearly unidiomatic phrasing. Preserve the original sentence structure, word order, and vocabulary whenever grammatical.
+            """
+        case .balanced:
+            return nil
+        case .nativeRewrite:
+            return """
+            Rewrite intensity (Native Rewrite):
+            You may freely restructure sentences, improve flow, and elevate phrasing to sound completely natural and idiomatic to a native speaker while preserving the original meaning.
+            """
+        }
     }
 
     private static func normalizedVoiceSummary(_ raw: String?) -> String? {

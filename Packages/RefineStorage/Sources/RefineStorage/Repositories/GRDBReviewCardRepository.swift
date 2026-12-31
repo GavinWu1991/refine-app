@@ -107,6 +107,39 @@ public final class GRDBReviewCardRepository: ReviewCardRepository, Sendable {
         }
     }
 
+    public func allActiveCards() async throws -> [ReviewCard] {
+        try await pool.read { db in
+            try ReviewCardRow
+                .filter(Column("deleted_at") == nil)
+                .order(Column("due_at").asc)
+                .fetchAll(db)
+                .compactMap { $0.toDomain() }
+        }
+    }
+
+    public func recentLogs(since timestamp: String) async throws -> [ReviewLog] {
+        try await pool.read { db in
+            try ReviewLogRow
+                .filter(Column("deleted_at") == nil && Column("reviewed_at") >= timestamp)
+                .order(Column("reviewed_at").asc)
+                .fetchAll(db)
+                .compactMap { $0.toDomain() }
+        }
+    }
+
+    public func updatePayload(cardID: String, payload: ReviewPromptPayload, at timestamp: String) async throws {
+        try await pool.write { db in
+            guard var card = try ReviewCardRow.fetchOne(db, key: cardID)?.toDomain(),
+                  card.deletedAt == nil
+            else {
+                throw ReviewCardRepositoryError.cardNotFound
+            }
+            card.promptPayload = payload
+            card.updatedAt = timestamp
+            try ReviewCardRow.fromDomain(card).update(db)
+        }
+    }
+
     private static func fetchActiveCard(
         _ db: Database,
         sourceKind: ReviewSourceKind,

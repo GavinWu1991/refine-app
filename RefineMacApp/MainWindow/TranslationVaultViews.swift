@@ -261,7 +261,36 @@ struct TranslationVaultDetailView: View {
                                 Text(expr.expressionText)
                                     .font(.headline)
                                     .textSelection(.enabled)
+                                Button {
+                                    model.speakOffline(expr.expressionText)
+                                } label: {
+                                    Image(systemName: "speaker.wave.2")
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.mini)
+                                .keyboardShortcut("r", modifiers: [])
+                                .accessibilityLabel("离线朗读 \(expr.expressionText)")
+
                                 Spacer(minLength: 4)
+                                let familiarity = model.familiarityLevel(for: expr)
+                                Menu {
+                                    ForEach(FamiliarityLevel.allCases, id: \.self) { level in
+                                        Button(level.titleZh) {
+                                            model.setFamiliarityOverride(expressionID: expr.id, level: level)
+                                        }
+                                    }
+                                    Divider()
+                                    Button("恢复自动映射") {
+                                        model.setFamiliarityOverride(expressionID: expr.id, level: nil)
+                                    }
+                                } label: {
+                                    GlassStatusBadge(
+                                        text: familiarity.titleZh,
+                                        tone: familiarity == .mastered ? .positive : (familiarity == .new ? .warning : .neutral)
+                                    )
+                                }
+                                .menuStyle(.borderlessButton)
+
                                 GlassStatusBadge(text: expr.kind.displayTitle, tone: .neutral)
                                 let count = model.lookupCount(for: expr)
                                 if count >= QueryNormalizer.blindSpotThreshold {
@@ -296,6 +325,26 @@ struct TranslationVaultDetailView: View {
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
                                         .textSelection(.enabled)
+                                }
+                            }
+
+                            let related = model.relatedExpressions(for: expr)
+                            if !related.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("同词根 / 同场景关联表达")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            ForEach(related) { rel in
+                                                Button(rel.expressionText) {
+                                                    model.selectedSavedExpressionID = rel.id
+                                                }
+                                                .buttonStyle(.glass)
+                                                .controlSize(.mini)
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
