@@ -123,13 +123,18 @@ struct ArchiveSidebarView: View {
                 if model.archive.clusters.isEmpty {
                     Spacer(minLength: 16)
                     GlassCard {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 8) {
                             Text("还没有知识点汇总")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                             Text("采纳润色并完成后台提炼后，反复出现的表达和词汇偏好会自动按类别汇总到这里。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            Button("前往时间轴") {
+                                model.section = .timeline
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }

@@ -85,12 +85,17 @@ struct TranslationVaultSidebarView: View {
         if items.isEmpty {
             Spacer(minLength: 16)
             GlassCard {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text("暂无语料素材")
                         .font(.subheadline.weight(.semibold))
                     Text("在划词翻译浮窗或翻译历史详情中点击「收藏」，即可把地道表达存入这里。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Button("查看翻译历史") {
+                        model.translationVaultTab = .history
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -151,12 +156,17 @@ struct TranslationVaultSidebarView: View {
         if items.isEmpty {
             Spacer(minLength: 16)
             GlassCard {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text("暂无翻译历史")
                         .font(.subheadline.weight(.semibold))
                     Text("使用全局快捷键划词或划句翻译后，已完成的查询记录会自动沉淀在这里。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Button("返回时间轴") {
+                        model.section = .timeline
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

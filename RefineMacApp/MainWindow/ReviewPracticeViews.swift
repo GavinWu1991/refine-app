@@ -202,7 +202,14 @@ struct ReviewPracticeDetailView: View {
                 Text("场景画像")
                     .font(.headline)
                 if model.diagnosis.appPortraits.isEmpty {
-                    emptyHint("样本还不够。先在不同应用里留下几次查词和带错因的润色，这里才会比较场景差异。")
+                    VStack(alignment: .leading, spacing: 8) {
+                        emptyHint("样本还不够。先在不同应用里留下几次查词和带错因的润色，这里才会比较场景差异。")
+                        Button("前往时间轴") {
+                            model.section = .timeline
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    }
                 } else {
                     ForEach(model.diagnosis.appPortraits) { portrait in
                         VStack(alignment: .leading, spacing: 6) {
@@ -278,12 +285,25 @@ struct ReviewPracticeDetailView: View {
         Group {
             if model.practiceSession == nil && !hasPracticeMaterial {
                 GlassCard {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("还没有可出题的工作语料")
                             .font(.headline)
                         Text("先去素材本收藏一条表达，或完成一次带错因的润色。练习只用你自己的工作原句，不会拿通用题库充数。")
                             .font(.callout)
                             .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button("前往语料与翻译收藏") {
+                                model.section = .translationVault
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+
+                            Button("前往历史挑一句") {
+                                model.section = .timeline
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

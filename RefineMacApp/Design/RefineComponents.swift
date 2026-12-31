@@ -217,6 +217,8 @@ struct RefineAdoptChip: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityHint("快捷键 \(keycap)")
     }
 }
 
@@ -347,6 +349,8 @@ struct RefineStylePillBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("refine.style.pill.\(style.id)")
+                .accessibilityLabel(style.name)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .hoverTip("\(style.name) (⌘\(index + 1))")
             }
         }

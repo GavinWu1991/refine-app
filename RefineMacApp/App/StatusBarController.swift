@@ -39,9 +39,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func refreshReviewBadge() {
         guard let button = statusItem.button else { return }
-        let showBadge = bootstrap.candidatePreferences.preferences.showReviewDueBadge
+        let prefs = bootstrap.candidatePreferences.preferences
+        let showBadge = prefs.showReviewDueBadge
+        let isPaused = ReviewBadgePausePolicy.isPaused(preferences: prefs)
         let count = bootstrap.history?.reviewDueCount ?? 0
-        if showBadge, count > 0 {
+        if showBadge, !isPaused, count > 0 {
             statusItem.length = NSStatusItem.variableLength
             button.title = "待温习 \(count)"
             button.imagePosition = .imageLeading
@@ -50,7 +52,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             statusItem.length = NSStatusItem.squareLength
             button.title = ""
             button.imagePosition = .imageOnly
-            button.toolTip = "Refine"
+            button.toolTip = isPaused ? "Refine（待温习角标已暂停）" : "Refine"
         }
     }
 
@@ -84,8 +86,38 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             return
         }
 
+        // Group 1: High-frequency actions
         menu.addItem(actionItem("润色选中文本", action: #selector(polishSelection)))
-        menu.addItem(actionItem("历史", action: #selector(openHistory)))
+        let copyLastItem = actionItem("复制上一条润色结果", action: #selector(copyLastPolishResult))
+        copyLastItem.isEnabled = !(bootstrap.lastCompletedPolishResult?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        menu.addItem(copyLastItem)
+        menu.addItem(.separator())
+
+        // Group 2: Quick learning & Review Badge Do Not Disturb
+        menu.addItem(actionItem("历史与复盘", action: #selector(openHistory)))
+        let dueCount = bootstrap.history?.reviewDueCount ?? 0
+        let reviewTitle = dueCount > 0 ? "今日待温习 (\(dueCount))" : "今日待温习"
+        menu.addItem(actionItem(reviewTitle, action: #selector(openReviewPractice)))
+
+        let pauseMenuItem = NSMenuItem(title: "暂停待温习角标", action: nil, keyEquivalent: "")
+        let pauseSubmenu = NSMenu()
+        pauseSubmenu.autoenablesItems = false
+        let prefs = bootstrap.candidatePreferences.preferences
+        if let pausedUntil = ReviewBadgePausePolicy.pausedUntilDate(from: prefs) {
+            let formatter = DateFormatter()
+            formatter.timeStyle = .short
+            formatter.dateStyle = .none
+            pauseSubmenu.addItem(infoItem("已暂停至 \(formatter.string(from: pausedUntil))"))
+            pauseSubmenu.addItem(.separator())
+            pauseSubmenu.addItem(actionItem("恢复待温习角标", action: #selector(resumeReviewBadge)))
+        }
+        pauseSubmenu.addItem(actionItem("暂停 1 小时", action: #selector(pauseReviewBadgeOneHour)))
+        pauseSubmenu.addItem(actionItem("暂停直到明天", action: #selector(pauseReviewBadgeUntilTomorrow)))
+        pauseMenuItem.submenu = pauseSubmenu
+        menu.addItem(pauseMenuItem)
+        menu.addItem(.separator())
+
+        // Group 3: Settings & read-only status info
         menu.addItem(actionItem("模型与设置…", action: #selector(openSettings)))
         menu.addItem(actionItem("新手引导…", action: #selector(openOnboarding)))
         menu.addItem(actionItem("检查更新…", action: #selector(checkForUpdates)))
@@ -100,6 +132,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         menu.addItem(infoItem("热键 \(GlobalShortcutStore.current.display)"))
         menu.addItem(.separator())
+
+        // Group 4: Quit
         menu.addItem(actionItem("退出", action: #selector(quitApp)))
     }
 
@@ -122,8 +156,33 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc
+    private func copyLastPolishResult() {
+        _ = bootstrap.copyLastPolishResult()
+    }
+
+    @objc
     private func openHistory() {
         bootstrap.openHistory()
+    }
+
+    @objc
+    private func openReviewPractice() {
+        bootstrap.openHistory(section: .reviewPractice)
+    }
+
+    @objc
+    private func pauseReviewBadgeOneHour() {
+        bootstrap.pauseReviewBadgeOneHour()
+    }
+
+    @objc
+    private func pauseReviewBadgeUntilTomorrow() {
+        bootstrap.pauseReviewBadgeUntilTomorrow()
+    }
+
+    @objc
+    private func resumeReviewBadge() {
+        bootstrap.resumeReviewBadge()
     }
 
     @objc

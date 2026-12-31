@@ -32,11 +32,25 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
     public var showReviewDueBadge: Bool
     public var weeklyDiagnosisNote: String?
     public var weeklyDiagnosisNoteAt: String?
+    public var compactKeycapHintShownCount: Int
+    public var compactKeycapHintDismissed: Bool
+    public var reviewBadgePausedUntilISO: String?
+    public var historySecondarySidebarWidth: Double
+    public var isHistorySecondarySidebarCollapsed: Bool
 
     public static let `default` = CandidatePreferences()
 
     public static func clampedReviewDailyCap(_ value: Int) -> Int {
         min(10, max(5, value))
+    }
+
+    public static func clampedKeycapHintShownCount(_ value: Int) -> Int {
+        min(5, max(0, value))
+    }
+
+    public static func clampedHistorySecondarySidebarWidth(_ value: Double) -> Double {
+        guard value.isFinite else { return 320 }
+        return min(420, max(240, value))
     }
 
     public init(
@@ -58,7 +72,12 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         reviewRatingMode: ReviewRatingMode = .four,
         showReviewDueBadge: Bool = false,
         weeklyDiagnosisNote: String? = nil,
-        weeklyDiagnosisNoteAt: String? = nil
+        weeklyDiagnosisNoteAt: String? = nil,
+        compactKeycapHintShownCount: Int = 0,
+        compactKeycapHintDismissed: Bool = false,
+        reviewBadgePausedUntilISO: String? = nil,
+        historySecondarySidebarWidth: Double = 320,
+        isHistorySecondarySidebarCollapsed: Bool = false
     ) {
         self.defaultTone = defaultTone
         self.defaultStyleID = defaultStyleID ?? PolishStyleID.styleID(for: defaultTone)
@@ -83,6 +102,11 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.showReviewDueBadge = showReviewDueBadge
         self.weeklyDiagnosisNote = weeklyDiagnosisNote
         self.weeklyDiagnosisNoteAt = weeklyDiagnosisNoteAt
+        self.compactKeycapHintShownCount = Self.clampedKeycapHintShownCount(compactKeycapHintShownCount)
+        self.compactKeycapHintDismissed = compactKeycapHintDismissed
+        self.reviewBadgePausedUntilISO = reviewBadgePausedUntilISO
+        self.historySecondarySidebarWidth = Self.clampedHistorySecondarySidebarWidth(historySecondarySidebarWidth)
+        self.isHistorySecondarySidebarCollapsed = isHistorySecondarySidebarCollapsed
     }
 
     public func tone(for bundleID: String?) -> TonePreset {
@@ -325,6 +349,11 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         case showReviewDueBadge
         case weeklyDiagnosisNote
         case weeklyDiagnosisNoteAt
+        case compactKeycapHintShownCount
+        case compactKeycapHintDismissed
+        case reviewBadgePausedUntilISO
+        case historySecondarySidebarWidth
+        case isHistorySecondarySidebarCollapsed
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -348,6 +377,11 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         try container.encode(showReviewDueBadge, forKey: .showReviewDueBadge)
         try container.encodeIfPresent(weeklyDiagnosisNote, forKey: .weeklyDiagnosisNote)
         try container.encodeIfPresent(weeklyDiagnosisNoteAt, forKey: .weeklyDiagnosisNoteAt)
+        try container.encode(compactKeycapHintShownCount, forKey: .compactKeycapHintShownCount)
+        try container.encode(compactKeycapHintDismissed, forKey: .compactKeycapHintDismissed)
+        try container.encodeIfPresent(reviewBadgePausedUntilISO, forKey: .reviewBadgePausedUntilISO)
+        try container.encode(historySecondarySidebarWidth, forKey: .historySecondarySidebarWidth)
+        try container.encode(isHistorySecondarySidebarCollapsed, forKey: .isHistorySecondarySidebarCollapsed)
     }
 
     public init(from decoder: Decoder) throws {
@@ -397,6 +431,20 @@ public struct CandidatePreferences: Sendable, Equatable, Codable {
         self.showReviewDueBadge = (try? container?.decodeIfPresent(Bool.self, forKey: .showReviewDueBadge)) ?? false
         self.weeklyDiagnosisNote = try? container?.decodeIfPresent(String.self, forKey: .weeklyDiagnosisNote)
         self.weeklyDiagnosisNoteAt = try? container?.decodeIfPresent(String.self, forKey: .weeklyDiagnosisNoteAt)
+        let decodedHintCount = (try? container?.decodeIfPresent(Int.self, forKey: .compactKeycapHintShownCount)) ?? 0
+        self.compactKeycapHintShownCount = Self.clampedKeycapHintShownCount(decodedHintCount)
+        self.compactKeycapHintDismissed =
+            (try? container?.decodeIfPresent(Bool.self, forKey: .compactKeycapHintDismissed)) ?? false
+        if let rawPaused = try? container?.decodeIfPresent(String.self, forKey: .reviewBadgePausedUntilISO) {
+            let trimmed = rawPaused.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.reviewBadgePausedUntilISO = trimmed.isEmpty ? nil : trimmed
+        } else {
+            self.reviewBadgePausedUntilISO = nil
+        }
+        let decodedWidth = (try? container?.decodeIfPresent(Double.self, forKey: .historySecondarySidebarWidth)) ?? 320
+        self.historySecondarySidebarWidth = Self.clampedHistorySecondarySidebarWidth(decodedWidth)
+        self.isHistorySecondarySidebarCollapsed =
+            (try? container?.decodeIfPresent(Bool.self, forKey: .isHistorySecondarySidebarCollapsed)) ?? false
         var cleanedOverrides: [String: TonePreset] = [:]
         if let rawOverrides = try? container?.decodeIfPresent([String: String].self, forKey: .sceneToneOverrides) {
             for (appID, rawTone) in rawOverrides {
